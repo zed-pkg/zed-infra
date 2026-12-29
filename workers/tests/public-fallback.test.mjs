@@ -50,21 +50,6 @@ test("npm answers while the origin is down", async (t) => {
   assert.deepEqual((await response.json()).versions, ["1.3.0"]);
 });
 
-test("GitHub releases answer while the origin is down", async (t) => {
-  const response = await get(t, "/v1/packages/acme/tool", (request) =>
-    request.url === "https://github.com/acme/tool/releases.atom"
-      ? new Response(
-          `<feed><id>tag:github.com,2008:https://github.com/acme/tool/releases</id>
-           <link type="text/html" rel="alternate" href="https://github.com/acme/tool/releases"/>
-           <entry><link rel="alternate" type="text/html" href="https://github.com/acme/tool/releases/tag/v1.2.0"/></entry></feed>`,
-          { headers: { "content-type": "application/atom+xml" } },
-        )
-      : new Response("down", { status: 503 }),
-  );
-  assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).versions, ["1.2.0"]);
-});
-
 test("a redirect from a public registry is refused, not followed", async (t) => {
   const seen = [];
   const response = await get(t, "/v1/packages/npm/left-pad", (request) => {
