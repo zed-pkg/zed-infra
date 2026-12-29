@@ -12,9 +12,9 @@
     "test:runtime": "node tests/run-runtime-tests.mjs"
   },
   "devDependencies": {
-    "miniflare": "5.20261006.0-alpha",
+    "miniflare": "5.20261217.1",
     "typescript": "5.9.3",
-    "ws": "8.21.3"
+    "ws": "8.23.4"
   },
   "overrides": {
     "sharp": "0.35.5",

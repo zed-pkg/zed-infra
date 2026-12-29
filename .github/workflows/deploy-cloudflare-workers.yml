@@ -268,28 +268,30 @@ jobs:
               "${github_release}/${asset}" \
               -o "${root}/github-asset.tar.gz"
 
+          # The release exists on GitHub, but only the registry may vouch for a
+          # package, so the edge must not answer from GitHub.
           registry_status="$(
-            timeout --foreground 120s \
+            timeout --foreground 60s \
               curl -sS --connect-timeout 5 --max-time 30 \
-                --retry 8 --retry-all-errors --retry-max-time 90 \
                 -H 'Accept: application/json' \
                 -D "${root}/registry.headers" \
                 -o "${root}/registry.json" \
                 -w '%{http_code}' \
                 "${registry_url}"
-          )" || {
-            code=$?
-            echo "registry.zpkg.net smoke request failed or exceeded the 120-second process deadline (exit ${code})" >&2
-            exit "${code}"
-          }
-          test "${registry_status}" = 200 || {
-            echo "registry fallback returned HTTP ${registry_status}" >&2
-            head -n 40 "${root}/registry.headers" >&2
-            head -n 80 "${root}/registry.json" >&2
-            exit 1
-          }
+          )"
+          echo "registry.zpkg.net returned HTTP ${registry_status}"
           grep -qi '^x-zed-edge: registry' "${root}/registry.headers"
-          grep -qi '^x-zed-source: github-public' "${root}/registry.headers"
+          if grep -qi '^x-zed-source: github-public' "${root}/registry.headers"; then
+            echo "registry.zpkg.net answered for a package from GitHub" >&2
+            exit 1
+          fi
+
+          timeout --foreground 120s \
+            curl -fsS --connect-timeout 5 --max-time 30 \
+              --retry 8 --retry-all-errors --retry-max-time 90 \
+              -H 'Accept: application/json' \
+              https://registry.zpkg.net/v1/packages/npm/left-pad \
+              -o "${root}/npm.json"
 
           cdn_status="$(
             timeout --foreground 120s \
@@ -322,7 +324,7 @@ jobs:
           root = pathlib.Path(sys.argv[1])
           direct_url = sys.argv[2]
           expected = json.loads((root / "github-sidecar.json").read_text())
-          actual = json.loads((root / "registry.json").read_text())
+          npm = json.loads((root / "npm.json").read_text())
           direct = (root / "github-asset.tar.gz").read_bytes()
           proxied = (root / "cdn-asset.tar.gz").read_bytes()
           digest = hashlib.sha256(direct).hexdigest()
@@ -331,15 +333,13 @@ jobs:
           assert expected["sha256"] == digest
           assert expected["size"] == len(direct)
           assert expected["download_url"] == direct_url
-          for key in ("org", "name", "version", "sha256", "size", "download_url"):
-              assert actual[key] == expected[key], (key, actual[key], expected[key])
+          assert "1.3.0" in npm["versions"], npm
           print(
               json.dumps(
                   {
                       "ok": True,
                       "sha256": digest,
                       "bytes": len(direct),
-                      "registry": actual,
                   },
                   indent=2,
               )

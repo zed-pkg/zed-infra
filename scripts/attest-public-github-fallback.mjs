@@ -147,28 +147,19 @@ await record("exact_worker_with_rust_origin_down", true, async () => {
     new Request(`https://registry.zpkg.net${registryPath}`),
     {
       // Port 9 is intentionally unreachable. The same Worker code deployed to
-      // Cloudflare must recover from this transport failure before consulting
-      // the anonymous public GitHub release path.
+      // Cloudflare must report this outage instead of guessing a repository.
       ORIGIN_URL: "http://127.0.0.1:9",
       ORIGIN_TIMEOUT_MS: "100",
       FALLBACK_TIMEOUT_MS: "15000",
     },
   );
-  const metadata = await response.json();
+  // The release exists on GitHub, but the registry never vouched for it.
   const ok =
-    response.status === 200 &&
+    response.status === 503 &&
     response.headers.get("x-zed-edge") === "registry" &&
-    response.headers.get("x-zed-source") === "github-public" &&
-    ["org", "name", "version", "sha256", "size", "download_url"].every(
-      (key) => metadata[key] === expected[key],
-    );
+    response.headers.get("x-zed-source") === "edge";
 
-  return {
-    ok,
-    status: response.status,
-    headers: proofHeaders(response),
-    metadata,
-  };
+  return { ok, status: response.status, headers: proofHeaders(response) };
 });
 
 await record("cloudflare_cdn_to_github", true, async () => {
@@ -199,7 +190,7 @@ await record("cloudflare_cdn_to_github", true, async () => {
   };
 });
 
-await record("live_cloudflare_registry_to_github", enforceLiveRegistry, async () => {
+await record("live_cloudflare_registry_does_not_guess", enforceLiveRegistry, async () => {
   const response = await fetchWithRetries(liveRegistryUrl, {
     headers: { Accept: "application/json" },
     redirect: "manual",
@@ -212,17 +203,10 @@ await record("live_cloudflare_registry_to_github", enforceLiveRegistry, async ()
     metadata = null;
   }
 
-  const matchingMetadata =
-    expected &&
-    metadata &&
-    ["org", "name", "version", "sha256", "size", "download_url"].every(
-      (key) => metadata[key] === expected[key],
-    );
   const ok =
-    response.status === 200 &&
+    [200, 404, 503].includes(response.status) &&
     response.headers.get("x-zed-edge") === "registry" &&
-    response.headers.get("x-zed-source") === "github-public" &&
-    matchingMetadata;
+    response.headers.get("x-zed-source") !== "github-public";
 
   return {
     ok,

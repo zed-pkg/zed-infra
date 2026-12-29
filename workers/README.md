@@ -123,7 +123,7 @@ just cf-deploy cdn-proxy <modified_on from snapshot>
 `.github/workflows/deploy-cloudflare-workers.yml` deploys every canonical
 Worker after a tested Worker change lands on `main`. It uses the same live
 snapshot and KV lease as the manual path, pins Wrangler, serializes production
-deployments, and verifies the API, registry/GitHub fallback, organization
+deployments, and verifies the API, npm fallback, organization
 login, app, and CDN boundaries after promotion. Arm it with the
 `CLOUDFLARE_WORKERS_DEPLOY_TOKEN` repository secret (Cloudflare's scoped
 "Edit Cloudflare Workers" token) and `CLOUDFLARE_ACCOUNT_ID` repository
