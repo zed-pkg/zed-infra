@@ -25,6 +25,9 @@ CDN_PUBLIC_URL = "https://cdn.zpkg.net"
 # is the rollback: setting it to "false" closes the write path on the next
 # deploy regardless of what secrets the Worker still holds.
 EDGE_PUBLISH_ENABLED = "true"
+# "edge": this Worker answers publish, yank, org claims and search itself, from
+# D1 and R2. Any other value sends them to ORIGIN_URL first, as before.
+REGISTRY_BACKEND = "edge"
 ORIGIN_TIMEOUT_MS = "4000"
 FALLBACK_TIMEOUT_MS = "4000"
 
@@ -40,6 +43,13 @@ FALLBACK_TIMEOUT_MS = "4000"
 [[r2_buckets]]
 binding = "ARTIFACTS"
 bucket_name = "zed-pkg-artifacts"
+
+# Accounts, org ownership and the package catalogue. Installs never read it.
+[[d1_databases]]
+binding = "DB"
+database_name = "zpkg-registry"
+database_id = "CREATE_THE_DATABASE_FIRST"
+migrations_dir = "../registry-db/migrations"
 
 [observability]
 enabled = true

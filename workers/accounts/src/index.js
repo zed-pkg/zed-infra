@@ -135,7 +135,7 @@ async function githubProfile(env, code, verifier) {
 
 async function githubJson(url, init) {
   try {
-    const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(8000) });
+    const response = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(8000) });
     return response.ok ? await response.json() : null;
   } catch {
     return null;

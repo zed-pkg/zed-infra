@@ -21,6 +21,9 @@ export const MANAGED_SECRETS = Object.freeze({
     EDGE_PUBLISH_TOKEN: "EDGE_PUBLISH_TOKEN",
     GITHUB_PACKAGES_TOKEN: "GITHUB_PACKAGES_TOKEN",
   }),
+  "zpkg-accounts": Object.freeze({
+    GITHUB_CLIENT_SECRET: "GITHUB_CLIENT_SECRET",
+  }),
 });
 
 /**

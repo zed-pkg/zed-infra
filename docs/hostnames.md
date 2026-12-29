@@ -6,6 +6,7 @@
 | `api.zpkg.net` | `zed-api-server.rs` | Full API (auth, org claim, registry, graphs, …); edge-normalized 503 on origin outage, with no content fallback. |
 | `registry.zpkg.net` | same `zed-api-server.rs` | Only the explicit machine-registry method/path table. Account/auth/admin routes are rejected even when they are compatibility routes below `/v1`. |
 | `cdn.zpkg.net` | none (Worker + private R2) | Public content-addressed bytes and signed metadata; anonymously public npm/crates.io/GitHub coordinate fallback. |
+| `auth.zpkg.net` | none (`accounts` Worker) | GitHub sign-in and registry tokens. |
 | `org.zpkg.net` | none (`org-proxy` Worker) | Bounded organization-login redirects into `app.zpkg.net`; Cloudflare Custom Domain owns DNS and TLS. |
 
 `web.zpkg.net` and `app.zpkg.net` are aliases of `user.zpkg.net` so existing bookmarks and certs keep working.

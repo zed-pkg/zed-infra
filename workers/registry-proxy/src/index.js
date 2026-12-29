@@ -175,6 +175,13 @@ export default {
       // A bucket problem must not deny the remaining public sources.
     }
 
+    // `project.name` exists only if someone published it here. An org is not
+    // the GitHub account or registry of the same name, so never guess there.
+    if (route.name.includes(".")) {
+      if (originAvailable) return withEdge(origin, "origin", request.method);
+      return problem(404, "not_found", "no such public package");
+    }
+
     try {
       const native = await nativePublicFallback(route, env);
       if (native) return responseForMethod(request.method, native);
@@ -283,8 +290,7 @@ async function tryOrigin(request, env) {
 }
 
 async function nativePublicFallback(route, env) {
-  // `project.name` is always a Zed package, never a name in another registry.
-  const host = route.name.includes(".") ? null : publicNativeHostFromOrg(route.org);
+  const host = publicNativeHostFromOrg(route.org);
   if (!host) return null;
   const metadataUrl =
     route.kind === "get_package"

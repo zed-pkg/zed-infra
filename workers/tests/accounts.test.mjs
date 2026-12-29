@@ -75,6 +75,19 @@ before(async () => {
           modules: modules("accounts/src/index.js"),
           bindings: { PUBLIC_URL: AUTH, GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret" },
         },
+        {
+          // Miniflare refuses a foreign Origin header from the test itself, so
+          // this stands in for the browser and sets it.
+          name: "browser",
+          modules: true,
+          compatibilityDate: "2026-08-28",
+          serviceBindings: { ACCOUNTS: "accounts" },
+          script: `export default { fetch(request, env) {
+            const headers = new Headers(request.headers);
+            headers.set("origin", headers.get("x-test-origin"));
+            return env.ACCOUNTS.fetch(new Request(request, { headers }));
+          } }`,
+        },
       ],
     }),
   );
@@ -113,12 +126,12 @@ async function signIn(id, login) {
 
 const post = (path, cookie, fields = {}, origin = AUTH) => {
   const body = new URLSearchParams(fields).toString();
-  return call("accounts", `${AUTH}${path}`, {
+  return call("browser", `${AUTH}${path}`, {
     method: "POST",
     body,
     headers: {
       cookie,
-      origin,
+      "x-test-origin": origin,
       "content-type": "application/x-www-form-urlencoded",
       "content-length": String(body.length),
     },
@@ -192,6 +205,8 @@ test("a person signs in, claims an org, publishes, and anyone can read it", asyn
   assert.deepEqual(found.items, [
     { org: "acme", name: "net.http_cli", description: "about net.http_cli", latest: "1.0.0" },
   ]);
+  // An org is not the GitHub account of the same name, so nothing is guessed.
+  assert.equal((await call("registry", `${REGISTRY}/v1/packages/acme/net.absent`)).status, 404);
   // `_` is a letter here, not a wildcard.
   assert.equal((await (await call("registry", `${REGISTRY}/v1/search?q=http_c_i`)).json()).items.length, 0);
 
