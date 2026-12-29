@@ -1,0 +1,341 @@
+/**
+ * Accounts and ownership in D1.
+ *
+ * D1 decides who may write. R2 still decides whether a version exists,
+ * because its create-if-absent write is the one atomic claim, and installs
+ * read only R2. So an outage here stops publishing and never installs.
+ */
+
+import { collisionKey, isLevel } from "./package-segment.js";
+
+export const TOKEN_PREFIX = "zpkg_";
+export const SESSION_SECONDS = 14 * 24 * 3600;
+export const MAX_TOKEN_DAYS = 365;
+export const MAX_ACTIVE_TOKENS = 50;
+export const MAX_ORGS_PER_USER = 10;
+
+/**
+ * Names that would read as ours, as a toolchain library, as another registry,
+ * as a well-known host, or as a top-level domain. Every two-letter name is
+ * reserved too, because each could be a country's domain.
+ */
+const RESERVED_ORGS = new Set([
+  "admin", "alloc", "api", "atto", "atto-lang", "attolang", "cargo", "core", "crates", "crates-io",
+  "go", "maven", "npm", "nuget", "official", "ores", "pip", "pypi", "root", "rubygems", "std",
+  "support", "system", "zed", "zed-pkg", "zpkg", "zpkg-net",
+  "bitbucket", "cloudflare", "codeberg", "docker", "github", "gitlab", "google", "sourceforge",
+  "app", "arpa", "biz", "cloud", "com", "dev", "edu", "gov", "info", "int", "localhost", "mil",
+  "mobi", "name", "net", "online", "org", "pro", "site", "tech", "www", "xyz",
+]);
+
+function isReservedOrg(key) {
+  return key.length <= 2 || RESERVED_ORGS.has(key);
+}
+
+export const unixNow = () => Math.floor(Date.now() / 1000);
+
+export async function sha256Text(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function randomSecret(prefix = "") {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const text = btoa(String.fromCharCode(...bytes));
+  return prefix + text.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+function audit(db, now, actor, action, org, subject) {
+  return db
+    .prepare("INSERT INTO audit_log (at, actor, action, org, subject) VALUES (?, ?, ?, ?, ?)")
+    .bind(now, actor, action, org, subject);
+}
+
+/** Find or create the account for a provider's permanent id. */
+export async function signIn(db, { provider, subject, login }, now = unixNow()) {
+  const find = () =>
+    db
+      .prepare(
+        `SELECT u.id, u.disabled_at FROM identities i JOIN users u ON u.id = i.user_id
+         WHERE i.provider = ? AND i.subject = ?`,
+      )
+      .bind(provider, subject)
+      .first();
+  let user = await find();
+  if (!user) {
+    const id = crypto.randomUUID();
+    try {
+      await db.batch([
+        db.prepare("INSERT INTO users (id, login, created_at) VALUES (?, ?, ?)").bind(id, login, now),
+        db
+          .prepare("INSERT INTO identities (provider, subject, user_id, login) VALUES (?, ?, ?, ?)")
+          .bind(provider, subject, id, login),
+        audit(db, now, id, "user.create", null, `${provider}:${subject}`),
+      ]);
+    } catch (error) {
+      // Two first sign-ins raced. The batch is one transaction, so the loser
+      // left nothing behind and the winner's row is there to read.
+      user = await find();
+      if (!user) throw error;
+    }
+    user ??= { id, disabled_at: null };
+  }
+  if (user.disabled_at !== null) return null;
+  await db.batch([
+    db.prepare("UPDATE users SET login = ? WHERE id = ?").bind(login, user.id),
+    db
+      .prepare("UPDATE identities SET login = ? WHERE provider = ? AND subject = ?")
+      .bind(login, provider, subject),
+  ]);
+  return user.id;
+}
+
+export async function createSession(db, userId, now = unixNow()) {
+  const secret = randomSecret();
+  await db.batch([
+    db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
+    db
+      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
+      .bind(await sha256Text(secret), userId, now, now + SESSION_SECONDS),
+  ]);
+  return secret;
+}
+
+export async function sessionUser(db, secret, now = unixNow()) {
+  if (!secret) return null;
+  return db
+    .prepare(
+      `SELECT u.id, u.login FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token_sha256 = ? AND s.expires_at > ? AND u.disabled_at IS NULL`,
+    )
+    .bind(await sha256Text(secret), now)
+    .first();
+}
+
+export async function endSession(db, secret) {
+  await db.prepare("DELETE FROM sessions WHERE token_sha256 = ?").bind(await sha256Text(secret)).run();
+}
+
+/** Returns the secret once; only its hash is kept. */
+export async function createToken(db, userId, { name, org = null, days }, now = unixNow()) {
+  if (typeof name !== "string" || !/^[^\p{C}]{1,64}$/u.test(name.trim())) return { error: "invalid_name" };
+  if (!Number.isInteger(days) || days < 1 || days > MAX_TOKEN_DAYS) return { error: "invalid_expiry" };
+  if (org !== null && !(await memberRole(db, userId, org))) return { error: "not_a_member" };
+  const secret = randomSecret(TOKEN_PREFIX);
+  const id = crypto.randomUUID();
+  // The limit is part of the insert, so parallel requests cannot pass it.
+  const [inserted] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO tokens (id, user_id, token_sha256, name, org, created_at, expires_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE (SELECT count(*) FROM tokens
+                WHERE user_id = ?2 AND revoked_at IS NULL AND expires_at > ?6) < ?8`,
+      )
+      .bind(id, userId, await sha256Text(secret), name.trim(), org, now, now + days * 86400, MAX_ACTIVE_TOKENS),
+    db
+      .prepare(
+        `INSERT INTO audit_log (at, actor, action, org, subject)
+         SELECT ?1, ?2, 'token.create', ?3, ?4 WHERE EXISTS (SELECT 1 FROM tokens WHERE id = ?4)`,
+      )
+      .bind(now, userId, org, id),
+  ]);
+  return inserted.meta.changes === 1 ? { id, secret } : { error: "too_many_tokens" };
+}
+
+export async function revokeToken(db, userId, id, now = unixNow()) {
+  const result = await db
+    .prepare("UPDATE tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
+    .bind(now, id, userId)
+    .run();
+  if (result.meta.changes !== 1) return false;
+  await audit(db, now, userId, "token.revoke", null, id).run();
+  return true;
+}
+
+export async function tokenPrincipal(db, secret, now = unixNow()) {
+  if (typeof secret !== "string" || !secret.startsWith(TOKEN_PREFIX) || secret.length > 128) return null;
+  return db
+    .prepare(
+      `SELECT t.id AS tokenId, t.org AS tokenOrg, u.id AS userId FROM tokens t JOIN users u ON u.id = t.user_id
+       WHERE t.token_sha256 = ? AND t.expires_at > ? AND t.revoked_at IS NULL AND u.disabled_at IS NULL`,
+    )
+    .bind(await sha256Text(secret), now)
+    .first();
+}
+
+export async function memberRole(db, userId, org) {
+  const row = await db
+    .prepare("SELECT role FROM org_members WHERE org = ? AND user_id = ?")
+    .bind(org, userId)
+    .first();
+  return row?.role ?? null;
+}
+
+/** Whether this token may change packages in `org`. */
+export async function mayPublish(db, principal, org) {
+  if (principal.tokenOrg !== null && principal.tokenOrg !== org) return false;
+  return (await memberRole(db, principal.userId, org)) !== null;
+}
+
+/**
+ * Claim an org: first come, first served.
+ *
+ * `hasPackages(org)` reports packages that predate accounts. Such an org has a
+ * real owner whom D1 does not know, so a stranger must not be able to take it.
+ */
+export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
+  if (!isLevel(org)) return { error: "invalid_org" };
+  const key = collisionKey(org);
+  if (isReservedOrg(key)) return { error: "org_reserved" };
+  const existing = await db
+    .prepare("SELECT slug FROM orgs WHERE collision_key = ?")
+    .bind(key)
+    .first();
+  if (existing) {
+    if (existing.slug === org && (await memberRole(db, userId, org)) === "owner") {
+      return { slug: org, created: false };
+    }
+    return { error: "org_taken", slug: existing.slug };
+  }
+  if (await hasPackages(org)) return { error: "org_reserved" };
+  const [inserted] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO orgs (slug, collision_key, created_by, created_at)
+         SELECT ?1, ?2, ?3, ?4 WHERE (SELECT count(*) FROM orgs WHERE created_by = ?3) < ?5
+         ON CONFLICT DO NOTHING`,
+      )
+      .bind(org, key, userId, now, MAX_ORGS_PER_USER),
+    // Both read back the row just inserted, so a lost race or a reached limit
+    // grants nothing. The audit entry goes first, while no owner exists yet.
+    db
+      .prepare(
+        `INSERT INTO audit_log (at, actor, action, org, subject)
+         SELECT ?1, ?2, 'org.claim', ?3, ?3 FROM orgs
+         WHERE slug = ?3 AND created_by = ?2 AND NOT EXISTS (SELECT 1 FROM org_members WHERE org = ?3)`,
+      )
+      .bind(now, userId, org),
+    db
+      .prepare(
+        `INSERT INTO org_members (org, user_id, role)
+         SELECT slug, created_by, 'owner' FROM orgs WHERE slug = ?1 AND created_by = ?2
+         ON CONFLICT DO NOTHING`,
+      )
+      .bind(org, userId),
+  ]);
+  if (inserted.meta.changes === 1) return { slug: org, created: true };
+  const winner = await db.prepare("SELECT slug FROM orgs WHERE collision_key = ?").bind(key).first();
+  return winner ? { error: "org_taken", slug: winner.slug } : { error: "too_many_orgs" };
+}
+
+/**
+ * Reserve the package name before anything is uploaded. Returns null, or the
+ * existing org or package whose spelling differs only in `-` and `_`.
+ *
+ * The operator credential may publish to an org nobody has claimed. That
+ * records the org without an owner, so nobody can claim it afterwards.
+ */
+export async function reservePackage(db, principal, org, name, now = unixNow()) {
+  if (principal.operator) {
+    await db
+      .prepare("INSERT INTO orgs (slug, collision_key, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+      .bind(org, collisionKey(org), now)
+      .run();
+    const holder = await db
+      .prepare("SELECT slug FROM orgs WHERE collision_key = ?")
+      .bind(collisionKey(org))
+      .first();
+    if (holder.slug !== org) return holder.slug;
+  }
+  await db
+    .prepare(
+      `INSERT INTO packages (org, name, collision_key, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    )
+    .bind(org, name, collisionKey(name), now, now)
+    .run();
+  const holder = await db
+    .prepare("SELECT name FROM packages WHERE org = ? AND collision_key = ?")
+    .bind(org, collisionKey(name))
+    .first();
+  return holder.name === name ? null : holder.name;
+}
+
+/** Record a version that R2 already holds. Safe to repeat. */
+export async function recordVersion(db, principal, { org, name, version }, metadata, now = unixNow()) {
+  const isNew = "NOT EXISTS (SELECT 1 FROM versions WHERE org = ?1 AND name = ?2 AND version = ?3)";
+  // The version row goes last, so the first two statements still see whether
+  // it is new. The batch is one transaction.
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO audit_log (at, actor, action, org, subject)
+         SELECT ?4, ?5, 'version.publish', ?1, ?2 || '@' || ?3 WHERE ${isNew}`,
+      )
+      .bind(org, name, version, now, principal.userId ?? "operator"),
+    db
+      .prepare(
+        `UPDATE packages SET description = ?4, repo_url = ?5, updated_at = ?6
+         WHERE org = ?1 AND name = ?2 AND ${isNew}`,
+      )
+      .bind(org, name, version, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, now),
+    db
+      .prepare(
+        `INSERT INTO versions (org, name, version, sha256, size, published_by, published_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+      )
+      .bind(org, name, version, metadata.sha256, metadata.size, principal.userId ?? null, now),
+  ]);
+}
+
+export async function recordYank(db, principal, { org, name, version }, yanked, now = unixNow()) {
+  await db.batch([
+    db
+      .prepare("UPDATE versions SET yanked = ? WHERE org = ? AND name = ? AND version = ?")
+      .bind(yanked ? 1 : 0, org, name, version),
+    audit(db, now, principal.userId ?? "operator", yanked ? "version.yank" : "version.unyank", org, `${name}@${version}`),
+  ]);
+}
+
+/** Packages with at least one version, newest first, optionally matching `query`. */
+export async function searchPackages(db, query, limit, offset = 0) {
+  const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
+  const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0)
+    AND (p.org || '/' || p.name LIKE ?1 ESCAPE '\\' OR p.description LIKE ?1 ESCAPE '\\')`;
+  const [items, total] = await db.batch([
+    db
+      .prepare(
+        `SELECT p.org, p.name, p.description,
+           (SELECT v.version FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0
+            ORDER BY v.published_at DESC, v.rowid DESC LIMIT 1) AS latest
+         FROM packages p WHERE ${where} ORDER BY p.updated_at DESC, p.org, p.name LIMIT ?2 OFFSET ?3`,
+      )
+      .bind(pattern, limit, offset),
+    db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(pattern),
+  ]);
+  return {
+    items: items.results.map((row) =>
+      Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null)),
+    ),
+    total: total.results[0].n,
+  };
+}
+
+export async function accountOverview(db, userId, now = unixNow()) {
+  const [orgs, tokens] = await db.batch([
+    db
+      .prepare(
+        `SELECT m.org, m.role, o.verified_by FROM org_members m JOIN orgs o ON o.slug = m.org
+         WHERE m.user_id = ? ORDER BY m.org`,
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `SELECT id, name, org, expires_at FROM tokens
+         WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC`,
+      )
+      .bind(userId, now),
+  ]);
+  return { orgs: orgs.results, tokens: tokens.results };
+}

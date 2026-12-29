@@ -1,0 +1,103 @@
+/**
+ * The registry operations this Worker completes from D1 and R2, for as long
+ * as the Workers are the backend (`REGISTRY_BACKEND = "edge"`).
+ */
+
+import { authenticate, handleEdgePublish, handleEdgeYank } from "../../shared/edge-publish.js";
+import { jsonResponse, parseRegistryPath } from "../../shared/github-fallback.js";
+import { publicNativeHostFromOrg } from "../../shared/native-public.js";
+import { claimOrg, searchPackages } from "../../shared/registry-db.js";
+
+const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_taken: 409, too_many_orgs: 429 };
+const CLAIM_DETAIL = {
+  invalid_org: "an org is 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit",
+  org_reserved: "this org is reserved, or already has packages; ask the registry operator",
+  org_taken: "someone else holds this org",
+  too_many_orgs: "this account has claimed as many orgs as it may",
+};
+
+export function edgeIsBackend(env) {
+  return env.REGISTRY_BACKEND === "edge" && Boolean(env.DB && env.ARTIFACTS);
+}
+
+/** Answer the request, or return null when it is not one of these operations. */
+export async function handleEdgeBackend(request, env, routeName) {
+  const operation = {
+    version: request.method === "PUT" ? publish : null,
+    yank,
+    claim_org: claim,
+    search: list,
+    list_packages: list,
+  }[routeName];
+  if (!operation) return null;
+  try {
+    return await operation(request, env, new URL(request.url));
+  } catch (error) {
+    console.error("edge backend failed", error);
+    return answer(503, { error: "registry_unavailable", detail: "try again shortly" });
+  }
+}
+
+/** One result shape for every publish, whichever path reached it. */
+export function publishResponse(result) {
+  const headers = {};
+  // The response body stays exactly the published contract; the mirror outcome
+  // rides in a header so an operator can see it.
+  if (result.ghcr) headers["x-zpkg-ghcr"] = result.ghcr.ok ? "mirrored" : result.ghcr.reason;
+  return jsonResponse(result.body, result.status, { source: "edge-r2", headers });
+}
+
+async function publish(request, env, url) {
+  return publishResponse(await handleEdgePublish(request, env, parseRegistryPath(url.pathname)));
+}
+
+async function yank(request, env, url) {
+  const { status, body } = await handleEdgeYank(
+    request,
+    env,
+    parseRegistryPath(url.pathname.replace(/\/yank$/, "")),
+  );
+  return answer(status, body);
+}
+
+async function claim(request, env) {
+  const principal = await authenticate(request, env);
+  if (!principal) return answer(401, { error: "unauthorized", detail: "claiming an org requires a token" });
+  if (principal.operator || principal.tokenOrg !== null) {
+    return answer(403, { error: "forbidden", detail: "claiming an org needs a user token that is not limited to one org" });
+  }
+  const body = await request.json().catch(() => null);
+  const result = await claimOrg(env.DB, principal.userId, body?.slug, (org) => orgIsInUse(env, org));
+  if (result.error) {
+    return answer(CLAIM_STATUS[result.error], {
+      error: result.error,
+      detail: result.slug ? `${result.slug}: ${CLAIM_DETAIL[result.error]}` : CLAIM_DETAIL[result.error],
+    });
+  }
+  return answer(result.created ? 201 : 200, result);
+}
+
+/** Packages from before accounts existed, or a name that means another registry. */
+export async function orgIsInUse(env, org) {
+  if (publicNativeHostFromOrg(org)) return true;
+  const page = await env.ARTIFACTS.list({ prefix: `metadata/${org}/`, limit: 1 });
+  return page.objects.length > 0;
+}
+
+async function list(request, env, url) {
+  const query = (url.searchParams.get("q") ?? "").slice(0, 200);
+  const limit = boundedInteger(url.searchParams.get("limit"), 50, 1, 100);
+  const offset = boundedInteger(url.searchParams.get("offset"), 0, 0, 100000);
+  const { items, total } = await searchPackages(env.DB, query, limit, offset);
+  const body = url.pathname === "/v1/search" ? { query, items } : { items, total };
+  const response = jsonResponse(body, 200, { source: "edge-d1" });
+  return request.method === "HEAD" ? new Response(null, response) : response;
+}
+
+function boundedInteger(raw, fallback, min, max) {
+  return /^\d{1,9}$/.test(raw ?? "") ? Math.min(max, Math.max(min, Number(raw))) : fallback;
+}
+
+function answer(status, body) {
+  return jsonResponse(body, status, { source: "edge-d1", headers: { "cache-control": "no-store" } });
+}

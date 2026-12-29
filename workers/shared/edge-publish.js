@@ -2,20 +2,19 @@
  * Publishing to R2 from the edge, for the window where no zed-api-server
  * origin is running.
  *
- * The origin normally owns publishing: it authenticates the account, checks
- * that the account may publish to the org, and records the version in its
- * database. None of that exists here, so this path is deliberately narrower
- * than the origin's:
+ * This path is deliberately narrower than the origin's:
  *
- * - It is off unless `EDGE_PUBLISH_ENABLED` is exactly "true" *and* an operator
- *   set `EDGE_PUBLISH_TOKEN`. Two switches on purpose: the flag is reviewed
+ * - It is off unless `EDGE_PUBLISH_ENABLED` is exactly "true" *and* something
+ *   can authenticate a publisher: the accounts database, or the operator's
+ *   `EDGE_PUBLISH_TOKEN`. Two switches on purpose: the flag is reviewed
  *   configuration, so turning the path off is a one-line rollback that does
  *   not depend on a secret having been deleted somewhere else. A registry that
  *   accepts anonymous writes is a supply-chain attack waiting to happen, so
  *   either one missing keeps the old 503.
- * - The token is a single operator credential. It proves "may publish", not
- *   "owns this org" — the edge has no account database to answer ownership
- *   with, and pretending otherwise would be worse than saying so.
+ * - With the accounts database bound as `DB`, a user's token publishes only to
+ *   orgs that user belongs to, and the package name is reserved first. The
+ *   operator token proves "may publish", not "owns this org"; it can publish
+ *   anywhere and is recorded as the operator.
  * - Versions are immutable, and atomically so. The version document is
  *   written with `If-None-Match: *`, which R2 evaluates as a single
  *   create-if-absent operation: of any number of concurrent publishes of one
@@ -35,6 +34,8 @@
  */
 
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
+import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
+import { mayPublish, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
 export const PUBLISH_META_FIELD = "meta";
@@ -51,7 +52,6 @@ export const MAX_PUBLISH_META_BYTES = 1024 * 1024;
 export const MAX_METADATA_LIST_PAGES = 10;
 export const MAX_METADATA_LIST_OBJECTS = 10000;
 
-const ORG_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 
@@ -77,12 +77,12 @@ export function artifactKey(sha256, format) {
 }
 
 export function versionMetadataKey(org, name, version) {
-  if (!ORG_NAME.test(org) || !ORG_NAME.test(name) || !VERSION.test(version)) return null;
+  if (!isPackageCoordinate(org, name) || !VERSION.test(version)) return null;
   return `metadata/${org}/${name}/versions/${version}.json`;
 }
 
 export function packageIndexKey(org, name) {
-  if (!ORG_NAME.test(org) || !ORG_NAME.test(name)) return null;
+  if (!isPackageCoordinate(org, name)) return null;
   return `metadata/${org}/${name}/index.json`;
 }
 
@@ -122,15 +122,32 @@ export function bearerToken(request) {
 /** Whether edge publishing is configured at all. */
 export function edgePublishEnabled(env) {
   return Boolean(
-    env && env.ARTIFACTS && env.EDGE_PUBLISH_TOKEN && env.EDGE_PUBLISH_ENABLED === "true",
+    env && env.ARTIFACTS && (env.DB || env.EDGE_PUBLISH_TOKEN) && env.EDGE_PUBLISH_ENABLED === "true",
   );
 }
 
-export async function authorizePublish(request, env) {
-  if (!edgePublishEnabled(env)) return false;
+/** Who is asking: the operator, a user's token, or null. */
+export async function authenticate(request, env) {
+  if (!edgePublishEnabled(env)) return null;
   const presented = bearerToken(request);
-  if (!presented) return false;
-  return secretsMatch(presented, env.EDGE_PUBLISH_TOKEN);
+  if (!presented) return null;
+  if (await secretsMatch(presented, env.EDGE_PUBLISH_TOKEN)) return { operator: true };
+  return env.DB ? tokenPrincipal(env.DB, presented) : null;
+}
+
+/** Null when this request may change packages in `org`, otherwise the refusal. */
+export async function refuseWrite(principal, env, org) {
+  if (!principal) {
+    return {
+      status: 401,
+      body: { error: "unauthorized", detail: "edge publishing requires a valid bearer token" },
+    };
+  }
+  if (principal.operator || (await mayPublish(env.DB, principal, org))) return null;
+  return {
+    status: 403,
+    body: { error: "not_an_org_member", detail: `this token may not publish to ${org}` },
+  };
 }
 
 /**
@@ -149,7 +166,8 @@ export function validatePublishMeta(meta, route) {
   if (!pkg || typeof pkg !== "object") {
     return { status: 400, code: "invalid_publish_meta", detail: "meta.manifest.package is missing" };
   }
-  if (pkg.org !== route.org || pkg.name !== route.name || pkg.version !== route.version) {
+  const segment = pkg.project === undefined ? pkg.name : `${pkg.project}.${pkg.name}`;
+  if (pkg.org !== route.org || segment !== route.name || pkg.version !== route.version) {
     return {
       status: 422,
       code: "publish_identity_mismatch",
@@ -180,6 +198,12 @@ export function validatePublishMeta(meta, route) {
   return null;
 }
 
+/** `{ project, name }`, or only `{ name }` for an older two-level package. */
+function packageLevels(segment) {
+  const { project, name } = splitPackageSegment(segment);
+  return project === null ? { name } : { project, name };
+}
+
 /**
  * The version document consumers read.
  *
@@ -191,7 +215,7 @@ export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, publi
   const extension = artifactExtension(meta.format);
   const metadata = {
     org: route.org,
-    name: route.name,
+    ...packageLevels(route.name),
     version: route.version,
     sha256,
     size,
@@ -286,7 +310,7 @@ export async function r2PackageMetadata(env, route) {
   } while (cursor);
 
   const published = objects
-    .filter((object) => object.key.endsWith(".json"))
+    .filter((object) => object.key.endsWith(".json") && object.customMetadata?.yanked !== "true")
     .sort((a, b) => new Date(b.uploaded).getTime() - new Date(a.uploaded).getTime());
   if (published.length === 0) return null;
 
@@ -298,7 +322,7 @@ export async function r2PackageMetadata(env, route) {
   const facts = typeof newest.package === "object" ? newest.package : {};
   const metadata = {
     org: route.org,
-    name: route.name,
+    ...packageLevels(route.name),
     vcs: typeof facts.vcs === "string" ? facts.vcs : "git",
     repo_url: typeof facts.repo_url === "string" ? facts.repo_url : "",
     latest: versions[0],
@@ -393,12 +417,9 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
       },
     };
   }
-  if (!(await authorizePublish(request, env))) {
-    return {
-      status: 401,
-      body: { error: "unauthorized", detail: "edge publishing requires a valid bearer token" },
-    };
-  }
+  const principal = await authenticate(request, env);
+  const refusal = await refuseWrite(principal, env, route.org);
+  if (refusal) return refusal;
 
   // Reject invalid declarations before reading, then enforce that declaration
   // against actual streamed bytes before handing each chunk to the parser.
@@ -561,6 +582,16 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     publishedAt,
   });
 
+  if (env.DB) {
+    const holder = await reservePackage(env.DB, principal, route.org, route.name);
+    if (holder !== null) {
+      return {
+        status: 409,
+        body: { error: "name_taken", detail: `the official spelling is ${holder}` },
+      };
+    }
+  }
+
   // The artifact is written first: a version document that points at absent
   // bytes would advertise an install that cannot complete. The key is the
   // digest, so a concurrent or repeated write stores identical bytes and an
@@ -582,6 +613,12 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     onlyIf: new Headers({ "If-None-Match": "*" }),
   });
   if (claimed === null) {
+    // An earlier attempt may have claimed the version and then failed to
+    // record it. Repeating the same publish repairs that.
+    if (env.DB) {
+      const existing = await readJsonObject(env, versionKey);
+      if (existing?.sha256 === digest) await recordVersion(env.DB, principal, route, existing);
+    }
     return {
       status: 409,
       body: {
@@ -590,6 +627,8 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
       },
     };
   }
+
+  if (env.DB) await recordVersion(env.DB, principal, route, versionMetadata);
 
   // GitHub Packages is a second home for the same bytes, so the package
   // survives losing the bucket. It runs only inside this already-authenticated
@@ -625,4 +664,35 @@ async function mirrorToGhcr({ env, route, bytes, digest }) {
   } catch {
     return { ok: false, reason: "mirror_failed" };
   }
+}
+
+/**
+ * Hide a version from resolution, or restore it. The version document changes
+ * only its `yanked` flag, so existing lockfiles keep installing the same bytes.
+ */
+export async function handleEdgeYank(request, env, route) {
+  const principal = await authenticate(request, env);
+  const refusal = await refuseWrite(principal, env, route.org);
+  if (refusal) return refusal;
+  let yanked;
+  try {
+    ({ yanked } = await request.json());
+  } catch {
+    // Falls through to the refusal below.
+  }
+  if (typeof yanked !== "boolean") {
+    return { status: 400, body: { error: "invalid_yank", detail: "expected { \"yanked\": true | false }" } };
+  }
+  const key = versionMetadataKey(route.org, route.name, route.version);
+  const metadata = key && (await readJsonObject(env, key));
+  if (!metadata) return { status: 404, body: { error: "not_found", detail: "no such version" } };
+  await env.ARTIFACTS.put(key, JSON.stringify({ ...metadata, yanked }), {
+    customMetadata: { visibility: "public", yanked: String(yanked) },
+    httpMetadata: { contentType: "application/json" },
+  });
+  if (env.DB) await recordYank(env.DB, principal, route, yanked);
+  return {
+    status: 200,
+    body: { org: route.org, ...packageLevels(route.name), version: route.version, yanked },
+  };
 }

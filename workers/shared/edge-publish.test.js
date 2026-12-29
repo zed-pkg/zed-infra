@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   artifactExtension,
   artifactKey,
-  authorizePublish,
+  authenticate,
   bearerToken,
   buildVersionMetadata,
   edgePublishEnabled,
@@ -188,7 +188,7 @@ test("a wrong or missing token cannot publish", async () => {
     const response = await handleEdgePublish(await publishRequest(bytes, meta, token), env, ROUTE);
     assert.equal(response.status, 401, `token ${token} must be refused`);
   }
-  assert.equal(await authorizePublish(await publishRequest(bytes, meta), env), true);
+  assert.deepEqual(await authenticate(await publishRequest(bytes, meta), env), { operator: true });
   assert.equal(env.ARTIFACTS.objects.size, 0, "a refused publish writes nothing");
 });
 

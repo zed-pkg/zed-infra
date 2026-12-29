@@ -24,6 +24,7 @@ export const ALLOWED_WORKERS = Object.freeze([
   "zpkg-web-proxy",
   "zpkg-app-proxy",
   "zpkg-org-proxy",
+  "zpkg-accounts",
 ]);
 
 export function leaseKey(worker) {

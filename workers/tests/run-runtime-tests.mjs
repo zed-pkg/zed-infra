@@ -1,52 +1,13 @@
 import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { crawlModules } from "./crawl-modules.mjs";
+
 const here = new URL("./", import.meta.url);
-const workersRoot = fileURLToPath(new URL("../", import.meta.url));
 const sourceUrl = new URL("edge-publish.test.mjs", here);
 const generatedUrl = new URL(".edge-publish.generated.test.mjs", here);
 const source = readFileSync(sourceUrl, "utf8");
-
-function normalize(path) {
-  return path.replaceAll("\\", "/");
-}
-
-function crawlModules(entrypoint) {
-  const ordered = [];
-  const seen = new Set();
-
-  function visit(modulePath) {
-    const normalized = normalize(modulePath);
-    if (seen.has(normalized)) return;
-    if (normalized.startsWith("../") || normalized.startsWith("/")) {
-      throw new Error(`module escaped workers root: ${normalized}`);
-    }
-
-    seen.add(normalized);
-    ordered.push(normalized);
-
-    const absolute = resolve(workersRoot, normalized);
-    const text = readFileSync(absolute, "utf8");
-    const specifiers = new Set();
-
-    for (const regex of [
-      /\b(?:import|export)\s+(?:[^"'\`]*?\s+from\s+)?["'](\.[^"']+)["']/g,
-      /\bimport\s*\(\s*["'](\.[^"']+)["']\s*\)/g,
-    ]) {
-      for (const match of text.matchAll(regex)) specifiers.add(match[1]);
-    }
-
-    for (const specifier of specifiers) {
-      const child = normalize(relative(workersRoot, resolve(dirname(absolute), specifier)));
-      visit(child);
-    }
-  }
-
-  visit(entrypoint);
-  return ordered;
-}
 
 function moduleBlock(paths) {
   const rows = paths.map((path) => `            ${JSON.stringify(path)},`).join("\n");
@@ -92,6 +53,7 @@ try {
       "--test-reporter=tap",
       fileURLToPath(generatedUrl),
       fileURLToPath(new URL("origin-websocket.test.mjs", here)),
+      fileURLToPath(new URL("accounts.test.mjs", here)),
     ],
     { stdio: "inherit", timeout: 60_000, killSignal: "SIGKILL" },
   );

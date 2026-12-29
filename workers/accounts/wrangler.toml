@@ -1,0 +1,28 @@
+name = "zpkg-accounts"
+main = "src/index.js"
+compatibility_date = "2026-08-28"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+
+# Sign-in and token management for people. It has no storage binding, so it can
+# never change a package. Secret: GITHUB_CLIENT_SECRET.
+
+[vars]
+PUBLIC_URL = "https://auth.zpkg.net"
+# The GitHub OAuth app's public id. Sign-in answers 503 while this is empty.
+GITHUB_CLIENT_ID = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zpkg-registry"
+database_id = "CREATE_THE_DATABASE_FIRST"
+migrations_dir = "../registry-db/migrations"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
+[[routes]]
+pattern = "auth.zpkg.net"
+custom_domain = true

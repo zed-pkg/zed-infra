@@ -39,6 +39,7 @@ import {
   toPackageMetadata,
   toVersionMetadata,
 } from "../../shared/native-public.js";
+import { edgeIsBackend, handleEdgeBackend, publishResponse } from "./edge-backend.js";
 import { NonPublicObjectError } from "../../shared/public-visibility.js";
 
 const MAX_GITHUB_JSON_BYTES = 1024 * 1024;
@@ -70,7 +71,12 @@ export default {
       });
     }
 
-    // Publishing is the one write this edge can complete by itself: the
+    if (edgeIsBackend(env)) {
+      const answered = await handleEdgeBackend(request, env, decision.route);
+      if (answered) return answered;
+    }
+
+    // Without that backend, publishing is the one write this edge can complete by itself: the
     // bucket is the same one the CDN serves, and the uploaded bytes carry
     // their own proof in their digest. It stays closed unless an operator
     // enabled it, so the default remains "writes need the origin". Every
@@ -91,15 +97,7 @@ export default {
         env,
       );
       if (!probe || originIsUnavailable(probe.status)) {
-        const result = await handleEdgePublish(request, env, writeRoute);
-        // The response body stays exactly the published contract; the mirror
-        // outcome rides in a header so an operator can see it without the
-        // client having to understand a new field.
-        const annotations = { source: "edge-r2", headers: {} };
-        if (result.ghcr) {
-          annotations.headers["x-zpkg-ghcr"] = result.ghcr.ok ? "mirrored" : result.ghcr.reason;
-        }
-        return jsonResponse(result.body, result.status, annotations);
+        return publishResponse(await handleEdgePublish(request, env, writeRoute));
       }
     }
 
@@ -282,7 +280,8 @@ async function tryOrigin(request, env) {
 }
 
 async function nativePublicFallback(route, env) {
-  const host = publicNativeHostFromOrg(route.org);
+  // `project.name` is always a Zed package, never a name in another registry.
+  const host = route.name.includes(".") ? null : publicNativeHostFromOrg(route.org);
   if (!host) return null;
   const metadataUrl =
     route.kind === "get_package"
