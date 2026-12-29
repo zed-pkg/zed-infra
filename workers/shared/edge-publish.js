@@ -160,7 +160,7 @@ async function refuseRepository(principal, env, org, meta) {
   if (answer === "unreadable") {
     return {
       status: 400,
-      body: { error: "invalid_repository_url", detail: "write the repository as https://github.com/owner/repo" },
+      body: { error: "invalid_repository_url", detail: "write the repository as https://github.com/owner/repo, with its current name on GitHub" },
     };
   }
   if (answer !== "unproven") return null;

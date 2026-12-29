@@ -51,6 +51,7 @@ before(async () => {
     // the old origin included, is down.
     outboundService: async (request) => {
       const url = new URL(request.url);
+      if (url.hostname === "github.com" && request.method === "HEAD") return new Response(null);
       if (url.hostname === "raw.githubusercontent.com") {
         const file = controlFiles.get(url.pathname.replace("/HEAD/.well-known/zpkg-verify.txt", ""));
         return new Response(file ?? "404", { status: file ? 200 : 404 });
