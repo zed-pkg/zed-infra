@@ -20,6 +20,8 @@ let mf;
 let db;
 let github;
 let profile;
+/** What each `/owner/repo` says in its verification file. */
+const controlFiles = new Map();
 
 const modules = (entry) =>
   crawlModules(entry).map((path) => ({ type: "ESModule", path: `${root}${path}` }));
@@ -49,6 +51,10 @@ before(async () => {
     // the old origin included, is down.
     outboundService: async (request) => {
       const url = new URL(request.url);
+      if (url.hostname === "raw.githubusercontent.com") {
+        const file = controlFiles.get(url.pathname.replace("/HEAD/.well-known/zpkg-verify.txt", ""));
+        return new Response(file ?? "404", { status: file ? 200 : 404 });
+      }
       if (url.pathname !== "/login/oauth/access_token" && url.href !== "https://api.github.com/user") {
         return new Response("down", { status: 503 });
       }
@@ -150,8 +156,14 @@ const claim = (token, slug) =>
     body: JSON.stringify({ slug }),
   });
 
-async function publish(token, org, segment, version = "1.0.0", content = `${org}${segment}${version}`) {
+async function publish(token, org, segment, version = "1.0.0", content = `${org}${segment}${version}`, repo) {
   const bytes = Buffer.from(content);
+  if (repo === undefined) {
+    // An ordinary publisher has set up the repository once.
+    repo = `https://github.com/${org}/x`;
+    const row = await db.prepare("SELECT id FROM orgs WHERE slug = ?").bind(org).first();
+    controlFiles.set(`/${org}/x`, `zpkg-verify=${row?.id}`);
+  }
   const levels = segment.split(".");
   const form = new FormData();
   form.set(
@@ -163,9 +175,10 @@ async function publish(token, org, segment, version = "1.0.0", content = `${org}
           ...(levels.length === 2 ? { project: levels[0], name: levels[1] } : { name: segment }),
           version,
           description: `about ${segment}`,
-          repository: { vcs: "git", url: "https://github.com/acme/x" },
+          repository: { vcs: "git", url: repo },
         },
       },
+      published_at: "2001-01-01T00:00:00Z",
       vcs_tag: `v${version}`,
       sha256: createHash("sha256").update(bytes).digest("hex"),
       size: bytes.length,
@@ -321,6 +334,22 @@ test("secrets are stored only as hashes", async () => {
     (await db.prepare("SELECT * FROM sessions").all()).results,
   ]);
   assert.ok(!rows.includes(token) && !rows.includes(token.slice(5)));
+});
+
+test("publishing needs a repository that names the org, and says how to add it", async () => {
+  const token = await tokenFor(await signIn(9, "hal"));
+  await claim(token, "hal-co");
+  const from = (repo, name) => publish(token, "hal-co", name, "1.0.0", name, repo);
+  const refused = await from("https://github.com/popular/tool", "p.a");
+  const { error, detail } = await refused.json();
+  assert.deepEqual([refused.status, error], [403, "repository_not_verified"]);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM packages WHERE org = 'hal-co'").first()).n, 0);
+  assert.deepEqual(await status(from("https://GITHUB.com/popular/tool", "p.a")), [400, "invalid_repository_url"]);
+
+  controlFiles.set("/hal/.github", detail.match(/zpkg-verify=[0-9a-f-]{36}/)[0]);
+  assert.equal((await from("https://github.com/hal/any", "p.a")).status, 201);
+  const version = await (await call("registry", `${REGISTRY}/v1/packages/hal-co/p.a/versions/1.0.0`)).json();
+  assert.ok(Date.now() - Date.parse(version.published_at) < 60_000, "the registry sets the release time");
 });
 
 test("installs keep working when the database is gone", async () => {

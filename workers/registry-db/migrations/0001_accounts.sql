@@ -28,6 +28,9 @@ CREATE INDEX sessions_by_expiry ON sessions(expires_at);
 
 CREATE TABLE orgs (
   slug TEXT PRIMARY KEY,
+  -- What a repository names in its verification file. A later holder of the
+  -- same slug gets another id.
+  id TEXT NOT NULL UNIQUE,
   -- The slug with `_` written as `-`, so `a-b` and `a_b` cannot both exist.
   collision_key TEXT NOT NULL UNIQUE,
   created_by TEXT REFERENCES users(id),

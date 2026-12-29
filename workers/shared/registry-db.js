@@ -178,6 +178,10 @@ export async function mayPublish(db, principal, org) {
   return (await memberRole(db, principal.userId, org)) !== null;
 }
 
+export async function orgId(db, org) {
+  return (await db.prepare("SELECT id FROM orgs WHERE slug = ?").bind(org).first())?.id ?? null;
+}
+
 /**
  * Claim an org: first come, first served.
  *
@@ -202,11 +206,11 @@ export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
   const [inserted] = await db.batch([
     db
       .prepare(
-        `INSERT INTO orgs (slug, collision_key, created_by, created_at)
-         SELECT ?1, ?2, ?3, ?4 WHERE (SELECT count(*) FROM orgs WHERE created_by = ?3) < ?5
+        `INSERT INTO orgs (slug, collision_key, created_by, created_at, id)
+         SELECT ?1, ?2, ?3, ?4, ?6 WHERE (SELECT count(*) FROM orgs WHERE created_by = ?3) < ?5
          ON CONFLICT DO NOTHING`,
       )
-      .bind(org, key, userId, now, MAX_ORGS_PER_USER),
+      .bind(org, key, userId, now, MAX_ORGS_PER_USER, crypto.randomUUID()),
     // Both read back the row just inserted, so a lost race or a reached limit
     // grants nothing. The audit entry goes first, while no owner exists yet.
     db
@@ -239,8 +243,8 @@ export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
 export async function reservePackage(db, principal, org, name, now = unixNow()) {
   if (principal.operator) {
     await db
-      .prepare("INSERT INTO orgs (slug, collision_key, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
-      .bind(org, collisionKey(org), now)
+      .prepare("INSERT INTO orgs (slug, collision_key, created_at, id) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
+      .bind(org, collisionKey(org), now, crypto.randomUUID())
       .run();
     const holder = await db
       .prepare("SELECT slug FROM orgs WHERE collision_key = ?")

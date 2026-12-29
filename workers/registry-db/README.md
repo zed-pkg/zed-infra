@@ -18,4 +18,8 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 An org goes to the first person who claims it and shows as unverified. `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts and top-level domains. An org that already has packages in R2 cannot be claimed either; an operator adds its owner by hand.
 
+## Publishing
+
+A publisher must control the GitHub repository that the manifest names. The repository, or its owner's `.github` repository, holds `.well-known/zpkg-verify.txt` with the line `zpkg-verify=<org id>`. A refused publish prints the exact line. Other Git hosts are not checked yet. `published_at` is always the registry's own time.
+
 To go back to the API server, set `REGISTRY_BACKEND` to `"origin"` and deploy.

@@ -35,7 +35,8 @@
 
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
-import { mayPublish, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
+import { mayPublish, orgId, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
+import { CONTROL_FILE, controlLine, repoControl } from "./repo-control.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
 export const PUBLISH_META_FIELD = "meta";
@@ -147,6 +148,30 @@ export async function refuseWrite(principal, env, org) {
   return {
     status: 403,
     body: { error: "not_an_org_member", detail: `this token may not publish to ${org}` },
+  };
+}
+
+/** The operator credential vouches for the repository itself. */
+async function refuseRepository(principal, env, org, meta) {
+  const url = meta.manifest.package.repository?.url;
+  if (principal.operator || url === undefined) return null;
+  const id = await orgId(env.DB, org);
+  const answer = typeof url === "string" ? await repoControl(url, id) : "unreadable";
+  if (answer === "unreadable") {
+    return {
+      status: 400,
+      body: { error: "invalid_repository_url", detail: "write the repository as https://github.com/owner/repo" },
+    };
+  }
+  if (answer !== "unproven") return null;
+  return {
+    status: 403,
+    body: {
+      error: "repository_not_verified",
+      detail: `${url} does not name org \`${org}\`. Add the line \`${controlLine(id)}\` to \`${CONTROL_FILE}\` on `
+        + "its default branch, or in the owner's `.github` repository to cover all of the owner's repositories, "
+        + "then publish again",
+    },
   };
 }
 
@@ -568,10 +593,9 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     return { status: 400, body: { error: "invalid_publish_target", detail: "unroutable coordinates" } };
   }
 
-  const publishedAt =
-    typeof meta.published_at === "string" && meta.published_at !== ""
-      ? meta.published_at
-      : now().toISOString();
+  // Always our clock. Installers wait some days before they pick up a new
+  // release, so a publisher must not be able to date one back.
+  const publishedAt = now().toISOString();
   const cdnBase = env.CDN_PUBLIC_URL || "https://cdn.zpkg.net";
   const versionMetadata = buildVersionMetadata({
     route,
@@ -583,6 +607,8 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
   });
 
   if (env.DB) {
+    const unproven = await refuseRepository(principal, env, route.org, meta);
+    if (unproven) return unproven;
     const holder = await reservePackage(env.DB, principal, route.org, route.name);
     if (holder !== null) {
       return {

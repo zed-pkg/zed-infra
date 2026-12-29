@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { Miniflare, Log, LogLevel, convertV4MiniflareOptions } from "miniflare";
 import WebSocket, { WebSocketServer } from "ws";
 
+import { crawlModules } from "./crawl-modules.mjs";
+
 const root = fileURLToPath(new URL("../", import.meta.url));
 const syntheticHeaders = { origin: "https://app.zpkg.net", cookie: "synthetic=session" };
 
@@ -55,12 +57,7 @@ for (const kind of ["api", "app", "user", "web"]) {
     mf = new Miniflare(convertV4MiniflareOptions({
       workers: [{
         name: `zpkg-${kind}-proxy`,
-        modules: [
-          `${kind}-proxy/src/index.js`,
-          "shared/origin-proxy.js",
-          "shared/origin-transition.js",
-          "shared/github-fallback.js",
-        ].map((path) => ({ type: "ESModule", path: `${root}${path}` })),
+        modules: crawlModules(`${kind}-proxy/src/index.js`).map((path) => ({ type: "ESModule", path: `${root}${path}` })),
         modulesRoot: root,
         compatibilityDate: "2026-08-28",
         compatibilityFlags: ["nodejs_compat"],
