@@ -3,35 +3,42 @@
  *
  * The same rule and the same file as `zed-api-server.rs`: a line with the
  * org's own id, in the repository or in its owner's `.github` repository.
- * Read from GitHub's public pages, because the API's anonymous quota is shared
- * by everyone on Cloudflare's addresses.
  *
  * Names on GitHub can change hands, and an old name may lead to somebody
- * else's repository. A name counts only if its page answers without a
- * redirect, so both repositories belong to the account that has the name now.
+ * else's repository. So a redirected name is refused, and the `.github`
+ * repository counts only if the same account, by its permanent id, owns both.
  */
 
 export const CONTROL_FILE = ".well-known/zpkg-verify.txt";
 const MAX_CONTROL_FILE_BYTES = 64 * 1024;
+const API = "https://api.github.com";
 const GITHUB = /^(?:https?:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
 
 export const controlLine = (orgId) => `zpkg-verify=${orgId}`;
 
-/** "proven", "unproven", "unreadable", or "skipped" for a host we cannot check. */
-export async function repoControl(repoUrl, orgId, get = fetch) {
+/**
+ * `{ check, repoId }`. `check` is "proven", "unproven", "unreadable", or
+ * "unchecked_host" for a host we cannot check. `repoId` is GitHub's permanent
+ * id of a proven repository, otherwise null.
+ */
+export async function repoControl(repoUrl, orgId, { credentials = null, get = fetch } = {}) {
   const match = GITHUB.exec(repoUrl);
   if (!match || /^\.+$/.test(match[1]) || /^\.+$/.test(match[2])) {
-    return namesGithub(repoUrl) ? "unreadable" : "skipped";
+    return { check: namesGithub(repoUrl) ? "unreadable" : "unchecked_host", repoId: null };
   }
   const [, owner, repo] = match;
-  for (const candidate of [repo, ".github"]) {
-    const status = await pageStatus(owner, candidate, get);
-    if (candidate === repo && status !== 200) return status === 404 ? "unproven" : "unreadable";
-    if (status !== 200) continue;
-    const text = await controlFile(owner, candidate, get);
-    if (text?.split("\n").some((line) => line.trim() === controlLine(orgId))) return "proven";
-  }
-  return "unproven";
+  const read = (path, accept) => githubGet(path, accept, credentials, get);
+  const refused = (check) => ({ check, repoId: null });
+
+  const found = await repository(owner, repo, read);
+  if (found === "missing") return refused("unproven");
+  if (found === "renamed") return refused("unreadable");
+  const proven = { check: "proven", repoId: found.id };
+  if (await namesOrg(owner, repo, orgId, read)) return proven;
+  if (repo === ".github") return refused("unproven");
+  const shared = await repository(owner, ".github", read);
+  if (shared.ownerId !== found.ownerId) return refused("unproven");
+  return (await namesOrg(owner, ".github", orgId, read)) ? proven : refused("unproven");
 }
 
 /** An address written so that it could mean GitHub without looking like it. */
@@ -40,30 +47,42 @@ function namesGithub(repoUrl) {
   return authority.includes("%") || repoUrl.toLowerCase().includes("github.com");
 }
 
-async function pageStatus(owner, repo, get) {
-  const response = await get(`https://github.com/${owner}/${repo}`, {
-    method: "HEAD",
-    redirect: "manual",
-    signal: AbortSignal.timeout(5000),
-  });
-  refuseFailure(response);
-  return response.status;
-}
-
-function refuseFailure(response) {
-  if (response.status === 429 || response.status >= 500) throw new Error(`GitHub answered ${response.status}`);
-}
-
-async function controlFile(owner, repo, get) {
-  const response = await get(`https://raw.githubusercontent.com/${owner}/${repo}/HEAD/${CONTROL_FILE}`, {
-    redirect: "manual",
-    signal: AbortSignal.timeout(5000),
-  });
-  if (response.status === 200) {
-    const text = await response.text();
-    return text.length > MAX_CONTROL_FILE_BYTES ? null : text;
+/** `{ id, ownerId }`, "missing", or "renamed" when GitHub sends the name elsewhere. */
+async function repository(owner, repo, read) {
+  const response = await read(`/repos/${owner}/${repo}`, "application/vnd.github+json");
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    return response.status === 404 ? "missing" : "renamed";
   }
-  await response.body?.cancel();
-  refuseFailure(response);
-  return null;
+  const { id, owner: account } = await response.json();
+  if (!Number.isSafeInteger(id) || !Number.isSafeInteger(account?.id)) {
+    throw new Error("GitHub answered without a repository id");
+  }
+  return { id, ownerId: account.id };
+}
+
+async function namesOrg(owner, repo, orgId, read) {
+  const response = await read(`/repos/${owner}/${repo}/contents/${CONTROL_FILE}`, "application/vnd.github.raw+json");
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    return false;
+  }
+  const text = await response.text();
+  return text.length <= MAX_CONTROL_FILE_BYTES
+    && text.split("\n").some((line) => line.trim() === controlLine(orgId));
+}
+
+/**
+ * Asks as our OAuth app when it is configured. That shows only public data,
+ * and has a quota of its own instead of the one for everybody on Cloudflare.
+ */
+async function githubGet(path, accept, credentials, get) {
+  const headers = { accept, "user-agent": "zpkg-registry" };
+  if (credentials) headers.authorization = `Basic ${btoa(`${credentials.id}:${credentials.secret}`)}`;
+  const response = await get(`${API}${path}`, { headers, redirect: "manual", signal: AbortSignal.timeout(5000) });
+  if ([401, 403, 429].includes(response.status) || response.status >= 500) {
+    await response.body?.cancel();
+    throw new Error(`GitHub answered ${response.status}`);
+  }
+  return response;
 }

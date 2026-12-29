@@ -156,11 +156,14 @@ async function newToken(request, env) {
     name: form?.get("name") ?? "",
     org: form?.get("org") || null,
     days: Number(form?.get("days")),
+    scopes: form?.getAll("scope") ?? [],
   });
   if (result.error) {
     const reason = {
       invalid_name: "Give the token a name of up to 64 characters.",
       invalid_expiry: "Choose how long the token lasts.",
+      invalid_scope: "Choose what the token may do.",
+      claim_needs_all_orgs: "Only a token for all your orgs can claim a new one.",
       not_a_member: "You do not belong to that org.",
       too_many_tokens: "You have too many active tokens. Revoke one first.",
     }[result.error];
@@ -225,11 +228,12 @@ function overviewHtml(orgs, tokens) {
   );
   const tokenRows = tokens.map(
     (token) => `<li>${escape(token.name)}, ${token.org ? `only <code>@${escape(token.org)}</code>` : "all your orgs"},
+      may ${escape(token.scopes.replaceAll(" ", ", "))},
       until ${new Date(token.expires_at * 1000).toISOString().slice(0, 10)}
       <form method="post" action="/tokens/revoke"><input type="hidden" name="id" value="${escape(token.id)}"><button>Revoke</button></form></li>`,
   );
   return `<h2>Orgs</h2>
-    ${orgRows.length ? `<ul>${orgRows.join("")}</ul>` : "<p>None yet. Claim one with <code>zed org claim NAME</code>.</p>"}
+    ${orgRows.length ? `<ul>${orgRows.join("")}</ul>` : "<p>None yet. Claim one with <code>zed org claim NAME</code> and a token that may claim orgs.</p>"}
     <h2>Tokens</h2>
     ${tokenRows.length ? `<ul>${tokenRows.join("")}</ul>` : "<p>None yet.</p>"}
     <h2>New token</h2>
@@ -239,6 +243,10 @@ function overviewHtml(orgs, tokens) {
         ${orgs.map(({ org }) => `<option value="${escape(org)}">@${escape(org)}</option>`).join("")}</select></label>
       <label>Lasts <select name="days">
         ${TOKEN_DAYS.map((days) => `<option value="${days}"${days === 90 ? " selected" : ""}>${days} days</option>`).join("")}</select></label>
+      <fieldset><legend>May</legend>
+        <label><input type="checkbox" name="scope" value="upload" checked> Publish new versions</label>
+        <label><input type="checkbox" name="scope" value="yank"> Yank and restore versions</label>
+        <label><input type="checkbox" name="scope" value="claim"> Claim new orgs</label></fieldset>
       <button>Create token</button>
     </form>
     <form method="post" action="/logout"><button>Sign out</button></form>`;

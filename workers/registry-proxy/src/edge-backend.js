@@ -3,11 +3,13 @@
  * as the Workers are the backend (`REGISTRY_BACKEND = "edge"`).
  */
 
-import { authenticate, handleEdgePublish, handleEdgeYank } from "../../shared/edge-publish.js";
+import { authenticate, handleEdgePublish, handleEdgeYank, refuseScope } from "../../shared/edge-publish.js";
 import { jsonResponse, parseRegistryPath } from "../../shared/github-fallback.js";
 import { publicNativeHostFromOrg } from "../../shared/native-public.js";
+import { collisionKey } from "../../shared/package-segment.js";
 import { claimOrg, searchPackages } from "../../shared/registry-db.js";
 
+const MAX_ORG_PAGES = 20;
 const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_taken: 409, too_many_orgs: 429 };
 const CLAIM_DETAIL = {
   invalid_org: "an org is 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit",
@@ -66,6 +68,10 @@ async function claim(request, env) {
   if (principal.operator || principal.tokenOrg !== null) {
     return answer(403, { error: "forbidden", detail: "claiming an org needs a user token that is not limited to one org" });
   }
+  if (!principal.scopes.includes("claim")) {
+    const { status, body } = refuseScope("claim");
+    return answer(status, body);
+  }
   const body = await request.json().catch(() => null);
   const result = await claimOrg(env.DB, principal.userId, body?.slug, (org) => orgIsInUse(env, org));
   if (result.error) {
@@ -77,11 +83,23 @@ async function claim(request, env) {
   return answer(result.created ? 201 : 200, result);
 }
 
-/** Packages from before accounts existed, or a name that means another registry. */
+/**
+ * Packages from before accounts existed, or a name that means another
+ * registry. `a_b` is in use when `a-b` has packages, so this looks at every
+ * org with the same first part.
+ */
 export async function orgIsInUse(env, org) {
   if (publicNativeHostFromOrg(org)) return true;
-  const page = await env.ARTIFACTS.list({ prefix: `metadata/${org}/`, limit: 1 });
-  return page.objects.length > 0;
+  const key = collisionKey(org);
+  const prefix = `metadata/${org.split(/[-_]/)[0]}`;
+  let cursor;
+  for (let pages = 0; pages < MAX_ORG_PAGES; pages += 1) {
+    const page = await env.ARTIFACTS.list({ prefix, delimiter: "/", cursor });
+    if (page.delimitedPrefixes.some((found) => collisionKey(found.split("/")[1]) === key)) return true;
+    if (!page.truncated) return false;
+    cursor = page.cursor;
+  }
+  throw new Error("too many orgs to compare");
 }
 
 async function list(request, env, url) {

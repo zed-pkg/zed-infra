@@ -13,6 +13,7 @@ export const SESSION_SECONDS = 14 * 24 * 3600;
 export const MAX_TOKEN_DAYS = 365;
 export const MAX_ACTIVE_TOKENS = 50;
 export const MAX_ORGS_PER_USER = 10;
+export const TOKEN_SCOPES = ["upload", "yank", "claim"];
 
 /**
  * Names that would read as ours, as a toolchain library, as another registry,
@@ -117,9 +118,12 @@ export async function endSession(db, secret) {
 }
 
 /** Returns the secret once; only its hash is kept. */
-export async function createToken(db, userId, { name, org = null, days }, now = unixNow()) {
+export async function createToken(db, userId, { name, org = null, days, scopes }, now = unixNow()) {
   if (typeof name !== "string" || !/^[^\p{C}]{1,64}$/u.test(name.trim())) return { error: "invalid_name" };
   if (!Number.isInteger(days) || days < 1 || days > MAX_TOKEN_DAYS) return { error: "invalid_expiry" };
+  const granted = TOKEN_SCOPES.filter((scope) => scopes?.includes(scope));
+  if (granted.length === 0 || granted.length !== scopes.length) return { error: "invalid_scope" };
+  if (org !== null && granted.includes("claim")) return { error: "claim_needs_all_orgs" };
   if (org !== null && !(await memberRole(db, userId, org))) return { error: "not_a_member" };
   const secret = randomSecret(TOKEN_PREFIX);
   const id = crypto.randomUUID();
@@ -127,12 +131,12 @@ export async function createToken(db, userId, { name, org = null, days }, now = 
   const [inserted] = await db.batch([
     db
       .prepare(
-        `INSERT INTO tokens (id, user_id, token_sha256, name, org, created_at, expires_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+        `INSERT INTO tokens (id, user_id, token_sha256, name, org, created_at, expires_at, scopes)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
          WHERE (SELECT count(*) FROM tokens
                 WHERE user_id = ?2 AND revoked_at IS NULL AND expires_at > ?6) < ?8`,
       )
-      .bind(id, userId, await sha256Text(secret), name.trim(), org, now, now + days * 86400, MAX_ACTIVE_TOKENS),
+      .bind(id, userId, await sha256Text(secret), name.trim(), org, now, now + days * 86400, MAX_ACTIVE_TOKENS, granted.join(" ")),
     db
       .prepare(
         `INSERT INTO audit_log (at, actor, action, org, subject)
@@ -155,13 +159,14 @@ export async function revokeToken(db, userId, id, now = unixNow()) {
 
 export async function tokenPrincipal(db, secret, now = unixNow()) {
   if (typeof secret !== "string" || !secret.startsWith(TOKEN_PREFIX) || secret.length > 128) return null;
-  return db
+  const row = await db
     .prepare(
-      `SELECT t.id AS tokenId, t.org AS tokenOrg, u.id AS userId FROM tokens t JOIN users u ON u.id = t.user_id
+      `SELECT t.id AS tokenId, t.org AS tokenOrg, t.scopes, u.id AS userId FROM tokens t JOIN users u ON u.id = t.user_id
        WHERE t.token_sha256 = ? AND t.expires_at > ? AND t.revoked_at IS NULL AND u.disabled_at IS NULL`,
     )
     .bind(await sha256Text(secret), now)
     .first();
+  return row && { ...row, scopes: row.scopes.split(" ") };
 }
 
 export async function memberRole(db, userId, org) {
@@ -173,7 +178,7 @@ export async function memberRole(db, userId, org) {
 }
 
 /** Whether this token may change packages in `org`. */
-export async function mayPublish(db, principal, org) {
+export async function mayWrite(db, principal, org) {
   if (principal.tokenOrg !== null && principal.tokenOrg !== org) return false;
   return (await memberRole(db, principal.userId, org)) !== null;
 }
@@ -266,8 +271,12 @@ export async function reservePackage(db, principal, org, name, now = unixNow()) 
   return holder.name === name ? null : holder.name;
 }
 
-/** Record a version that R2 already holds. Safe to repeat. */
-export async function recordVersion(db, principal, { org, name, version }, metadata, now = unixNow()) {
+/**
+ * Record a version that R2 already holds. Safe to repeat. `record` is what R2
+ * keeps beside the version; a version from before accounts has only its time.
+ */
+export async function recordVersion(db, { org, name, version }, metadata, record) {
+  const received = Math.floor(Date.parse(record.receivedAt) / 1000);
   const isNew = "NOT EXISTS (SELECT 1 FROM versions WHERE org = ?1 AND name = ?2 AND version = ?3)";
   // The version row goes last, so the first two statements still see whether
   // it is new. The batch is one transaction.
@@ -277,19 +286,23 @@ export async function recordVersion(db, principal, { org, name, version }, metad
         `INSERT INTO audit_log (at, actor, action, org, subject)
          SELECT ?4, ?5, 'version.publish', ?1, ?2 || '@' || ?3 WHERE ${isNew}`,
       )
-      .bind(org, name, version, now, principal.userId ?? "operator"),
+      .bind(org, name, version, received, record.userId ?? "operator"),
     db
       .prepare(
         `UPDATE packages SET description = ?4, repo_url = ?5, updated_at = ?6
          WHERE org = ?1 AND name = ?2 AND ${isNew}`,
       )
-      .bind(org, name, version, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, now),
+      .bind(org, name, version, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received),
     db
       .prepare(
-        `INSERT INTO versions (org, name, version, sha256, size, published_by, published_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        `INSERT INTO versions (org, name, version, sha256, size, org_id, repo_check, repo_id,
+           published_by, token_id, received_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
       )
-      .bind(org, name, version, metadata.sha256, metadata.size, principal.userId ?? null, now),
+      .bind(
+        org, name, version, metadata.sha256, metadata.size, record.orgId ?? null, record.repoCheck ?? "none",
+        record.repoId === undefined ? null : Number(record.repoId), record.userId ?? null, record.tokenId ?? null, received,
+      ),
   ]);
 }
 
@@ -312,7 +325,7 @@ export async function searchPackages(db, query, limit, offset = 0) {
       .prepare(
         `SELECT p.org, p.name, p.description,
            (SELECT v.version FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0
-            ORDER BY v.published_at DESC, v.rowid DESC LIMIT 1) AS latest
+            ORDER BY v.received_at DESC, v.rowid DESC LIMIT 1) AS latest
          FROM packages p WHERE ${where} ORDER BY p.updated_at DESC, p.org, p.name LIMIT ?2 OFFSET ?3`,
       )
       .bind(pattern, limit, offset),
@@ -336,7 +349,7 @@ export async function accountOverview(db, userId, now = unixNow()) {
       .bind(userId),
     db
       .prepare(
-        `SELECT id, name, org, expires_at FROM tokens
+        `SELECT id, name, org, scopes, expires_at FROM tokens
          WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC`,
       )
       .bind(userId, now),

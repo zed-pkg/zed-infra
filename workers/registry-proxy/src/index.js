@@ -59,6 +59,29 @@ export default {
       if (answered) return answered;
     }
 
+    // While the Workers are the backend, the bucket is the only authority for
+    // zpkg names. The old API server does not know what was published here, so
+    // its 404 must not hide a package.
+    if (env.REGISTRY_BACKEND === "edge" && ["GET", "HEAD"].includes(request.method)) {
+      const wanted = parseRegistryPath(url.pathname);
+      if (["get_package", "get_version"].includes(wanted?.kind) && !publicNativeHostFromOrg(wanted.org)) {
+        try {
+          const published = await r2PublishedFallback(wanted, env);
+          if (published) return responseForMethod(request.method, published);
+          // An unreadable bucket also ends up here, and is not a missing package.
+          await env.ARTIFACTS.head("metadata/");
+        } catch (error) {
+          if (!(error instanceof NonPublicObjectError)) {
+            return responseForMethod(
+              request.method,
+              problem(503, "registry_unavailable", "try again shortly", { "retry-after": "30" }),
+            );
+          }
+        }
+        return responseForMethod(request.method, problem(404, "not_found", "no such public package"));
+      }
+    }
+
     // Without that backend, publishing is the one write this edge can complete by itself: the
     // bucket is the same one the CDN serves, and the uploaded bytes carry
     // their own proof in their digest. It stays closed unless an operator

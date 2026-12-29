@@ -54,6 +54,8 @@ CREATE TABLE tokens (
   name TEXT NOT NULL,
   -- NULL means every org the user belongs to.
   org TEXT REFERENCES orgs(slug),
+  -- Some of `upload`, `yank` and `claim`, separated by spaces.
+  scopes TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER
@@ -81,9 +83,18 @@ CREATE TABLE versions (
   version TEXT NOT NULL,
   sha256 TEXT NOT NULL,
   size INTEGER NOT NULL,
-  -- NULL when the operator credential published it.
+  -- `orgs.id` at the time, because a slug can get another holder.
+  org_id TEXT,
+  -- How the publisher's hold on the repository was checked. `none` is a
+  -- version from before these checks.
+  repo_check TEXT NOT NULL CHECK (repo_check IN ('proven', 'unchecked_host', 'none', 'operator')),
+  -- GitHub's permanent id, for a proven repository.
+  repo_id INTEGER,
+  -- Both are NULL when the operator credential published it.
   published_by TEXT REFERENCES users(id),
-  published_at INTEGER NOT NULL,
+  token_id TEXT REFERENCES tokens(id),
+  -- Our clock, not the time the publisher wrote.
+  received_at INTEGER NOT NULL,
   yanked INTEGER NOT NULL DEFAULT 0 CHECK (yanked IN (0, 1)),
   PRIMARY KEY (org, name, version),
   FOREIGN KEY (org, name) REFERENCES packages(org, name)

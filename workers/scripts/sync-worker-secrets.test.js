@@ -21,6 +21,7 @@ test("a configured secret is synced and an absent one is revoked", () => {
     { name: "EDGE_PUBLISH_TOKEN", action: "put", value: "value" },
     // Never configured here, so the Worker must not hold it either.
     { name: "GITHUB_PACKAGES_TOKEN", action: "delete" },
+    { name: "GITHUB_CLIENT_SECRET", action: "delete" },
   ]);
 });
 
@@ -53,7 +54,7 @@ test("removing the repository secret takes the credential off the Worker", async
     token: "cf-token",
     fetchImpl,
   });
-  assert.deepEqual(results.map((result) => result.outcome), ["revoked", "revoked"]);
+  assert.deepEqual(results.map((result) => result.outcome), ["revoked", "revoked", "revoked"]);
   assert.ok(fetchImpl.calls.every((call) => call.method === "DELETE"));
   assert.ok(fetchImpl.calls[0].url.endsWith("/secrets/EDGE_PUBLISH_TOKEN"));
 });
@@ -78,7 +79,7 @@ test("revoking a secret the Worker never held is success", async () => {
     token: "cf-token",
     fetchImpl,
   });
-  assert.deepEqual(results.map((result) => result.outcome), ["absent", "absent"]);
+  assert.deepEqual(results.map((result) => result.outcome), ["absent", "absent", "absent"]);
 });
 
 test("a revocation that did not happen fails the deploy", async () => {

@@ -20,6 +20,7 @@ export const MANAGED_SECRETS = Object.freeze({
   "zpkg-registry-proxy": Object.freeze({
     EDGE_PUBLISH_TOKEN: "EDGE_PUBLISH_TOKEN",
     GITHUB_PACKAGES_TOKEN: "GITHUB_PACKAGES_TOKEN",
+    GITHUB_CLIENT_SECRET: "GITHUB_CLIENT_SECRET",
   }),
   "zpkg-accounts": Object.freeze({
     GITHUB_CLIENT_SECRET: "GITHUB_CLIENT_SECRET",

@@ -47,13 +47,15 @@ before(async () => {
     compatibilityDate: "2026-08-28",
     compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "registry" },
-    // GitHub is the only host these Workers reach here. Everything else,
-    // the old origin included, is down.
+    // GitHub is the only host these Workers reach here. The old API server is
+    // up but empty, and everything else is down.
     outboundService: async (request) => {
       const url = new URL(request.url);
-      if (url.hostname === "github.com" && request.method === "HEAD") return new Response(null);
-      if (url.hostname === "raw.githubusercontent.com") {
-        const file = controlFiles.get(url.pathname.replace("/HEAD/.well-known/zpkg-verify.txt", ""));
+      if (url.hostname === "api.zpkg.net") return new Response("{}", { status: 404 });
+      if (url.hostname === "api.github.com" && url.pathname.startsWith("/repos/")) {
+        const [, , owner, repo, contents] = url.pathname.split("/");
+        if (!contents) return Response.json({ id: 77, owner: { id: owner.length } });
+        const file = controlFiles.get(`/${owner}/${repo}`);
         return new Response(file ?? "404", { status: file ? 200 : 404 });
       }
       if (url.pathname !== "/login/oauth/access_token" && url.href !== "https://api.github.com/user") {
@@ -74,7 +76,7 @@ before(async () => {
           name: "registry",
           modules: modules("registry-proxy/src/index.js"),
           r2Buckets: { ARTIFACTS: "artifacts" },
-          bindings: { EDGE_PUBLISH_ENABLED: "true", EDGE_PUBLISH_TOKEN: OPERATOR, REGISTRY_BACKEND: "edge" },
+          bindings: { EDGE_PUBLISH_ENABLED: "true", EDGE_PUBLISH_TOKEN: OPERATOR, REGISTRY_BACKEND: "edge", ORIGIN_URL: "https://api.zpkg.net" },
         },
         {
           ...shared,
@@ -132,7 +134,9 @@ async function signIn(id, login) {
 }
 
 const post = (path, cookie, fields = {}, origin = AUTH) => {
-  const body = new URLSearchParams(fields).toString();
+  const body = new URLSearchParams(
+    Object.entries(fields).flatMap(([name, value]) => [value].flat().map((one) => [name, one])),
+  ).toString();
   return call("browser", `${AUTH}${path}`, {
     method: "POST",
     body,
@@ -146,7 +150,9 @@ const post = (path, cookie, fields = {}, origin = AUTH) => {
 };
 
 async function tokenFor(cookie, fields = {}) {
-  const response = await post("/tokens", cookie, { name: "test", days: "90", org: "", ...fields });
+  const response = await post("/tokens", cookie, {
+    name: "test", days: "90", org: "", scope: fields.org ? ["upload", "yank"] : ["upload", "yank", "claim"], ...fields,
+  });
   return (await response.text()).match(/zpkg_[\w-]+/)?.[0];
 }
 
@@ -157,7 +163,7 @@ const claim = (token, slug) =>
     body: JSON.stringify({ slug }),
   });
 
-async function publish(token, org, segment, version = "1.0.0", content = `${org}${segment}${version}`, repo) {
+async function publish(token, org, segment, version = "1.0.0", content = `${org}${segment}${version}`, repo, extra = {}) {
   const bytes = Buffer.from(content);
   if (repo === undefined) {
     // An ordinary publisher has set up the repository once.
@@ -176,7 +182,7 @@ async function publish(token, org, segment, version = "1.0.0", content = `${org}
           ...(levels.length === 2 ? { project: levels[0], name: levels[1] } : { name: segment }),
           version,
           description: `about ${segment}`,
-          repository: { vcs: "git", url: repo },
+          ...(repo !== null && { repository: { vcs: "git", url: repo } }),
         },
       },
       published_at: "2001-01-01T00:00:00Z",
@@ -184,6 +190,7 @@ async function publish(token, org, segment, version = "1.0.0", content = `${org}
       sha256: createHash("sha256").update(bytes).digest("hex"),
       size: bytes.length,
       format: "tar.gz",
+      ...extra,
     }),
   );
   form.set("artifact", new Blob([bytes]), "p.tar.gz");
@@ -261,6 +268,7 @@ test("reserved names, other spellings and orgs with older packages cannot be cla
     ["atto_lang", 409, "org_reserved"],
     ["npm", 409, "org_reserved"],
     ["before-accounts", 409, "org_reserved"],
+    ["before_accounts", 409, "org_reserved"],
     ["legacy-co", 409, "org_taken"],
     ["my-co", 409, "org_taken"],
     ["has.dot", 422, "invalid_org"],
@@ -321,6 +329,51 @@ test("a renamed GitHub login keeps its account, and its old name gets a new one"
   assert.deepEqual(rows.results.map((row) => row.login), ["new-name", "old-name"]);
 });
 
+const yankAs = (token, org, name, version, yanked) =>
+  call("registry", `${REGISTRY}/v1/packages/${org}/${name}/versions/${version}/yank`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({ yanked }),
+  });
+
+test("a token does only what it was made for", async () => {
+  const cookie = await signIn(12, "ivy");
+  const claimer = await tokenFor(cookie, { scope: ["claim"] });
+  assert.equal((await claim(claimer, "ivy-co")).status, 201);
+  assert.deepEqual(await status(publish(claimer, "ivy-co", "p.a")), [403, "token_scope"]);
+  const uploader = await tokenFor(cookie, { scope: ["upload"] });
+  assert.equal((await publish(uploader, "ivy-co", "p.a")).status, 201);
+  assert.deepEqual(await status(yankAs(uploader, "ivy-co", "p.a", "1.0.0", true)), [403, "token_scope"]);
+  assert.deepEqual(await status(claim(uploader, "ivy-two")), [403, "token_scope"]);
+  for (const fields of [{ scope: [] }, { scope: ["admin"] }, { scope: ["upload", "admin"] }, { org: "ivy-co", scope: ["claim"] }]) {
+    assert.equal(await tokenFor(cookie, fields), undefined, JSON.stringify(fields));
+  }
+});
+
+test("a yank keeps the order of versions and the record of each", async () => {
+  const token = await tokenFor(await signIn(13, "jo"));
+  await claim(token, "jo-co");
+  for (const version of ["1.0.0", "2.0.0"]) assert.equal((await publish(token, "jo-co", "p.a", version)).status, 201);
+  const read = (path = "") => call("registry", `${REGISTRY}/v1/packages/jo-co/p.a${path}`).then((r) => r.json());
+  const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
+  const record = async () => (await bucket.head("metadata/jo-co/p.a/versions/1.0.0.json")).customMetadata;
+  const [before, document] = [await record(), await read("/versions/1.0.0")];
+  for (const yanked of [true, false]) assert.equal((await yankAs(token, "jo-co", "p.a", "1.0.0", yanked)).status, 200);
+  assert.deepEqual((await read()).versions, ["2.0.0", "1.0.0"]);
+  assert.equal((await read()).latest, "2.0.0");
+  assert.deepEqual(await record(), { ...before, yanked: "false" });
+  assert.deepEqual(await read("/versions/1.0.0"), document);
+});
+
+test("a signed release needs the time it was signed with", async () => {
+  const signed = (published_at) =>
+    publish(OPERATOR, "legacy-co", "signed", "1.0.0", "signed", undefined, { published_at, signatures: [{ key_id: "k" }] });
+  for (const time of [undefined, "yesterday", 5]) {
+    assert.deepEqual(await status(signed(time)), [422, "invalid_publish_meta"]);
+  }
+  assert.equal((await signed("2026-12-29T10:00:00Z")).status, 201);
+});
+
 test("repeating a publish repairs a version that was stored but not recorded", async () => {
   assert.equal((await publish(OPERATOR, "legacy-co", "repair")).status, 201);
   await db.prepare("DELETE FROM versions WHERE name = 'repair'").run();
@@ -350,7 +403,19 @@ test("publishing needs a repository that names the org, and says how to add it",
   controlFiles.set("/hal/.github", detail.match(/zpkg-verify=[0-9a-f-]{36}/)[0]);
   assert.equal((await from("https://github.com/hal/any", "p.a")).status, 201);
   const version = await (await call("registry", `${REGISTRY}/v1/packages/hal-co/p.a/versions/1.0.0`)).json();
-  assert.ok(Date.now() - Date.parse(version.published_at) < 60_000, "the registry sets the release time");
+  assert.equal(version.published_at, "2001-01-01T00:00:00Z", "a signature covers the publisher's time");
+  assert.ok(Date.now() - Date.parse(version.registry_received_at) < 60_000, "our clock says how old it is");
+  assert.deepEqual(await status(from(null, "p.b")), [400, "invalid_repository_url"]);
+  assert.equal((await from("https://gitlab.com/hal/any", "p.c")).status, 201);
+  const rows = await db.prepare(
+    `SELECT v.name, v.repo_check, v.repo_id, v.org_id = o.id AS org, v.token_id = t.id AS token
+     FROM versions v JOIN orgs o ON o.slug = v.org JOIN tokens t ON t.user_id = v.published_by
+     WHERE v.org = 'hal-co' ORDER BY v.name`,
+  ).all();
+  assert.deepEqual(rows.results, [
+    { name: "p.a", repo_check: "proven", repo_id: 77, org: 1, token: 1 },
+    { name: "p.c", repo_check: "unchecked_host", repo_id: null, org: 1, token: 1 },
+  ]);
 });
 
 test("installs keep working when the database is gone", async () => {

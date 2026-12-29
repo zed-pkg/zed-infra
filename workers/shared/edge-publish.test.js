@@ -40,6 +40,7 @@ function fakeBucket(seed = {}) {
       return {
         size: bytes.byteLength,
         body: new Response(bytes).body,
+        uploaded: uploaded.get(key),
         customMetadata: metadata.get(key),
         async text() {
           return typeof value === "string" ? value : new TextDecoder().decode(value);
@@ -314,7 +315,7 @@ test("publisher signatures and mirrors survive the round trip", () => {
     sha256: "d".repeat(64),
     size: 10,
     cdnBase: "https://cdn.zpkg.net/",
-    publishedAt: "2026-09-19T00:00:00Z",
+    receivedAt: "2026-09-19T00:00:00Z",
   });
   assert.equal(metadata.vcs_commit, "c".repeat(40));
   assert.equal(metadata.mirrors.length, 1);
@@ -435,7 +436,7 @@ test("public publication marks artifact and metadata without changing the respon
   const result = await handleEdgePublish(await publishRequest(bytes, meta), env, ROUTE);
   assert.equal(result.status, 201);
   for (const key of [artifactKey(meta.sha256, meta.format), versionMetadataKey(ROUTE.org, ROUTE.name, ROUTE.version)]) {
-    assert.deepEqual((await env.ARTIFACTS.get(key)).customMetadata, { visibility: "public" });
+    assert.equal((await env.ARTIFACTS.get(key)).customMetadata.visibility, "public");
   }
   assert.equal((await r2VersionMetadata(env, ROUTE)).sha256, meta.sha256);
 });

@@ -9,8 +9,9 @@ workers_dev = false
 # `registry.zpkg.net/*` hostname remains as a compatibility route. The Worker
 # rejects account/auth/admin paths before origin I/O, including compatibility
 # account routes that also happen to live below /v1.
-# GitHub fallback is deliberately anonymous; do not attach a token that could
-# make private repositories observable to this public edge.
+# Do not attach a GitHub token that could make private repositories observable
+# to this public edge. The OAuth app's own id and secret, which read only public
+# data, are used for one thing: checking who controls a repository on publish.
 # entry.js stamps every response with x-zed-edge: registry so outside-in
 # attestations can distinguish this Worker from the Rust origin and generic
 # Cloudflare error pages.
@@ -28,6 +29,9 @@ EDGE_PUBLISH_ENABLED = "true"
 # "edge": this Worker answers publish, yank, org claims and search itself, from
 # D1 and R2. Any other value sends them to ORIGIN_URL first, as before.
 REGISTRY_BACKEND = "edge"
+# The same public id as in accounts/wrangler.toml. Its secret is
+# GITHUB_CLIENT_SECRET.
+GITHUB_CLIENT_ID = ""
 ORIGIN_TIMEOUT_MS = "4000"
 FALLBACK_TIMEOUT_MS = "4000"
 

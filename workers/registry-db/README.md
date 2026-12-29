@@ -4,22 +4,37 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
 
 - **D1 decides who may write:** users, sessions, tokens, orgs, members, the package catalogue and an audit log.
 - **R2 decides what exists.** A version is claimed by one create-if-absent write, and installs read only R2. If D1 is down, publishing stops and installs continue.
+- **R2 also keeps how each version got there** in the object's metadata: when it was received, the org id, the user, the token, and how the repository was checked. `versions` can be rebuilt from it.
 - Tokens and sessions are stored as SHA-256 hashes. There are no passwords.
 
 ## Set it up once
 
 1. `npx wrangler d1 create zpkg-registry`, then put the printed id into `registry-proxy/wrangler.toml` and `accounts/wrangler.toml`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
-3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
+3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
 
 Each deploy applies new files in `migrations/`. A migration may only add, because the previous Workers still run while it is applied.
 
 ## Orgs
 
-An org goes to the first person who claims it and shows as unverified. `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts and top-level domains. An org that already has packages in R2 cannot be claimed either; an operator adds its owner by hand.
+An org goes to the first person who claims it and shows as unverified. `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts and top-level domains. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator adds its owner by hand.
 
 ## Publishing
 
-A publisher must control the GitHub repository that the manifest names. The repository, or its owner's `.github` repository, holds `.well-known/zpkg-verify.txt` with the line `zpkg-verify=<org id>`. A refused publish prints the exact line. A repository that was renamed must be declared by its current name. Other Git hosts are not checked yet. `published_at` is always the registry's own time.
+A publisher must control the GitHub repository that the manifest names. The repository, or its owner's `.github` repository, holds `.well-known/zpkg-verify.txt` with the line `zpkg-verify=<org id>`. A refused publish prints the exact line. A repository that was renamed must be declared by its current name. Other Git hosts are not checked yet, and are recorded as `unchecked_host`. A manifest without a repository is refused.
 
-To go back to the API server, set `REGISTRY_BACKEND` to `"origin"` and deploy.
+`published_at` is the time the publisher wrote, because signatures cover it. `registry_received_at` is the registry's own time. Use that one to decide how old a release is.
+
+A token may do only what was ticked when it was made: `upload`, `yank` or `claim`.
+
+## Versions from before accounts
+
+The operator token published these without a repository check. They have no `receivedAt` in their R2 metadata, and `repo_check` is `none` if they are recorded. List every stored version with an R2 key that can only read:
+
+```sh
+aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<account id>.r2.cloudflarestorage.com
+```
+
+## Going back to the API server
+
+Import every version in R2 into the API server first. Its 404 is final, so a package it does not know disappears. Then set `REGISTRY_BACKEND` to `"origin"` and deploy.
