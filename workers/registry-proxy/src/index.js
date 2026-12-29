@@ -41,6 +41,9 @@ import {
 } from "../../shared/native-public.js";
 import { NonPublicObjectError } from "../../shared/public-visibility.js";
 
+/** Global `fetch` in the shape of a service binding. Workers reject it as a bare method. */
+const DIRECT = { fetch: (url, init) => fetch(url, init) };
+
 const MAX_GITHUB_JSON_BYTES = 1024 * 1024;
 const MAX_GITHUB_FEED_BYTES = 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
@@ -292,7 +295,7 @@ async function nativePublicFallback(route, env) {
 
   const response = await fetch(metadataUrl, {
     headers: nativeHeaders(),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
   });
   if (statusMeansPrivateOrMissing(response.status) || !response.ok) return null;
@@ -393,11 +396,11 @@ async function githubPublicFallback(route, env) {
 async function packageFromGithubReleaseFeed(identity, env) {
   const candidates = [
     {
-      fetcher: env?.CDN?.fetch ? env.CDN : { fetch },
+      fetcher: env?.CDN?.fetch ? env.CDN : DIRECT,
       url: `https://cdn.zpkg.net/github/${identity.owner}/${identity.repo}/releases.atom`,
     },
     {
-      fetcher: { fetch },
+      fetcher: DIRECT,
       url: `${GITHUB_WEB}/${identity.owner}/${identity.repo}/releases.atom`,
     },
   ];
@@ -406,7 +409,7 @@ async function packageFromGithubReleaseFeed(identity, env) {
     try {
       const response = await candidate.fetcher.fetch(candidate.url, {
         headers: { Accept: "application/atom+xml", "User-Agent": USER_AGENT },
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
       });
       if (!response.ok) continue;
@@ -430,7 +433,7 @@ async function packageFromGithubReleaseFeed(identity, env) {
   try {
     const responseManifest = await fetch(githubRawManifestUrl(identity, `v${versions[0]}`), {
       headers: { Accept: "text/plain", "User-Agent": USER_AGENT },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
     });
     if (responseManifest.ok) {
@@ -520,10 +523,10 @@ function cdnReleaseSidecarUrl(identity, tag, sidecar) {
 
 async function fetchCdnReleaseSidecar(url, env) {
   try {
-    const fetcher = env?.CDN?.fetch ? env.CDN : { fetch };
+    const fetcher = env?.CDN?.fetch ? env.CDN : DIRECT;
     return await fetcher.fetch(url, {
       headers: { Accept: "application/octet-stream", "User-Agent": USER_AGENT },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
     });
   } catch {
@@ -601,7 +604,7 @@ async function packageFromGithub(identity, repo, env) {
   for (const gitRef of [repo.default_branch, versions[0] ? `v${versions[0]}` : null].filter(Boolean)) {
     const response = await fetch(githubRawManifestUrl(identity, gitRef), {
       headers: { Accept: "text/plain", "User-Agent": USER_AGENT },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
     });
     if (!response.ok) continue;
@@ -793,7 +796,7 @@ function isAllowedGithubReleaseRedirect(rawUrl) {
 function githubFetchOptions(env) {
   return {
     headers: githubHeaders(),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
   };
 }

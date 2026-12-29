@@ -106,7 +106,7 @@ export async function requestProviderCredential(broker, plan, context) {
         "content-type": "application/json",
       },
       body: JSON.stringify(body),
-      redirect: "error",
+      redirect: "manual",
     }),
   );
 
