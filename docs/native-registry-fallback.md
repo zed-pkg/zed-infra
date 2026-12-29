@@ -4,7 +4,7 @@ The Zed registry edge is a degraded-mode dependency resolver, not an open packag
 
 ## Ordering
 
-For package/version reads the edge uses this order:
+A 404 from the canonical origin is final for a zpkg name. Otherwise, for package/version reads the edge uses this order:
 
 1. Zed-published R2 metadata/artifacts.
 2. An audited public native-registry adapter, when the request namespace identifies one.

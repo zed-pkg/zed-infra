@@ -142,6 +142,12 @@ export default {
       return problem(500, "invalid_edge_state", "registry edge reached an invalid state");
     }
 
+    // "No such package" is the registry's answer for its own names. An older
+    // copy here must not bring back something it removed.
+    if (originAvailable && !publicNativeHostFromOrg(route.org)) {
+      return withEdge(origin, "origin", request.method);
+    }
+
     try {
       const published = await r2PublishedFallback(route, env);
       if (published) return responseForMethod(request.method, published);

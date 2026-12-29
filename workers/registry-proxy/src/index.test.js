@@ -151,6 +151,26 @@ test("registry Wrangler config binds the audited CDN Worker directly", async () 
   assert.match(config, /pattern\s*=\s*"registry\.zpkg\.net\/\*"/);
 });
 
+test("a copy at the edge answers in an outage, and never after the registry says 404", async () => {
+  const document = JSON.stringify({ org: "acme", name: "tool", version: "1.0.0" });
+  const ARTIFACTS = {
+    get: async () => ({
+      size: document.length,
+      customMetadata: { visibility: "public" },
+      body: new Response(document).body,
+    }),
+  };
+  for (const [origin, expected, source] of [[503, 200, "edge-r2"], [404, 404, "origin"]]) {
+    globalThis.fetch = async () => new Response("{}", { status: origin });
+    const response = await worker.fetch(request("/v1/packages/acme/tool/versions/1.0.0"), {
+      ORIGIN_URL: "https://api.zpkg.net",
+      ARTIFACTS,
+    });
+    assert.equal(response.status, expected);
+    assert.equal(response.headers.get("x-zed-source"), source);
+  }
+});
+
 test("a GitHub repository with the same name never answers for a package", async () => {
   for (const status of [404, 503]) {
     for (const path of ["/v1/packages/acme/tool", "/v1/packages/acme/tool/versions/1.0.0"]) {
