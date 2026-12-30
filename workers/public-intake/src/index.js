@@ -484,7 +484,7 @@ async function verifyTurnstile({ fetchImpl, proof, request, route, env }) {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body,
-      redirect: "error",
+      redirect: "manual",
     });
   } catch {
     throw new IntakeError("temporarily_unavailable", 503, true);
@@ -566,7 +566,7 @@ async function forwardToApi({ fetchImpl, route, payload, env, now }) {
         "X-Zed-Intake-Timestamp": timestamp,
       },
       body,
-      redirect: "error",
+      redirect: "manual",
       signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(API_TIMEOUT_MS) : undefined,
     });
   } catch {

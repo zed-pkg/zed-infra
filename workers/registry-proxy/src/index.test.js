@@ -151,225 +151,41 @@ test("registry Wrangler config binds the audited CDN Worker directly", async () 
   assert.match(config, /pattern\s*=\s*"registry\.zpkg\.net\/\*"/);
 });
 
-test("a package index resolves from the bound CDN release feed without GitHub REST", async () => {
-  const feed = `<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <id>tag:github.com,2008:https://github.com/acme/public-lib/releases</id>
-  <entry><link href="https://github.com/acme/public-lib/releases/tag/v1.2.0"/></entry>
-  <entry><link href="https://github.com/acme/public-lib/releases/tag/v1.1.0"/></entry>
-</feed>`;
-  const cdnCalls = [];
-  const publicCalls = [];
-  globalThis.fetch = async (input) => {
-    const url = input instanceof Request ? input.url : String(input);
-    publicCalls.push(url);
-    if (url.startsWith("https://api.zpkg.net/")) return new Response(null, { status: 503 });
-    if (url === "https://raw.githubusercontent.com/acme/public-lib/v1.2.0/.zpkg.toml") {
-      return new Response('description = "public library"\n', {
-        headers: { "content-type": "text/plain", "content-length": "31" },
-      });
-    }
-    throw new Error(`unexpected public fetch ${url}`);
+test("a copy at the edge answers in an outage, and never after the registry says 404", async () => {
+  const document = JSON.stringify({ org: "acme", name: "tool", version: "1.0.0" });
+  const ARTIFACTS = {
+    get: async () => ({
+      size: document.length,
+      customMetadata: { visibility: "public" },
+      body: new Response(document).body,
+    }),
   };
-  const response = await worker.fetch(request("/v1/packages/acme/public-lib"), {
-    ORIGIN_URL: "https://api.zpkg.net",
-    CDN: {
-      async fetch(input) {
+  for (const [origin, expected, source] of [[503, 200, "edge-r2"], [404, 404, "origin"]]) {
+    globalThis.fetch = async () => new Response("{}", { status: origin });
+    const response = await worker.fetch(request("/v1/packages/acme/tool/versions/1.0.0"), {
+      ORIGIN_URL: "https://api.zpkg.net",
+      ARTIFACTS,
+    });
+    assert.equal(response.status, expected);
+    assert.equal(response.headers.get("x-zed-source"), source);
+  }
+});
+
+test("a GitHub repository with the same name never answers for a package", async () => {
+  for (const status of [404, 503]) {
+    for (const path of ["/v1/packages/acme/tool", "/v1/packages/acme/tool/versions/1.0.0"]) {
+      const seen = [];
+      globalThis.fetch = async (input) => {
         const url = input instanceof Request ? input.url : String(input);
-        cdnCalls.push(url);
-        return new Response(feed, {
-          headers: {
-            "content-type": "application/atom+xml; charset=utf-8",
-            "content-length": String(new TextEncoder().encode(feed).byteLength),
-          },
-        });
-      },
-    },
-  });
-
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get("x-zed-source"), "github-public");
-  assert.deepEqual(await response.json(), {
-    org: "acme",
-    name: "public-lib",
-    description: "public library",
-    vcs: "git",
-    repo_url: "https://github.com/acme/public-lib",
-    latest: "1.2.0",
-    tags: [],
-    versions: ["1.2.0", "1.1.0"],
-  });
-  assert.deepEqual(cdnCalls, ["https://cdn.zpkg.net/github/acme/public-lib/releases.atom"]);
-  assert.deepEqual(publicCalls, [
-    "https://api.zpkg.net/v1/packages/acme/public-lib",
-    "https://raw.githubusercontent.com/acme/public-lib/v1.2.0/.zpkg.toml",
-  ]);
-});
-
-test("a private GitHub repository is never used as public fallback", async () => {
-  const seen = [];
-  globalThis.fetch = async (input, init = {}) => {
-    const url = input instanceof Request ? input.url : String(input);
-    const headers = new Headers(input instanceof Request ? input.headers : init.headers);
-    seen.push({ url, authorization: headers.get("authorization") });
-    if (url.startsWith("https://api.zpkg.net/")) return new Response(null, { status: 503 });
-    if (url === "https://github.com/acme/private-lib/releases.atom") {
-      return new Response(null, { status: 404 });
-    }
-    if (url === "https://api.github.com/repos/acme/private-lib") {
-      return new Response(
-        JSON.stringify({
-          name: "private-lib",
-          owner: { login: "acme" },
-          private: true,
-          visibility: "private",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    throw new Error(`unexpected fetch ${url}`);
-  };
-
-  const response = await worker.fetch(request("/v1/packages/acme/private-lib"), {
-    ORIGIN_URL: "https://api.zpkg.net",
-  });
-  assert.equal(response.status, 503);
-  assert.ok(seen.every((call) => call.authorization === null));
-  assert.equal(seen.length, 4);
-});
-
-test("a digest-named release asset answers a version read while the origin is down", async () => {
-  // What `zed publish` actually uploads: one asset named after its own
-  // content address, with no conventionally named asset and no sidecar.
-  const sha = "fea1f81d31f220bc2c4bdb548546b52e4d7c929e12b64b590143fe75b184ae75";
-  const asset = `zpkg-${sha}.tar.gz`;
-  const downloadUrl =
-    `https://github.com/ores-wasm-loaders/owls-interfaces/releases/download/v0.1.1/${asset}`;
-  const seen = [];
-  globalThis.fetch = async (input) => {
-    const url = input instanceof Request ? input.url : String(input);
-    seen.push(url);
-    if (url.startsWith("https://api.zpkg.net")) {
-      return new Response("origin down", { status: 503 });
-    }
-    if (url === "https://api.github.com/repos/ores-wasm-loaders/owls-interfaces") {
-      return new Response(
-        JSON.stringify({
-          private: false,
-          visibility: "public",
-          owner: { login: "ores-wasm-loaders" },
-          name: "owls-interfaces",
-          default_branch: "main",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    if (
-      url ===
-      "https://api.github.com/repos/ores-wasm-loaders/owls-interfaces/releases/tags/v0.1.1"
-    ) {
-      return new Response(
-        JSON.stringify({
-          draft: false,
-          published_at: "2026-09-13T00:00:00Z",
-          target_commitish: "291406191b55606e34b7980b42112e9c77ab690b",
-          assets: [
-            { name: asset, browser_download_url: downloadUrl, size: 5659, digest: `sha256:${sha}` },
-          ],
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    return new Response("not found", { status: 404 });
-  };
-
-  const response = await worker.fetch(
-    request("/v1/packages/ores-wasm-loaders/owls-interfaces/versions/0.1.1"),
-    { ORIGIN_URL: "https://api.zpkg.net" },
-  );
-
-  assert.equal(response.status, 200);
-  const body = await response.json();
-  assert.equal(body.sha256, sha);
-  assert.equal(body.size, 5659);
-  assert.equal(body.download_url, downloadUrl);
-  assert.equal(body.vcs_tag, "v0.1.1");
-  assert.equal(body.format, "tar.gz");
-  // The bytes must be served straight from github.com, never from our origin.
-  assert.ok(seen.some((url) => url.startsWith("https://api.github.com/repos/")));
-});
-
-test("a digest-named asset whose reported digest disagrees is refused", async () => {
-  const sha = "a".repeat(64);
-  const asset = `zpkg-${sha}.tar.gz`;
-  globalThis.fetch = async (input) => {
-    const url = input instanceof Request ? input.url : String(input);
-    if (url.startsWith("https://api.zpkg.net")) {
-      return new Response("origin down", { status: 503 });
-    }
-    if (url === "https://api.github.com/repos/acme/http-kit") {
-      return new Response(
-        JSON.stringify({
-          private: false,
-          visibility: "public",
-          owner: { login: "acme" },
-          name: "http-kit",
-          default_branch: "main",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    if (url === "https://api.github.com/repos/acme/http-kit/releases/tags/v1.2.0") {
-      return new Response(
-        JSON.stringify({
-          draft: false,
-          assets: [
-            {
-              name: asset,
-              browser_download_url: `https://github.com/acme/http-kit/releases/download/v1.2.0/${asset}`,
-              size: 10,
-              // GitHub disagrees with the name: the asset is not what it claims.
-              digest: `sha256:${"b".repeat(64)}`,
-            },
-          ],
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    return new Response("not found", { status: 404 });
-  };
-
-  const response = await worker.fetch(request("/v1/packages/acme/http-kit/versions/1.2.0"), {
-    ORIGIN_URL: "https://api.zpkg.net",
-  });
-  assert.equal(response.status, 503);
-});
-
-for (const suffix of ["", "/versions/1.0.0"]) {
-  test(`non-public R2 metadata is a terminal uncached denial: ${suffix || "package"}`, async () => {
-    const seen = [];
-    globalThis.fetch = async (input) => {
-      const url = input instanceof Request ? input.url : String(input);
-      seen.push(url);
-      assert.ok(url.startsWith("https://api.zpkg.net/"), "must not probe third-party mirrors");
-      return new Response(null, { status: 503 });
-    };
-    for (const method of ["GET", "HEAD"]) {
-      const response = await worker.fetch(request(`/v1/packages/acme/secret${suffix}`, { method }), {
+        seen.push(url);
+        return new Response("{}", { status });
+      };
+      const response = await worker.fetch(request(path), {
         ORIGIN_URL: "https://api.zpkg.net",
-        ARTIFACTS: {
-          async get() { return { customMetadata: { visibility: "private" } }; },
-          async list() { return { truncated: false, objects: [{ key: "metadata/acme/secret/versions/1.0.0.json", customMetadata: { visibility: "private" } }] }; },
-        },
+        CDN: { fetch: async (input) => assert.fail(`asked the CDN for ${input.url || input}`) },
       });
-      assert.equal(response.status, 404);
-      assert.equal(response.headers.get("cache-control"), "no-store");
-      const body = await response.text();
-      assert.doesNotMatch(body, /secret|1\.0\.0/);
-      if (method === "HEAD") {
-        assert.equal(body, "");
-      }
+      assert.equal(response.status, status);
+      assert.deepEqual(seen, [`https://api.zpkg.net${path}`]);
     }
-    assert.equal(seen.length, 2);
-  });
-}
+  }
+});

@@ -39,7 +39,7 @@ jobs:
       - name: Prove deterministic Worker behavior
         run: npm test --prefix workers
 
-      - name: Attest GitHub, origin-down fallback, and live Cloudflare paths
+      - name: Attest GitHub, origin-down behavior, and live Cloudflare paths
         env:
           # Pull requests prove the exact Worker with a deliberately dead Rust
           # origin plus the already-live CDN route. Main/scheduled/manual runs

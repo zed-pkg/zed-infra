@@ -4,14 +4,13 @@ The Zed registry edge is a degraded-mode dependency resolver, not an open packag
 
 ## Ordering
 
-For package/version reads the edge uses this order:
+A 404 from the canonical origin is final for a zpkg name. Otherwise, for package/version reads the edge uses this order:
 
 1. Zed-published R2 metadata/artifacts.
 2. An audited public native-registry adapter, when the request namespace identifies one.
-3. The independently public GitHub fallback.
-4. The canonical origin response when it was reachable but returned a miss.
+3. The canonical origin response when it was reachable but returned a miss.
 
-`zed-cli` wraps its configured HTTP registry with `FallbackRegistry`, so a deployment pointed at `registry.zpkg.net` reaches the Cloudflare edge before the CLI attempts direct GitHub fallback.
+`zed-cli` wraps its configured HTTP registry with `FallbackRegistry`, so a deployment pointed at `registry.zpkg.net` reaches the Cloudflare edge first. A GitHub repository never answers for a package at the edge. The CLI restores locked packages from GitHub or R2 by hash.
 
 ## Registry catalog and activation
 
@@ -187,6 +186,6 @@ Before promotion from catalog-only to production-active, require tests for:
 9. trusted digest source or bounded edge hashing;
 10. truthful `ArtifactFormat`/`VersionMetadata` mapping;
 11. malformed/wrong-package/wrong-version negatives;
-12. registry-proxy integration preserving R2 -> native -> GitHub ordering;
+12. registry-proxy integration preserving R2 -> native ordering;
 13. encoded-coordinate routing coverage when the ecosystem needs multi-part coordinates;
 14. an independent test-org run pinned to the exact source SHA.
