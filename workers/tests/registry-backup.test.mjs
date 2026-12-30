@@ -47,6 +47,7 @@ before(async () => {
   await run("INSERT INTO orgs VALUES ('acme', 'org-1', 'acme', 'u1', 1, NULL)");
   await run("INSERT INTO org_members VALUES ('acme', 'u1', 'owner')");
   await run("INSERT INTO tokens VALUES ('t1', 'u1', 'token-hash', 'ci', 'acme', 'upload', 1, 2, NULL)");
+  await run("INSERT INTO tokens VALUES ('t2', 'u1', 'other-hash', 'old', NULL, 'upload', 1, 2, 9)");
   await run("INSERT INTO packages VALUES ('acme', 'net.http', 'net.http', ?, NULL, 1, 1)", "it's; new\nline -- “x”");
   await run("INSERT INTO audit_log VALUES (41, 1, 'u1', 'claim', 'acme', 'acme')");
   const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0)");
@@ -84,8 +85,13 @@ test("a backup restores into an empty database", async () => {
     const sql = `SELECT * FROM ${table} ORDER BY rowid`;
     const [was, is] = [await db.prepare(sql).all(), await empty.prepare(sql).all()];
     assert.ok(was.results.length > 0, table);
-    assert.deepEqual(is.results, was.results, table);
+    const expected = table === "tokens"
+      ? was.results.map((row) => ({ ...row, revoked_at: row.revoked_at ?? NOW / 1000 }))
+      : was.results;
+    assert.deepEqual(is.results, expected, table);
   }
+  const { n } = await empty.prepare("SELECT count(*) AS n FROM tokens WHERE revoked_at IS NULL").first();
+  assert.equal(n, 0, "a token revoked after the backup must not work again");
 });
 
 test("a cut-off backup is refused", async () => {

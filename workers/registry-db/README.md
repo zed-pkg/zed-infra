@@ -12,7 +12,7 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
 1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts` and `registry-backup`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
 3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
-4. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it.
+4. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
 Each deploy applies new files in `migrations/`. A migration may only add, because the previous Workers still run while it is applied.
 
@@ -56,7 +56,17 @@ node scripts/restore-registry-backup.mjs backup.jsonl.gz > restore.sql
 npx wrangler d1 execute <new database> --remote --file restore.sql
 ```
 
-Point the three `wrangler.toml` files at the new database id. For a mistake in the last few days, D1 Time Travel (`npx wrangler d1 time-travel`) is quicker.
+The restore marks every token revoked, because a token revoked after the backup would otherwise work again. People create new ones.
+
+Before you point the three `wrangler.toml` files at the new database id, repeat what happened after the backup was taken. The old database's `audit_log` lists token, org and publishing changes; disabled accounts are only in its `users.disabled_at`:
+
+- disable the accounts that were disabled since (`UPDATE users SET disabled_at = ... WHERE id = ...`);
+- take out members who were removed from an org;
+- record versions that were published, and yank versions that were yanked. R2 has both.
+
+If the old database cannot be read, check the accounts by hand before anyone can sign in.
+
+D1 Time Travel (`npx wrangler d1 time-travel`) is quicker for a mistake in the last few days, but it brings back revoked tokens and disabled accounts in the same way. Right after it, run `UPDATE tokens SET revoked_at = unixepoch() WHERE revoked_at IS NULL`, `DELETE FROM sessions`, and the list above.
 
 ## Going back to the API server
 
