@@ -26,6 +26,8 @@ A publisher must control the GitHub repository that the manifest names. The repo
 
 `published_at` is the time the publisher wrote, because signatures cover it. `registry_received_at` is the registry's own time. Use that one to decide how old a release is.
 
+One account may publish 200 versions and 1 GiB in 24 hours. The operator token has no limit.
+
 A token may do only what was ticked when it was made: `upload`, `yank` or `claim`.
 
 ## Versions from before accounts
