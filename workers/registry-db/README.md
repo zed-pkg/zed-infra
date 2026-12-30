@@ -9,9 +9,10 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
 
 ## Set it up once
 
-1. `npx wrangler d1 create zpkg-registry`, then put the printed id into `registry-proxy/wrangler.toml` and `accounts/wrangler.toml`.
+1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts` and `registry-backup`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
 3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
+4. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it.
 
 Each deploy applies new files in `migrations/`. A migration may only add, because the previous Workers still run while it is applied.
 
@@ -34,6 +35,20 @@ The operator token published these without a repository check. They have no `rec
 ```sh
 aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<account id>.r2.cloudflarestorage.com
 ```
+
+## Backups
+
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+
+To restore, create a new database, apply the migrations, and then:
+
+```sh
+npx wrangler r2 object get zpkg-registry-backups/<key> --remote --file backup.jsonl.gz
+node scripts/restore-registry-backup.mjs backup.jsonl.gz > restore.sql
+npx wrangler d1 execute <new database> --remote --file restore.sql
+```
+
+Point the three `wrangler.toml` files at the new database id. For a mistake in the last few days, D1 Time Travel (`npx wrangler d1 time-travel`) is quicker.
 
 ## Going back to the API server
 
