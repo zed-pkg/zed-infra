@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
+    inputs:
+      from_start:
+        description: Look at every file again, for example after the registry database was restored
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -31,3 +36,4 @@ jobs:
       - run: node workers/scripts/copy-to-github-releases.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FROM_START: ${{ inputs.from_start || false }}

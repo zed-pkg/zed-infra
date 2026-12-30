@@ -104,6 +104,7 @@ export async function orgIsInUse(env, org) {
 }
 
 async function list(request, env, url) {
+  if (await overReadLimit(request, env)) return tooManyReads();
   const query = (url.searchParams.get("q") ?? "").slice(0, 200);
   const limit = boundedInteger(url.searchParams.get("limit"), 50, 1, 100);
   const offset = boundedInteger(url.searchParams.get("offset"), 0, 0, 100000);
@@ -115,10 +116,29 @@ async function list(request, env, url) {
 
 /** Every published version in the order it arrived, for those who keep copies. */
 async function changes(request, env, url) {
+  if (await overReadLimit(request, env)) return tooManyReads();
   const after = boundedInteger(url.searchParams.get("after"), 0, 0, 999999999);
   const limit = boundedInteger(url.searchParams.get("limit"), 500, 1, 1000);
   const response = answer(200, await listChanges(env.DB, after, limit));
   return request.method === "HEAD" ? new Response(null, response) : response;
+}
+
+/**
+ * These requests need no token and read the database, so each address gets a
+ * budget. One household holds a whole /64 of IPv6 addresses.
+ */
+async function overReadLimit(request, env) {
+  if (!env.READ_LIMIT) return false;
+  const address = request.headers.get("cf-connecting-ip") ?? "";
+  const key = address.includes(":") ? address.split("::")[0].split(":").slice(0, 4).join(":") : address;
+  return !(await env.READ_LIMIT.limit({ key })).success;
+}
+
+function tooManyReads() {
+  return jsonResponse({ error: "rate_limited", detail: "too many requests; try again in a minute" }, 429, {
+    source: "edge-d1",
+    headers: { "cache-control": "no-store", "retry-after": "60" },
+  });
 }
 
 function boundedInteger(raw, fallback, min, max) {

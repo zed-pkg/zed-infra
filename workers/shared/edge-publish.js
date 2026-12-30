@@ -35,8 +35,8 @@
 
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
-import { mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
-import { CONTROL_FILE, controlLine, repoControl } from "./repo-control.js";
+import { hasMembers, mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
+import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
 export const PUBLISH_META_FIELD = "meta";
@@ -55,6 +55,7 @@ export const MAX_METADATA_LIST_OBJECTS = 10000;
 
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
+const MAX_MIRRORS = 20;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 
 /** Artifact formats the CDN Worker knows how to serve. */
@@ -145,7 +146,15 @@ export async function refuseWrite(principal, env, org, scope) {
       body: { error: "unauthorized", detail: "edge publishing requires a valid bearer token" },
     };
   }
-  if (principal.operator) return null;
+  if (principal.operator) {
+    // An org with members is theirs. The operator's token is only for orgs
+    // that nobody holds.
+    if (!env.DB || !(await hasMembers(env.DB, org))) return null;
+    return {
+      status: 403,
+      body: { error: "org_has_owner", detail: `${org} belongs to its members; the operator may not ${scope} there` },
+    };
+  }
   if (!principal.scopes.includes(scope)) return refuseScope(scope);
   if (await mayWrite(env.DB, principal, org)) return null;
   return {
@@ -177,7 +186,7 @@ async function checkRepository(principal, env, id, org, meta) {
   if (answer.check === "unreadable") {
     return { refusal: {
       status: 400,
-      body: { error: "invalid_repository_url", detail: "write the repository as https://github.com/owner/repo, with its current name on GitHub" },
+      body: { error: "invalid_repository_url", detail: "write the repository as an https address, on GitHub as https://github.com/owner/repo with its current name" },
     } };
   }
   if (answer.check !== "unproven") return answer;
@@ -225,6 +234,14 @@ export function validatePublishMeta(meta, route) {
       detail: "non-public publication requires the registry origin",
     };
   }
+  // These end up in public answers, whoever publishes.
+  const repoUrl = pkg.repository?.url;
+  if (repoUrl !== undefined && repoUrl !== "" && !isPublicUrl(repoUrl)) {
+    return { status: 400, code: "invalid_repository_url", detail: "write the repository as an https address with a public host" };
+  }
+  if (!validMirrors(meta.mirrors)) {
+    return { status: 422, code: "invalid_publish_meta", detail: "every address in meta.mirrors must be https with a public host" };
+  }
   if (typeof meta.sha256 !== "string" || !SHA256.test(meta.sha256)) {
     return { status: 422, code: "invalid_publish_meta", detail: "meta.sha256 is not a sha256" };
   }
@@ -243,6 +260,15 @@ export function validatePublishMeta(meta, route) {
     return { status: 422, code: "invalid_publish_meta", detail: "meta.format is not a known format" };
   }
   return null;
+}
+
+function validMirrors(mirrors) {
+  if (mirrors === undefined || mirrors === null) return true;
+  return Array.isArray(mirrors) && mirrors.length <= MAX_MIRRORS && mirrors.every((mirror) => {
+    if (mirror === null || typeof mirror !== "object") return false;
+    const { url, alternate_urls: others = [] } = mirror;
+    return (url === undefined || url === null || isPublicUrl(url)) && Array.isArray(others) && others.every(isPublicUrl);
+  });
 }
 
 function isTimestamp(value) {
@@ -265,8 +291,11 @@ function packageLevels(segment) {
  * `published_at` is what the publisher wrote and may have signed, so it stays
  * as it is. `registry_received_at` is our clock: installers wait some days
  * before they pick up a new release, and a publisher could date one back.
+ *
+ * `checks` says what we looked at ourselves. The rest is the publisher's word:
+ * nobody here compared the tag, commit or signatures with anything.
  */
-export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt }) {
+export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, repoCheck = "none" }) {
   const extension = artifactExtension(meta.format);
   const metadata = {
     org: route.org,
@@ -302,7 +331,12 @@ export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, recei
   if (Array.isArray(meta.signatures) && meta.signatures.length > 0) {
     metadata.signatures = meta.signatures;
   }
-  return metadata;
+  return { ...metadata, checks: checksOf(metadata, repoCheck) };
+}
+
+function checksOf(metadata, repoCheck) {
+  const claims = ["vcs_tag", "vcs_commit", "signatures"].filter((claim) => metadata[claim] !== undefined);
+  return { repository: repoCheck, ...Object.fromEntries(claims.map((claim) => [claim, "unchecked"])) };
 }
 
 /**
@@ -316,7 +350,9 @@ export async function r2VersionMetadata(env, route) {
   if (!env || !env.ARTIFACTS) return null;
   const key = versionMetadataKey(route.org, route.name, route.version);
   if (!key) return null;
-  return readJsonObject(env, key);
+  const metadata = await readJsonObject(env, key);
+  // A version from before these checks has to say so too.
+  return metadata && { ...metadata, checks: metadata.checks ?? checksOf(metadata, "none") };
 }
 
 /**
@@ -385,6 +421,7 @@ export async function r2PackageMetadata(env, route) {
     latest: versions[0],
     tags: [],
     versions,
+    checks: { repository: newest.checks?.repository ?? "none" },
   };
   if (typeof facts.description === "string") metadata.description = facts.description;
   return metadata;
@@ -635,14 +672,6 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
 
   const receivedAt = now().toISOString();
   const cdnBase = env.CDN_PUBLIC_URL || "https://cdn.zpkg.net";
-  const versionMetadata = buildVersionMetadata({
-    route,
-    meta,
-    sha256: digest,
-    size: bytes.byteLength,
-    cdnBase,
-    receivedAt,
-  });
 
   // How this version got here. R2 keeps it beside the document, so the
   // database can be rebuilt from the bucket.
@@ -673,6 +702,16 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     // Read it again: the operator's first publish to an org creates it.
     record.orgId = org ?? (await orgId(env.DB, route.org));
   }
+
+  const versionMetadata = buildVersionMetadata({
+    route,
+    meta,
+    sha256: digest,
+    size: bytes.byteLength,
+    cdnBase,
+    receivedAt,
+    repoCheck: record.repoCheck,
+  });
 
   // Refused before anything is stored. Otherwise repeating an old version with
   // new bytes each time would fill the bucket with files nobody counts.

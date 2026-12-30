@@ -3,6 +3,9 @@
  * Turn a registry backup into SQL for an empty database that has the schema.
  *
  *   node scripts/restore-registry-backup.mjs backup.jsonl.gz > restore.sql
+ *
+ * Every token comes back revoked. A token revoked after the backup was taken
+ * looks valid in it, and that is often a token somebody stole.
  */
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -23,9 +26,12 @@ export function restoreStatements(gzipped) {
   const { counts } = rest.pop() ?? {};
   if (!counts) throw new Error("the backup is incomplete: its last line is missing");
 
+  const revokedAt = Math.floor(Date.parse(header.at) / 1000);
+  if (!Number.isSafeInteger(revokedAt)) throw new Error("the backup does not say when it was taken");
   const byTable = new Map(TABLES.map((table) => [table, []]));
-  for (const { table, row } of rest) {
+  for (const { table, row: copied } of rest) {
     if (!byTable.has(table)) throw new Error(`unknown table ${table}`);
+    const row = table === "tokens" ? { ...copied, revoked_at: copied.revoked_at ?? revokedAt } : copied;
     const columns = Object.keys(row);
     if (!columns.every((column) => /^[a-z_0-9]+$/.test(column))) throw new Error(`bad column name in ${table}`);
     byTable.get(table).push(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${Object.values(row).map(literal).join(", ")});`);

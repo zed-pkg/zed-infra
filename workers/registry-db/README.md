@@ -12,7 +12,7 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
 1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts` and `registry-backup`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
 3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
-4. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it.
+4. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
 Each deploy applies new files in `migrations/`. A migration may only add, because the previous Workers still run while it is applied.
 
@@ -26,7 +26,13 @@ A publisher must control the GitHub repository that the manifest names. The repo
 
 `published_at` is the time the publisher wrote, because signatures cover it. `registry_received_at` is the registry's own time. Use that one to decide how old a release is.
 
-One account may publish 200 versions and 1 GiB in 24 hours. The operator token has no limit.
+One account may publish 200 versions and 1 GiB in 24 hours. The operator token has no limit. It works only in orgs that have no members.
+
+One address may search 60 times a minute (`READ_LIMIT` in `registry-proxy/wrangler.toml`).
+
+Repository and mirror addresses must be `https` with a public host name, or `git@github.com:owner/repo`.
+
+Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and always say `unchecked`; the registry stores them without comparing them to anything.
 
 A token may do only what was ticked when it was made: `upload`, `yank` or `claim`.
 
@@ -50,7 +56,17 @@ node scripts/restore-registry-backup.mjs backup.jsonl.gz > restore.sql
 npx wrangler d1 execute <new database> --remote --file restore.sql
 ```
 
-Point the three `wrangler.toml` files at the new database id. For a mistake in the last few days, D1 Time Travel (`npx wrangler d1 time-travel`) is quicker.
+The restore marks every token revoked, because a token revoked after the backup would otherwise work again. People create new ones.
+
+Before you point the three `wrangler.toml` files at the new database id, repeat what happened after the backup was taken. The old database's `audit_log` lists token, org and publishing changes; disabled accounts are only in its `users.disabled_at`:
+
+- disable the accounts that were disabled since (`UPDATE users SET disabled_at = ... WHERE id = ...`);
+- take out members who were removed from an org;
+- record versions that were published, and yank versions that were yanked. R2 has both.
+
+If the old database cannot be read, check the accounts by hand before anyone can sign in.
+
+D1 Time Travel (`npx wrangler d1 time-travel`) is quicker for a mistake in the last few days, but it brings back revoked tokens and disabled accounts in the same way. Right after it, run `UPDATE tokens SET revoked_at = unixepoch() WHERE revoked_at IS NULL`, `DELETE FROM sessions`, and the list above.
 
 ## Package files on GitHub
 
@@ -60,9 +76,13 @@ Point the three `wrangler.toml` files at the new database id. For a mistake in t
 https://github.com/zed-pkg/package-files/releases/download/files-<first 3 hex>/<sha256>.tar.gz
 ```
 
+A release holds 1000 files. A file that no longer fits goes to a release of its own, `file-<sha256>`, under the same file name.
+
 With a lockfile, a client can install from there when zpkg.net, the Workers and R2 are all down. The copies hold no list of versions, so choosing a new version still needs the registry.
 
 It runs every hour in that repository, with the repository's own token, so the registry holds no GitHub credential. The workflow to put there is `docs/package-files-workflow.yml`. GitHub turns off the schedule of a repository without commits for 60 days; it sends an email first.
+
+The text of the release `copy-state` says how far it got and which files wait for another try. After a restore of the database, start the workflow by hand with `from_start`, because the numbers it counts by may have changed.
 
 A yanked version keeps its copy. To take a file down, delete it from R2 and from the release, and remove its row from `versions`, or the next run reports it as missing.
 

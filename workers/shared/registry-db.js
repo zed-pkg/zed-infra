@@ -180,6 +180,10 @@ export async function memberRole(db, userId, org) {
   return row?.role ?? null;
 }
 
+export async function hasMembers(db, org) {
+  return (await db.prepare("SELECT 1 FROM org_members WHERE org = ? LIMIT 1").bind(org).first()) !== null;
+}
+
 /** Whether this token may change packages in `org`. */
 export async function mayWrite(db, principal, org) {
   if (principal.tokenOrg !== null && principal.tokenOrg !== org) return false;

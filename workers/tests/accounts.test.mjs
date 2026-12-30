@@ -76,6 +76,7 @@ before(async () => {
           name: "registry",
           modules: modules("registry-proxy/src/index.js"),
           r2Buckets: { ARTIFACTS: "artifacts" },
+          ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: { EDGE_PUBLISH_ENABLED: "true", EDGE_PUBLISH_TOKEN: OPERATOR, REGISTRY_BACKEND: "edge", ORIGIN_URL: "https://api.zpkg.net" },
         },
         {
@@ -253,7 +254,9 @@ test("nobody else can publish to, claim or yank in that org", async () => {
     });
   assert.deepEqual(await status(yank(token)), [403, "not_an_org_member"]);
   assert.deepEqual(await status(yank("zpkg_made-up")), [401, "unauthorized"]);
-  assert.equal((await yank(OPERATOR)).status, 200);
+  assert.deepEqual(await status(yank(OPERATOR)), [403, "org_has_owner"]);
+  assert.deepEqual(await status(publish(OPERATOR, "acme", "net.other")), [403, "org_has_owner"]);
+  assert.equal((await yank(await tokenFor(await signIn(1, "ana")))).status, 200);
   // Hidden from resolution, still there for a lockfile.
   assert.notEqual((await call("registry", `${REGISTRY}/v1/packages/acme/net.http_cli`)).status, 200);
   const version = await (await call("registry", `${REGISTRY}/v1/packages/acme/net.http_cli/versions/1.0.0`)).json();
@@ -444,7 +447,17 @@ test("publishing needs a repository that names the org, and says how to add it",
   assert.equal(version.published_at, "2001-01-01T00:00:00Z", "a signature covers the publisher's time");
   assert.ok(Date.now() - Date.parse(version.registry_received_at) < 60_000, "our clock says how old it is");
   assert.deepEqual(await status(from(null, "p.b")), [400, "invalid_repository_url"]);
+  assert.deepEqual(version.checks, { repository: "proven", vcs_tag: "unchecked" });
   assert.equal((await from("https://gitlab.com/hal/any", "p.c")).status, 201);
+  const other = await (await call("registry", `${REGISTRY}/v1/packages/hal-co/p.c`)).json();
+  assert.deepEqual(other.checks, { repository: "unchecked_host" });
+  for (const repo of ["javascript:alert(1)", "http://gitlab.com/hal/any", "https://localhost/hal"]) {
+    assert.deepEqual(await status(from(repo, "p.d")), [400, "invalid_repository_url"], repo);
+    assert.deepEqual(await status(publish(OPERATOR, "legacy-co", "d", "1.0.0", "d", repo)), [400, "invalid_repository_url"], repo);
+  }
+  const mirrored = (mirrors) => publish(token, "hal-co", "p.e", "1.0.0", "e", "https://github.com/hal/any", { mirrors });
+  assert.deepEqual(await status(mirrored([{ url: "javascript:alert(1)" }])), [422, "invalid_publish_meta"]);
+  assert.deepEqual(await status(mirrored([{ alternate_urls: ["file:///etc/passwd"] }])), [422, "invalid_publish_meta"]);
   const rows = await db.prepare(
     `SELECT v.name, v.repo_check, v.repo_id, v.org_id = o.id AS org, v.token_id = t.id AS token
      FROM versions v JOIN orgs o ON o.slug = v.org JOIN tokens t ON t.user_id = v.published_by
@@ -454,6 +467,18 @@ test("publishing needs a repository that names the org, and says how to add it",
     { name: "p.a", repo_check: "proven", repo_id: 77, org: 1, token: 1 },
     { name: "p.c", repo_check: "unchecked_host", repo_id: null, org: 1, token: 1 },
   ]);
+});
+
+test("one address cannot search without end", async () => {
+  const search = (address) =>
+    call("registry", `${REGISTRY}/v1/search?q=x`, { headers: { "cf-connecting-ip": address } }).then((response) => response.status);
+  const answers = [];
+  for (let host = 1; host <= 61; host += 1) answers.push(await search(`2001:db8:1:2::${host.toString(16)}`));
+  assert.equal(answers.at(-1), 429, "the whole /64 shares one budget");
+  assert.equal(answers[0], 200);
+  const changes = await call("registry", `${REGISTRY}/v1/changes`, { headers: { "cf-connecting-ip": "2001:db8:1:2::1" } });
+  assert.equal(changes.status, 429);
+  assert.equal(await search("2001:db8:1:3::1"), 200);
 });
 
 test("installs keep working when the database is gone", async () => {

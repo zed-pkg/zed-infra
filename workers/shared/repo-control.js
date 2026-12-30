@@ -12,7 +12,25 @@
 export const CONTROL_FILE = ".well-known/zpkg-verify.txt";
 const MAX_CONTROL_FILE_BYTES = 64 * 1024;
 const API = "https://api.github.com";
-const GITHUB = /^(?:https?:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
+const GITHUB = /^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
+
+const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/;
+const MAX_URL_LENGTH = 2048;
+
+/**
+ * An address we are willing to keep and show: `https` with a public host name
+ * and no user name or port, or GitHub's `git@github.com:owner/repo`. Other
+ * programs turn these into links, so a script or a local address must not
+ * get in.
+ */
+export function isPublicUrl(value) {
+  if (typeof value !== "string" || value.length > MAX_URL_LENGTH || /[^\x21-\x7e]|[<>"'`\\]/.test(value)) return false;
+  if (value.startsWith("git@")) return GITHUB.test(value);
+  if (!value.startsWith("https://") || !URL.canParse(value)) return false;
+  const { hostname, username, password, port } = new URL(value);
+  return HOST.test(hostname) && !/\.(?:localhost|local|internal)$/.test(hostname)
+    && username === "" && password === "" && port === "";
+}
 
 export const controlLine = (orgId) => `zpkg-verify=${orgId}`;
 
@@ -22,6 +40,7 @@ export const controlLine = (orgId) => `zpkg-verify=${orgId}`;
  * id of a proven repository, otherwise null.
  */
 export async function repoControl(repoUrl, orgId, { credentials = null, get = fetch } = {}) {
+  if (!isPublicUrl(repoUrl)) return { check: "unreadable", repoId: null };
   const match = GITHUB.exec(repoUrl);
   if (!match || /^\.+$/.test(match[1]) || /^\.+$/.test(match[2])) {
     return { check: namesGithub(repoUrl) ? "unreadable" : "unchecked_host", repoId: null };
