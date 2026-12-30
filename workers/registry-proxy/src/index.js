@@ -25,6 +25,7 @@ import {
   toPackageMetadata,
   toVersionMetadata,
 } from "../../shared/native-public.js";
+import { edgeIsBackend, handleEdgeBackend, publishResponse } from "./edge-backend.js";
 import { NonPublicObjectError } from "../../shared/public-visibility.js";
 
 
@@ -53,7 +54,46 @@ export default {
       });
     }
 
-    // Publishing is the one write this edge can complete by itself: the
+    if (edgeIsBackend(env)) {
+      const answered = await handleEdgeBackend(request, env, decision.route);
+      if (answered) return answered;
+    }
+
+    // While the Workers are the backend, the bucket is the only authority for
+    // zpkg names. The old API server does not know what was published here, so
+    // its 404 must not hide a package.
+    if (env.REGISTRY_BACKEND === "edge" && ["GET", "HEAD"].includes(request.method)) {
+      const wanted = parseRegistryPath(url.pathname);
+      if (["get_package", "get_version"].includes(wanted?.kind) && !publicNativeHostFromOrg(wanted.org)) {
+        try {
+          const published = await r2PublishedFallback(wanted, env);
+          if (published) return responseForMethod(request.method, published);
+          // An unreadable bucket also ends up here, and is not a missing package.
+          await env.ARTIFACTS.head("metadata/");
+        } catch (error) {
+          if (!(error instanceof NonPublicObjectError)) {
+            return responseForMethod(
+              request.method,
+              problem(503, "registry_unavailable", "try again shortly", { "retry-after": "30" }),
+            );
+          }
+        }
+        return responseForMethod(request.method, problem(404, "not_found", "no such public package"));
+      }
+      if (wanted?.kind === "get_artifact") {
+        try {
+          const artifact = await cdnArtifact(env, wanted.sha256, request);
+          return artifact ?? responseForMethod(request.method, problem(404, "not_found", "no such file"));
+        } catch {
+          return responseForMethod(
+            request.method,
+            problem(503, "registry_unavailable", "try again shortly", { "retry-after": "30" }),
+          );
+        }
+      }
+    }
+
+    // Without that backend, publishing is the one write this edge can complete by itself: the
     // bucket is the same one the CDN serves, and the uploaded bytes carry
     // their own proof in their digest. It stays closed unless an operator
     // enabled it, so the default remains "writes need the origin". Every
@@ -74,15 +114,7 @@ export default {
         env,
       );
       if (!probe || originIsUnavailable(probe.status)) {
-        const result = await handleEdgePublish(request, env, writeRoute);
-        // The response body stays exactly the published contract; the mirror
-        // outcome rides in a header so an operator can see it without the
-        // client having to understand a new field.
-        const annotations = { source: "edge-r2", headers: {} };
-        if (result.ghcr) {
-          annotations.headers["x-zpkg-ghcr"] = result.ghcr.ok ? "mirrored" : result.ghcr.reason;
-        }
-        return jsonResponse(result.body, result.status, annotations);
+        return publishResponse(await handleEdgePublish(request, env, writeRoute));
       }
     }
 
@@ -130,7 +162,7 @@ export default {
       // asked for a specific digest, and only that object can answer.
       const readRoute = parseRegistryPath(url.pathname);
       if (readRoute?.kind === "get_artifact") {
-        const artifact = await cdnArtifact(env, readRoute.sha256, request);
+        const artifact = await cdnArtifact(env, readRoute.sha256, request).catch(() => null);
         if (artifact) return artifact;
       }
 
@@ -161,6 +193,13 @@ export default {
         );
       }
       // A bucket problem must not deny the remaining public sources.
+    }
+
+    // `project.name` exists only if someone published it here. An org is not
+    // the GitHub account or registry of the same name, so never guess there.
+    if (route.name.includes(".")) {
+      if (originAvailable) return withEdge(origin, "origin", request.method);
+      return problem(404, "not_found", "no such public package");
     }
 
     try {
@@ -213,9 +252,11 @@ async function r2PublishedFallback(route, env) {
  * security headers for exactly these objects, and that implementation is the
  * audited one. Reading the bucket a second way here would be a second place
  * for `206`/`304` behaviour to be subtly wrong.
+ *
+ * Null when there is no such file. Throws when the CDN cannot be asked.
  */
 async function cdnArtifact(env, sha256, request) {
-  if (!env.CDN) return null;
+  if (!env.CDN) throw new Error("the CDN Worker is not bound");
   const base = (env.CDN_PUBLIC_URL || "https://cdn.zpkg.net").replace(/\/+$/, "");
   // Both formats share one digest namespace, so the object is whichever exists.
   for (const extension of ["tar.gz", "zip"]) {
@@ -223,12 +264,7 @@ async function cdnArtifact(env, sha256, request) {
       method: request.method,
       headers: conditionalHeaders(request.headers),
     });
-    let response;
-    try {
-      response = await env.CDN.fetch(forwarded);
-    } catch {
-      return null;
-    }
+    const response = await env.CDN.fetch(forwarded);
     // 206 and 304 are answers, not misses.
     if (response.status !== 404) return response;
   }

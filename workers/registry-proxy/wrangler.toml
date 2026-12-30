@@ -9,8 +9,9 @@ workers_dev = false
 # `registry.zpkg.net/*` hostname remains as a compatibility route. The Worker
 # rejects account/auth/admin paths before origin I/O, including compatibility
 # account routes that also happen to live below /v1.
-# GitHub fallback is deliberately anonymous; do not attach a token that could
-# make private repositories observable to this public edge.
+# Do not attach a GitHub token that could make private repositories observable
+# to this public edge. The OAuth app's own id and secret, which read only public
+# data, are used for one thing: checking who controls a repository on publish.
 # entry.js stamps every response with x-zed-edge: registry so outside-in
 # attestations can distinguish this Worker from the Rust origin and generic
 # Cloudflare error pages.
@@ -25,6 +26,12 @@ CDN_PUBLIC_URL = "https://cdn.zpkg.net"
 # is the rollback: setting it to "false" closes the write path on the next
 # deploy regardless of what secrets the Worker still holds.
 EDGE_PUBLISH_ENABLED = "true"
+# "edge": this Worker answers publish, yank, org claims and search itself, from
+# D1 and R2. Any other value sends them to ORIGIN_URL first, as before.
+REGISTRY_BACKEND = "edge"
+# The same public id as in accounts/wrangler.toml. Its secret is
+# GITHUB_CLIENT_SECRET.
+GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
 ORIGIN_TIMEOUT_MS = "4000"
 FALLBACK_TIMEOUT_MS = "4000"
 
@@ -40,6 +47,19 @@ FALLBACK_TIMEOUT_MS = "4000"
 [[r2_buckets]]
 binding = "ARTIFACTS"
 bucket_name = "zed-pkg-artifacts"
+
+# Accounts, org ownership and the package catalogue. Installs never read it.
+[[d1_databases]]
+binding = "DB"
+database_name = "zpkg-registry"
+database_id = "481f00a2-dcfc-4ab7-8e4f-aabde85e116d"
+migrations_dir = "../registry-db/migrations"
+
+# How often one address may search: the only public reads that use D1.
+[[ratelimits]]
+name = "READ_LIMIT"
+namespace_id = "7301"
+simple = { limit = 60, period = 60 }
 
 [observability]
 enabled = true

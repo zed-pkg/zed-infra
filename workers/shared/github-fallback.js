@@ -12,6 +12,8 @@ export const GITHUB_API = "https://api.github.com";
 export const GHCR = "https://ghcr.io";
 export const USER_AGENT = "zed-pkg-edge/1.0 (+https://github.com/zed-pkg/zed-infra)";
 
+import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
+
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const NATIVE_COORDINATE = /^z1_[A-Za-z0-9_-]{1,1400}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -23,8 +25,12 @@ export function isSlug(value) {
   return typeof value === "string" && SLUG.test(value) && value.length <= 128;
 }
 
-function isPackageNameSegment(value) {
-  return isSlug(value) || (typeof value === "string" && NATIVE_COORDINATE.test(value));
+/** A published package, or a native coordinate carried under a plain org. */
+function isPackageRoute(org, segment) {
+  if (typeof segment === "string" && NATIVE_COORDINATE.test(segment)) return isSlug(org);
+  return splitPackageSegment(segment)?.project
+    ? isPackageCoordinate(org, segment)
+    : isSlug(org) && isSlug(segment);
 }
 
 export function isSha256(value) {
@@ -150,21 +156,21 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
   { name: "list_packages", pattern: /^\/v1\/packages$/, methods: ["GET", "HEAD"] },
   {
     name: "get_package",
-    pattern: /^\/v1\/packages\/([a-z0-9-]+)\/((?:[a-z0-9-]+|z1_[A-Za-z0-9_-]{1,1400}))$/,
+    pattern: /^\/v1\/packages\/([a-z0-9_-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))$/,
     methods: ["GET", "HEAD"],
     fallback: true,
   },
   {
     name: "version",
     pattern:
-      /^\/v1\/packages\/([a-z0-9-]+)\/((?:[a-z0-9-]+|z1_[A-Za-z0-9_-]{1,1400}))\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})$/,
+      /^\/v1\/packages\/([a-z0-9_-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})$/,
     methods: ["GET", "HEAD", "PUT"],
     fallback: true,
   },
   {
     name: "yank",
     pattern:
-      /^\/v1\/packages\/([a-z0-9-]+)\/([a-z0-9-]+)\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})\/yank$/,
+      /^\/v1\/packages\/([a-z0-9_-]+)\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)?)\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})\/yank$/,
     methods: ["POST"],
   },
   {
@@ -304,12 +310,11 @@ export function parseRegistryPath(pathname) {
   if (artifact) return { kind: "get_artifact", sha256: artifact[1] };
 
   const version = path.match(
-    /^\/v1\/packages\/([a-z0-9-]+)\/([^/]+)\/versions\/([^/]+)$/,
+    /^\/v1\/packages\/([a-z0-9_-]+)\/([^/]+)\/versions\/([^/]+)$/,
   );
   if (
     version &&
-    isSlug(version[1]) &&
-    isPackageNameSegment(version[2]) &&
+    isPackageRoute(version[1], version[2]) &&
     isSafeSegment(version[3], VERSION)
   ) {
     return {
@@ -320,8 +325,8 @@ export function parseRegistryPath(pathname) {
     };
   }
 
-  const pkg = path.match(/^\/v1\/packages\/([a-z0-9-]+)\/([^/]+)$/);
-  if (pkg && isSlug(pkg[1]) && isPackageNameSegment(pkg[2])) {
+  const pkg = path.match(/^\/v1\/packages\/([a-z0-9_-]+)\/([^/]+)$/);
+  if (pkg && isPackageRoute(pkg[1], pkg[2])) {
     return { kind: "get_package", org: pkg[1], name: pkg[2] };
   }
 
