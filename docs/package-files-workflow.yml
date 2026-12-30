@@ -1,4 +1,4 @@
-# The only file, besides a README, in the repository zed-pkg/package-files.
+# The only file, besides a README, in the repository zpkg-files/package-files.
 # Copy it to .github/workflows/copy.yml there, and set `ref` to a commit of
 # zed-infra's main branch that has workers/scripts/copy-to-github-releases.mjs.
 name: copy package files

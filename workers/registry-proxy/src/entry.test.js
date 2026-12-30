@@ -49,3 +49,30 @@ test("health stays available in explicit degraded mode when the Rust origin is d
     fallbacks: ["npm-public", "crates-io-public"],
   });
 });
+
+test("health reports the database and the bucket when the Workers are the backend", async () => {
+  globalThis.fetch = async () => {
+    throw new Error("the old API server must not be asked");
+  };
+  const works = { prepare: () => ({ first: async () => null }) };
+  const broken = {
+    prepare: () => {
+      throw new Error("no database");
+    },
+  };
+  const bucket = { head: async () => null };
+  const noBucket = {
+    head: async () => {
+      throw new Error("no bucket");
+    },
+  };
+  const health = async (DB, ARTIFACTS) => {
+    const response = await worker.fetch(request("/healthz"), { REGISTRY_BACKEND: "edge", DB, ARTIFACTS });
+    const { ok, db, storage, degraded } = await response.json();
+    return [response.status, ok, db, storage, degraded];
+  };
+  assert.deepEqual(await health(works, bucket), [200, true, true, true, false]);
+  assert.deepEqual(await health(broken, bucket), [200, true, false, true, true]);
+  assert.deepEqual(await health(undefined, bucket), [200, true, false, true, true]);
+  assert.deepEqual(await health(works, noBucket), [503, false, true, false, true]);
+});

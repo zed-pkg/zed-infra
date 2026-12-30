@@ -54,6 +54,10 @@ export default {
       });
     }
 
+    if (decision.action === REGISTRY_ACTION.HEALTH && env.REGISTRY_BACKEND === "edge") {
+      return responseForMethod(request.method, await edgeHealth(env));
+    }
+
     if (edgeIsBackend(env)) {
       const answered = await handleEdgeBackend(request, env, decision.route);
       if (answered) return answered;
@@ -231,6 +235,29 @@ export default {
  * publish that verified the digest, so they are consulted before third-party
  * registries and before guessing at GitHub.
  */
+/**
+ * Installs need only the bucket, so a registry without its database is
+ * degraded, and one without its bucket is down.
+ */
+async function edgeHealth(env) {
+  const works = async (check) => {
+    try {
+      await check();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const [db, storage] = await Promise.all([
+    works(() => env.DB.prepare("SELECT 1 FROM versions LIMIT 1").first()),
+    works(() => env.ARTIFACTS.head("metadata/")),
+  ]);
+  return jsonResponse({ ok: storage, db, storage, degraded: !(db && storage), source: "edge-d1" }, storage ? 200 : 503, {
+    source: "edge-d1",
+    headers: { "cache-control": "no-store" },
+  });
+}
+
 async function r2PublishedFallback(route, env) {
   if (!env.ARTIFACTS) return null;
   if (route.kind === "get_version") {
