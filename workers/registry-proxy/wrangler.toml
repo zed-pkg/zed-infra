@@ -31,7 +31,7 @@ EDGE_PUBLISH_ENABLED = "true"
 REGISTRY_BACKEND = "edge"
 # The same public id as in accounts/wrangler.toml. Its secret is
 # GITHUB_CLIENT_SECRET.
-GITHUB_CLIENT_ID = ""
+GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
 ORIGIN_TIMEOUT_MS = "4000"
 FALLBACK_TIMEOUT_MS = "4000"
 
