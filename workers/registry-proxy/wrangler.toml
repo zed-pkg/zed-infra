@@ -52,7 +52,7 @@ bucket_name = "zed-pkg-artifacts"
 [[d1_databases]]
 binding = "DB"
 database_name = "zpkg-registry"
-database_id = "CREATE_THE_DATABASE_FIRST"
+database_id = "481f00a2-dcfc-4ab7-8e4f-aabde85e116d"
 migrations_dir = "../registry-db/migrations"
 
 [observability]
