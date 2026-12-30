@@ -184,6 +184,7 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
       /^\/v1\/files\/([a-z0-9-]+)\/([a-z0-9-]+)\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})\/(.+)$/,
     methods: ["GET", "HEAD"],
   },
+  { name: "changes", pattern: /^\/v1\/changes$/, methods: ["GET", "HEAD"] },
   { name: "search", pattern: /^\/v1\/search$/, methods: ["GET", "HEAD"] },
   { name: "semantic_search", pattern: /^\/v1\/search\/semantic$/, methods: ["POST"] },
   {

@@ -388,6 +388,30 @@ test("repeating a publish repairs a version that was stored but not recorded", a
   assert.equal((await db.prepare("SELECT count(*) AS n FROM versions WHERE name = 'repair'").first()).n, 1);
 });
 
+test("the list of changes pages through every version once", async () => {
+  const seen = [];
+  for (let after = 0; after !== null; ) {
+    const page = await (await call("registry", `${REGISTRY}/v1/changes?limit=2&after=${after}`)).json();
+    assert.ok(page.items.length <= 2);
+    seen.push(...page.items);
+    after = page.next;
+  }
+  const { results } = await db.prepare("SELECT org, name, version, sha256, size FROM versions ORDER BY rowid").all();
+  assert.deepEqual(seen.map(({ seq, yanked, ...rest }) => rest), results);
+  assert.equal(seen.find((item) => item.name === "net.http_cli").yanked, true);
+  assert.deepEqual(Object.keys(seen[0]).sort(), ["name", "org", "seq", "sha256", "size", "version", "yanked"]);
+});
+
+test("a version that was taken down leaves the list, and its number is not used again", async () => {
+  const changes = async (after) => (await (await call("registry", `${REGISTRY}/v1/changes?limit=1000&after=${after}`)).json()).items;
+  assert.equal((await publish(OPERATOR, "legacy-co", "gone")).status, 201);
+  const [{ seq }] = (await changes(0)).slice(-1);
+  await db.prepare("UPDATE versions SET removed_at = unixepoch() WHERE name = 'gone'").run();
+  assert.deepEqual(await changes(seq - 1), []);
+  assert.equal((await publish(OPERATOR, "legacy-co", "after-gone")).status, 201);
+  assert.deepEqual((await changes(seq)).map((item) => item.name), ["after-gone"]);
+});
+
 test("a refused version leaves no file behind", async () => {
   const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
   const files = async () => (await bucket.list({ prefix: "artifacts/" })).objects.length;
@@ -458,10 +482,15 @@ test("publishing needs a repository that names the org, and says how to add it",
 test("one address cannot search without end", async () => {
   const search = (address) =>
     call("registry", `${REGISTRY}/v1/search?q=x`, { headers: { "cf-connecting-ip": address } }).then((response) => response.status);
+  // The count starts again every full minute, and must not do so in between.
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < 10_000) await new Promise((resolve) => setTimeout(resolve, left + 100));
   const answers = [];
   for (let host = 1; host <= 61; host += 1) answers.push(await search(`2001:db8:1:2::${host.toString(16)}`));
   assert.equal(answers.at(-1), 429, "the whole /64 shares one budget");
   assert.equal(answers[0], 200);
+  const changes = await call("registry", `${REGISTRY}/v1/changes`, { headers: { "cf-connecting-ip": "2001:db8:1:2::1" } });
+  assert.equal(changes.status, 429);
   assert.equal(await search("2001:db8:1:3::1"), 200);
 });
 

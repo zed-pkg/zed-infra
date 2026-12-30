@@ -69,6 +69,27 @@ If the old database cannot be read, check the accounts by hand before anyone can
 
 D1 Time Travel (`npx wrangler d1 time-travel`) is quicker for a mistake in the last few days, but it brings back revoked tokens and disabled accounts in the same way. Right after it, run `UPDATE tokens SET revoked_at = unixepoch() WHERE revoked_at IS NULL`, `DELETE FROM sessions`, and the list above.
 
+## Package files on GitHub
+
+`scripts/copy-to-github-releases.mjs` copies every published file to the releases of the public repository `zed-pkg/package-files`, at an address that follows from its SHA-256:
+
+```text
+https://github.com/zed-pkg/package-files/releases/download/files-<first 3 hex>/<sha256>.tar.gz
+```
+
+A release holds 1000 files. A file that no longer fits goes to a release of its own, `file-<sha256>`, under the same file name.
+
+With a lockfile, a client can install from there when zpkg.net, the Workers and R2 are all down. The copies hold no list of versions, so choosing a new version still needs the registry.
+
+It runs every hour in that repository, with the repository's own token, so the registry holds no GitHub credential. The workflow to put there is `docs/package-files-workflow.yml`. GitHub turns off the schedule of a repository without commits for 60 days; it sends an email first.
+
+The text of the release `copy-state` says how far it got and which files wait for another try. After a restore of the database, start the workflow by hand with `from_start`, because the numbers it counts by may have changed.
+
+A yanked version keeps its copy. To take a file down:
+
+1. Yank the version, and run `UPDATE versions SET removed_at = unixepoch() WHERE org = ... AND name = ... AND version = ...`. Keep the row, because the copy job counts by it.
+2. Delete `<sha256>.tar.gz` or `.zip` from R2 and from the release. Keep the version's JSON document in R2, so nobody can publish other bytes under the same version.
+
 ## Going back to the API server
 
 Import every version in R2 into the API server first. Its 404 is final, so a package it does not know disappears. Then set `REGISTRY_BACKEND` to `"origin"` and deploy.
