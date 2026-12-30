@@ -482,6 +482,9 @@ test("publishing needs a repository that names the org, and says how to add it",
 test("one address cannot search without end", async () => {
   const search = (address) =>
     call("registry", `${REGISTRY}/v1/search?q=x`, { headers: { "cf-connecting-ip": address } }).then((response) => response.status);
+  // The count starts again every full minute, and must not do so in between.
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < 10_000) await new Promise((resolve) => setTimeout(resolve, left + 100));
   const answers = [];
   for (let host = 1; host <= 61; host += 1) answers.push(await search(`2001:db8:1:2::${host.toString(16)}`));
   assert.equal(answers.at(-1), 429, "the whole /64 shares one budget");
