@@ -171,6 +171,19 @@ test("a copy at the edge answers in an outage, and never after the registry says
   }
 });
 
+test("while the Workers are the backend, a file by hash comes from the CDN alone", async () => {
+  const sha256 = "a".repeat(64);
+  globalThis.fetch = async (input) => assert.fail(`asked ${input.url || input}`);
+  const ask = (CDN) =>
+    worker.fetch(request(`/v1/artifacts/${sha256}`), { ORIGIN_URL: "https://api.zpkg.net", REGISTRY_BACKEND: "edge", CDN });
+  const stored = { fetch: async ({ url }) => new Response("bytes", { status: url.endsWith(".zip") ? 200 : 404 }) };
+  const found = await ask(stored);
+  assert.deepEqual([found.status, await found.text()], [200, "bytes"]);
+  assert.equal((await ask({ fetch: async () => new Response(null, { status: 404 }) })).status, 404);
+  assert.equal((await ask({ fetch: async () => { throw new Error("down"); } })).status, 503);
+  assert.equal((await ask(undefined)).status, 503, "not knowing is not the same as missing");
+});
+
 test("a GitHub repository with the same name never answers for a package", async () => {
   for (const status of [404, 503]) {
     for (const path of ["/v1/packages/acme/tool", "/v1/packages/acme/tool/versions/1.0.0"]) {

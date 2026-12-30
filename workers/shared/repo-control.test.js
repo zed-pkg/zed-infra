@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { controlLine, repoControl } from "./repo-control.js";
+import { controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 
 const ORG = "6b1f7a52-6f0a-4e0e-9a63-0c2f6f3c9a10";
 const LINE = controlLine(ORG);
@@ -64,6 +64,21 @@ test("an unusual spelling of a GitHub address is refused without a request", asy
     assert.deepEqual(seen, []);
   }
   assert.equal((await answer({}, "https://gitlab.com/acme/tool")).check, "unchecked_host");
+});
+
+test("only a public https address or GitHub's ssh form is kept", async () => {
+  for (const url of [TOOL, "git@github.com:acme/tool.git", "https://git.example.co.uk/a/b?c=d", "https://xn--bcher-kva.example/x"]) {
+    assert.equal(isPublicUrl(url), true, url);
+  }
+  for (const url of [
+    "javascript:alert(1)", "JavaScript://github.com/%0aalert(1)", "data:text/html,x", "http://gitlab.com/a/b", "https://localhost/a",
+    "https://git.internal/a", "https://127.0.0.1/a", "https://0x7f.1/a", "https://[::1]/a", "https://user:pw@gitlab.com/a", "https://gitlab.com:8443/a",
+    "https://gitlab.com/a\"onclick=x", "https://gitlab.com/<b>", "https://git lab.com/a", "https://gitlab.com/a\n", "git@evil.example:a/b",
+    "https:gitlab.com/a", "https://", "", null, 7, `https://gitlab.com/${"a".repeat(2048)}`,
+  ]) {
+    assert.equal(isPublicUrl(url), false, String(url).slice(0, 60));
+    assert.equal((await repoControl(url, ORG, { get: () => assert.fail("asked GitHub") })).check, "unreadable");
+  }
 });
 
 test("a GitHub failure or a used-up quota is an error, not an answer", async () => {

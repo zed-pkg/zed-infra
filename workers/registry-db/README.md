@@ -26,7 +26,13 @@ A publisher must control the GitHub repository that the manifest names. The repo
 
 `published_at` is the time the publisher wrote, because signatures cover it. `registry_received_at` is the registry's own time. Use that one to decide how old a release is.
 
-One account may publish 200 versions and 1 GiB in 24 hours. The operator token has no limit.
+One account may publish 200 versions and 1 GiB in 24 hours. The operator token has no limit. It works only in orgs that have no members.
+
+One address may search 60 times a minute (`READ_LIMIT` in `registry-proxy/wrangler.toml`).
+
+Repository and mirror addresses must be `https` with a public host name, or `git@github.com:owner/repo`.
+
+Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and always say `unchecked`; the registry stores them without comparing them to anything.
 
 A token may do only what was ticked when it was made: `upload`, `yank` or `claim`.
 

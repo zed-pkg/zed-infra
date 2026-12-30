@@ -80,6 +80,17 @@ export default {
         }
         return responseForMethod(request.method, problem(404, "not_found", "no such public package"));
       }
+      if (wanted?.kind === "get_artifact") {
+        try {
+          const artifact = await cdnArtifact(env, wanted.sha256, request);
+          return artifact ?? responseForMethod(request.method, problem(404, "not_found", "no such file"));
+        } catch {
+          return responseForMethod(
+            request.method,
+            problem(503, "registry_unavailable", "try again shortly", { "retry-after": "30" }),
+          );
+        }
+      }
     }
 
     // Without that backend, publishing is the one write this edge can complete by itself: the
@@ -151,7 +162,7 @@ export default {
       // asked for a specific digest, and only that object can answer.
       const readRoute = parseRegistryPath(url.pathname);
       if (readRoute?.kind === "get_artifact") {
-        const artifact = await cdnArtifact(env, readRoute.sha256, request);
+        const artifact = await cdnArtifact(env, readRoute.sha256, request).catch(() => null);
         if (artifact) return artifact;
       }
 
@@ -241,9 +252,11 @@ async function r2PublishedFallback(route, env) {
  * security headers for exactly these objects, and that implementation is the
  * audited one. Reading the bucket a second way here would be a second place
  * for `206`/`304` behaviour to be subtly wrong.
+ *
+ * Null when there is no such file. Throws when the CDN cannot be asked.
  */
 async function cdnArtifact(env, sha256, request) {
-  if (!env.CDN) return null;
+  if (!env.CDN) throw new Error("the CDN Worker is not bound");
   const base = (env.CDN_PUBLIC_URL || "https://cdn.zpkg.net").replace(/\/+$/, "");
   // Both formats share one digest namespace, so the object is whichever exists.
   for (const extension of ["tar.gz", "zip"]) {
@@ -251,12 +264,7 @@ async function cdnArtifact(env, sha256, request) {
       method: request.method,
       headers: conditionalHeaders(request.headers),
     });
-    let response;
-    try {
-      response = await env.CDN.fetch(forwarded);
-    } catch {
-      return null;
-    }
+    const response = await env.CDN.fetch(forwarded);
     // 206 and 304 are answers, not misses.
     if (response.status !== 404) return response;
   }

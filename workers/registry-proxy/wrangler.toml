@@ -55,6 +55,12 @@ database_name = "zpkg-registry"
 database_id = "481f00a2-dcfc-4ab7-8e4f-aabde85e116d"
 migrations_dir = "../registry-db/migrations"
 
+# How often one address may search: the only public reads that use D1.
+[[ratelimits]]
+name = "READ_LIMIT"
+namespace_id = "7301"
+simple = { limit = 60, period = 60 }
+
 [observability]
 enabled = true
 head_sampling_rate = 1
