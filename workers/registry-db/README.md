@@ -9,9 +9,10 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
 
 ## Set it up once
 
-1. `npx wrangler d1 create zpkg-registry`, then put the printed id into `registry-proxy/wrangler.toml` and `accounts/wrangler.toml`.
+1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts` and `registry-backup`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
 3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
+4. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
 Each deploy applies new files in `migrations/`. A migration may only add, because the previous Workers still run while it is applied.
 
@@ -42,6 +43,31 @@ The operator token published these without a repository check. They have no `rec
 ```sh
 aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<account id>.r2.cloudflarestorage.com
 ```
+
+## Backups
+
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+
+To restore, create a new database, apply the migrations, and then:
+
+```sh
+npx wrangler r2 object get zpkg-registry-backups/<key> --remote --file backup.jsonl.gz
+node scripts/restore-registry-backup.mjs backup.jsonl.gz > restore.sql
+npx wrangler d1 execute <new database> --remote --file restore.sql
+```
+
+The restore marks every token revoked, because a token revoked after the backup would otherwise work again. People create new ones.
+
+Before you point the three `wrangler.toml` files at the new database id, repeat what happened after the backup was taken. The old database's `audit_log` lists token, org and publishing changes; disabled accounts are only in its `users.disabled_at`:
+
+- disable the accounts that were disabled since (`UPDATE users SET disabled_at = ... WHERE id = ...`);
+- add the orgs that were claimed since, with their owners, before anyone can sign in. Otherwise somebody else can claim one that has no packages yet;
+- add members who joined an org since, and take out those who were removed;
+- record versions that were published, and yank versions that were yanked. R2 has both.
+
+If the old database cannot be read, check the accounts by hand before anyone can sign in.
+
+D1 Time Travel (`npx wrangler d1 time-travel`) is quicker for a mistake in the last few days, but it brings back revoked tokens and disabled accounts in the same way. Right after it, run `UPDATE tokens SET revoked_at = unixepoch() WHERE revoked_at IS NULL`, `DELETE FROM sessions`, and the list above.
 
 ## Going back to the API server
 

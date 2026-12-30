@@ -106,6 +106,7 @@ jobs:
           deploy_one api-proxy zpkg-api-proxy
           deploy_one registry-proxy zpkg-registry-proxy
           deploy_one accounts zpkg-accounts
+          deploy_one registry-backup zpkg-registry-backup
           deploy_one org-proxy zpkg-org-proxy
           deploy_one cdn-proxy zpkg-cdn
 

@@ -54,6 +54,7 @@ try {
       fileURLToPath(generatedUrl),
       fileURLToPath(new URL("origin-websocket.test.mjs", here)),
       fileURLToPath(new URL("accounts.test.mjs", here)),
+      fileURLToPath(new URL("registry-backup.test.mjs", here)),
       fileURLToPath(new URL("public-fallback.test.mjs", here)),
     ],
     { stdio: "inherit", timeout: 60_000, killSignal: "SIGKILL" },
