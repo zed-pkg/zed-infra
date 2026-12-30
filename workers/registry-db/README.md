@@ -64,6 +64,7 @@ Before you point the three `wrangler.toml` files at the new database id, repeat 
 - add the orgs that were claimed since, with their owners, before anyone can sign in. Otherwise somebody else can claim one that has no packages yet;
 - add members who joined an org since, and take out those who were removed;
 - record versions that were published, and yank versions that were yanked. R2 has both.
+- set `removed_at` again on versions that were taken down, or the copy job publishes them once more. The old database's `versions.removed_at` lists them.
 
 If the old database cannot be read, check the accounts by hand before anyone can sign in.
 
@@ -71,10 +72,10 @@ D1 Time Travel (`npx wrangler d1 time-travel`) is quicker for a mistake in the l
 
 ## Package files on GitHub
 
-`scripts/copy-to-github-releases.mjs` copies every published file to the releases of the public repository `zed-pkg/package-files`, at an address that follows from its SHA-256:
+`scripts/copy-to-github-releases.mjs` copies every published file to the releases of the public repository `zpkg-files/package-files`, at an address that follows from its SHA-256:
 
 ```text
-https://github.com/zed-pkg/package-files/releases/download/files-<first 3 hex>/<sha256>.tar.gz
+https://github.com/zpkg-files/package-files/releases/download/files-<first 3 hex>/<sha256>.tar.gz
 ```
 
 A release holds 1000 files. A file that no longer fits goes to a release of its own, `file-<sha256>`, under the same file name.
