@@ -10,7 +10,7 @@ workers_dev = false
 [vars]
 PUBLIC_URL = "https://auth.zpkg.net"
 # The GitHub OAuth app's public id. Sign-in answers 503 while this is empty.
-GITHUB_CLIENT_ID = ""
+GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
 
 [[d1_databases]]
 binding = "DB"
