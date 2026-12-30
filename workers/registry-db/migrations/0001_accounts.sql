@@ -99,6 +99,7 @@ CREATE TABLE versions (
   PRIMARY KEY (org, name, version),
   FOREIGN KEY (org, name) REFERENCES packages(org, name)
 ) STRICT;
+CREATE INDEX versions_by_publisher ON versions(published_by, received_at);
 
 CREATE TABLE audit_log (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,

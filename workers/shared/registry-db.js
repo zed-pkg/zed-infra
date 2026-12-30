@@ -6,13 +6,16 @@
  * read only R2. So an outage here stops publishing and never installs.
  */
 
-import { collisionKey, isLevel } from "./package-segment.js";
+import { collisionKey, isLevel, splitPackageSegment } from "./package-segment.js";
 
 export const TOKEN_PREFIX = "zpkg_";
 export const SESSION_SECONDS = 14 * 24 * 3600;
 export const MAX_TOKEN_DAYS = 365;
 export const MAX_ACTIVE_TOKENS = 50;
 export const MAX_ORGS_PER_USER = 10;
+/** What one account may publish in 24 hours. */
+export const MAX_DAILY_VERSIONS = 200;
+export const MAX_DAILY_BYTES = 1024 ** 3;
 export const TOKEN_SCOPES = ["upload", "yank", "claim"];
 
 /**
@@ -271,6 +274,18 @@ export async function reservePackage(db, principal, org, name, now = unixNow()) 
   return holder.name === name ? null : holder.name;
 }
 
+/** Parallel uploads can pass this a little; it only has to stop a flood. */
+export async function overDailyLimit(db, userId, size, now = unixNow()) {
+  const { versions, bytes } = await db
+    .prepare(
+      `SELECT count(*) AS versions, coalesce(sum(size), 0) AS bytes FROM versions
+       WHERE published_by = ? AND received_at > ?`,
+    )
+    .bind(userId, now - 86400)
+    .first();
+  return versions >= MAX_DAILY_VERSIONS || bytes + size > MAX_DAILY_BYTES;
+}
+
 /**
  * Record a version that R2 already holds. Safe to repeat. `record` is what R2
  * keeps beside the version; a version from before accounts has only its time.
@@ -332,8 +347,10 @@ export async function searchPackages(db, query, limit, offset = 0) {
     db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(pattern),
   ]);
   return {
-    items: items.results.map((row) =>
-      Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null)),
+    items: items.results.map(({ org, name, ...rest }) =>
+      Object.fromEntries(
+        Object.entries({ org, ...splitPackageSegment(name), ...rest }).filter(([, value]) => value !== null),
+      ),
     ),
     total: total.results[0].n,
   };

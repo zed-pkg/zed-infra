@@ -216,7 +216,11 @@ test("a person signs in, claims an org, publishes, and anyone can read it", asyn
   const token = await tokenFor(await signIn(1, "ana"));
   assert.equal((await claim(token, "acme")).status, 201);
   assert.equal((await claim(token, "acme")).status, 200);
-  assert.equal((await publish(token, "acme", "net.http_cli")).status, 201);
+  const published = await publish(token, "acme", "net.http_cli");
+  assert.equal(published.status, 201);
+  assert.equal(published.headers.get("x-zpkg-ghcr"), "not_allowed", "our GitHub token never follows a user's org name");
+  const { project, name } = await published.json();
+  assert.deepEqual([project, name], ["net", "http_cli"]);
 
   const version = await (await call("registry", `${REGISTRY}/v1/packages/acme/net.http_cli/versions/1.0.0`)).json();
   assert.deepEqual([version.org, version.project, version.name], ["acme", "net", "http_cli"]);
@@ -224,7 +228,7 @@ test("a person signs in, claims an org, publishes, and anyone can read it", asyn
   assert.deepEqual(listing.versions, ["1.0.0"]);
   const found = await (await call("registry", `${REGISTRY}/v1/search?q=http_cli`)).json();
   assert.deepEqual(found.items, [
-    { org: "acme", name: "net.http_cli", description: "about net.http_cli", latest: "1.0.0" },
+    { org: "acme", project: "net", name: "http_cli", description: "about net.http_cli", latest: "1.0.0" },
   ]);
   // An org is not the GitHub account of the same name, so nothing is guessed.
   assert.equal((await call("registry", `${REGISTRY}/v1/packages/acme/net.absent`)).status, 404);
@@ -379,6 +383,26 @@ test("repeating a publish repairs a version that was stored but not recorded", a
   await db.prepare("DELETE FROM versions WHERE name = 'repair'").run();
   assert.equal((await publish(OPERATOR, "legacy-co", "repair")).status, 409);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM versions WHERE name = 'repair'").first()).n, 1);
+});
+
+test("a refused version leaves no file behind", async () => {
+  const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
+  const files = async () => (await bucket.list({ prefix: "artifacts/" })).objects.length;
+  assert.equal((await publish(OPERATOR, "legacy-co", "once")).status, 201);
+  const before = await files();
+  assert.equal((await publish(OPERATOR, "legacy-co", "once", "1.0.0", "other bytes")).status, 409);
+  assert.equal(await files(), before);
+});
+
+test("one account cannot publish without end", async () => {
+  const token = await tokenFor(await signIn(14, "kim"));
+  await claim(token, "kim-co");
+  assert.equal((await publish(token, "kim-co", "p.a", "1.0.0")).status, 201);
+  const mine = "WHERE org = 'kim-co'";
+  await db.prepare(`UPDATE versions SET size = ${1024 ** 3} ${mine}`).run();
+  assert.deepEqual(await status(publish(token, "kim-co", "p.a", "1.0.1")), [429, "daily_limit"]);
+  await db.prepare(`UPDATE versions SET received_at = received_at - 86401 ${mine}`).run();
+  assert.equal((await publish(token, "kim-co", "p.a", "1.0.1")).status, 201);
 });
 
 test("secrets are stored only as hashes", async () => {

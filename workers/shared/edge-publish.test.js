@@ -47,6 +47,9 @@ function fakeBucket(seed = {}) {
         },
       };
     },
+    async head(key) {
+      return objects.has(key) ? { key } : null;
+    },
     async put(key, value, options = {}) {
       const createOnly =
         options.onlyIf instanceof Headers && options.onlyIf.get("if-none-match") === "*";

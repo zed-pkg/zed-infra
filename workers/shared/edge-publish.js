@@ -35,7 +35,7 @@
 
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
-import { mayWrite, orgId, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
+import { mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, repoControl } from "./repo-control.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
@@ -657,6 +657,12 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
       ...(repository.repoId !== null && { repoId: String(repository.repoId) }),
       ...(!principal.operator && { userId: principal.userId, tokenId: principal.tokenId }),
     };
+    if (!principal.operator && (await overDailyLimit(env.DB, principal.userId, bytes.byteLength))) {
+      return {
+        status: 429,
+        body: { error: "daily_limit", detail: "this account has published as much as it may in 24 hours" },
+      };
+    }
     const holder = await reservePackage(env.DB, principal, route.org, route.name);
     if (holder !== null) {
       return {
@@ -667,6 +673,10 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     // Read it again: the operator's first publish to an org creates it.
     record.orgId = org ?? (await orgId(env.DB, route.org));
   }
+
+  // Refused before anything is stored. Otherwise repeating an old version with
+  // new bytes each time would fill the bucket with files nobody counts.
+  if (await env.ARTIFACTS.head(versionKey)) return alreadyPublished(env, route, versionKey, digest);
 
   // The artifact is written first: a version document that points at absent
   // bytes would advertise an install that cannot complete. The key is the
@@ -688,24 +698,7 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     httpMetadata: { contentType: "application/json" },
     onlyIf: new Headers({ "If-None-Match": "*" }),
   });
-  if (claimed === null) {
-    // An earlier attempt may have claimed the version and then failed to
-    // record it. Repeating the same publish repairs that.
-    if (env.DB) {
-      const object = await env.ARTIFACTS.get(versionKey);
-      const existing = object && (await parseJsonObject(object));
-      if (existing?.sha256 === digest) {
-        await recordVersion(env.DB, route, existing, { ...object.customMetadata, receivedAt: receivedTime(object) });
-      }
-    }
-    return {
-      status: 409,
-      body: {
-        error: "version_already_published",
-        detail: "this version already exists and versions are immutable",
-      },
-    };
-  }
+  if (claimed === null) return alreadyPublished(env, route, versionKey, digest);
 
   if (env.DB) await recordVersion(env.DB, route, versionMetadata, record);
 
@@ -714,16 +707,40 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
   // publish, and never fails one: R2 holds the authoritative copy, and a
   // mirror that is temporarily behind is not a reason to reject a version the
   // registry has already accepted.
-  const ghcr = await mirrorToGhcr({ env, route, bytes, digest });
+  //
+  // Only for the operator. A zpkg org can have the name of a GitHub account
+  // that belongs to somebody else, and our token may be able to write there.
+  const ghcr = principal.operator
+    ? await mirrorToGhcr({ env, route, bytes, digest })
+    : { ok: false, reason: "not_allowed" };
 
   return {
     status: 201,
     ghcr,
     body: {
       org: route.org,
-      name: route.name,
+      ...packageLevels(route.name),
       version: route.version,
       sha256: digest,
+    },
+  };
+}
+
+async function alreadyPublished(env, route, versionKey, digest) {
+  // An earlier attempt may have claimed the version and then failed to
+  // record it. Repeating the same publish repairs that.
+  if (env.DB) {
+    const object = await env.ARTIFACTS.get(versionKey);
+    const existing = object && (await parseJsonObject(object));
+    if (existing?.sha256 === digest) {
+      await recordVersion(env.DB, route, existing, { ...object.customMetadata, receivedAt: receivedTime(object) });
+    }
+  }
+  return {
+    status: 409,
+    body: {
+      error: "version_already_published",
+      detail: "this version already exists and versions are immutable",
     },
   };
 }
