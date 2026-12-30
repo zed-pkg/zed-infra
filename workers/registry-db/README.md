@@ -50,6 +50,20 @@ npx wrangler d1 execute <new database> --remote --file restore.sql
 
 Point the three `wrangler.toml` files at the new database id. For a mistake in the last few days, D1 Time Travel (`npx wrangler d1 time-travel`) is quicker.
 
+## Package files on GitHub
+
+`scripts/copy-to-github-releases.mjs` copies every published file to the releases of the public repository `zed-pkg/package-files`, at an address that follows from its SHA-256:
+
+```text
+https://github.com/zed-pkg/package-files/releases/download/files-<first 3 hex>/<sha256>.tar.gz
+```
+
+With a lockfile, a client can install from there when zpkg.net, the Workers and R2 are all down. The copies hold no list of versions, so choosing a new version still needs the registry.
+
+It runs every hour in that repository, with the repository's own token, so the registry holds no GitHub credential. The workflow to put there is `docs/package-files-workflow.yml`. GitHub turns off the schedule of a repository without commits for 60 days; it sends an email first.
+
+A yanked version keeps its copy. To take a file down, delete it from R2 and from the release, and remove its row from `versions`, or the next run reports it as missing.
+
 ## Going back to the API server
 
 Import every version in R2 into the API server first. Its 404 is final, so a package it does not know disappears. Then set `REGISTRY_BACKEND` to `"origin"` and deploy.

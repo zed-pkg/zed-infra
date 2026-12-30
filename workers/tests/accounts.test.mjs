@@ -381,6 +381,20 @@ test("repeating a publish repairs a version that was stored but not recorded", a
   assert.equal((await db.prepare("SELECT count(*) AS n FROM versions WHERE name = 'repair'").first()).n, 1);
 });
 
+test("the list of changes pages through every version once", async () => {
+  const seen = [];
+  for (let after = 0; after !== null; ) {
+    const page = await (await call("registry", `${REGISTRY}/v1/changes?limit=2&after=${after}`)).json();
+    assert.ok(page.items.length <= 2);
+    seen.push(...page.items);
+    after = page.next;
+  }
+  const { results } = await db.prepare("SELECT org, name, version, sha256, size FROM versions ORDER BY rowid").all();
+  assert.deepEqual(seen.map(({ seq, yanked, ...rest }) => rest), results);
+  assert.equal(seen.find((item) => item.name === "net.http_cli").yanked, true);
+  assert.deepEqual(Object.keys(seen[0]).sort(), ["name", "org", "seq", "sha256", "size", "version", "yanked"]);
+});
+
 test("secrets are stored only as hashes", async () => {
   const token = await tokenFor(await signIn(8, "gil"));
   const rows = JSON.stringify([

@@ -7,7 +7,7 @@ import { authenticate, handleEdgePublish, handleEdgeYank, refuseScope } from "..
 import { jsonResponse, parseRegistryPath } from "../../shared/github-fallback.js";
 import { publicNativeHostFromOrg } from "../../shared/native-public.js";
 import { collisionKey } from "../../shared/package-segment.js";
-import { claimOrg, searchPackages } from "../../shared/registry-db.js";
+import { claimOrg, listChanges, searchPackages } from "../../shared/registry-db.js";
 
 const MAX_ORG_PAGES = 20;
 const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_taken: 409, too_many_orgs: 429 };
@@ -30,6 +30,7 @@ export async function handleEdgeBackend(request, env, routeName) {
     claim_org: claim,
     search: list,
     list_packages: list,
+    changes,
   }[routeName];
   if (!operation) return null;
   try {
@@ -109,6 +110,14 @@ async function list(request, env, url) {
   const { items, total } = await searchPackages(env.DB, query, limit, offset);
   const body = url.pathname === "/v1/search" ? { query, items } : { items, total };
   const response = jsonResponse(body, 200, { source: "edge-d1" });
+  return request.method === "HEAD" ? new Response(null, response) : response;
+}
+
+/** Every published version in the order it arrived, for those who keep copies. */
+async function changes(request, env, url) {
+  const after = boundedInteger(url.searchParams.get("after"), 0, 0, 999999999);
+  const limit = boundedInteger(url.searchParams.get("limit"), 500, 1, 1000);
+  const response = answer(200, await listChanges(env.DB, after, limit));
   return request.method === "HEAD" ? new Response(null, response) : response;
 }
 

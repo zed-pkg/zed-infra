@@ -315,6 +315,21 @@ export async function recordYank(db, principal, { org, name, version }, yanked, 
   ]);
 }
 
+/** Published versions after `after`, oldest first. `next` is null at the end. */
+export async function listChanges(db, after, limit) {
+  const { results } = await db
+    .prepare(
+      `SELECT rowid AS seq, org, name, version, sha256, size, yanked FROM versions
+       WHERE rowid > ? ORDER BY rowid LIMIT ?`,
+    )
+    .bind(after, limit)
+    .all();
+  return {
+    items: results.map((row) => ({ ...row, yanked: row.yanked === 1 })),
+    next: results.length === limit ? results.at(-1).seq : null,
+  };
+}
+
 /** Packages with at least one version, newest first, optionally matching `query`. */
 export async function searchPackages(db, query, limit, offset = 0) {
   const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
