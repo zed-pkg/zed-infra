@@ -61,7 +61,8 @@ The restore marks every token revoked, because a token revoked after the backup 
 Before you point the three `wrangler.toml` files at the new database id, repeat what happened after the backup was taken. The old database's `audit_log` lists token, org and publishing changes; disabled accounts are only in its `users.disabled_at`:
 
 - disable the accounts that were disabled since (`UPDATE users SET disabled_at = ... WHERE id = ...`);
-- take out members who were removed from an org;
+- add the orgs that were claimed since, with their owners, before anyone can sign in. Otherwise somebody else can claim one that has no packages yet;
+- add members who joined an org since, and take out those who were removed;
 - record versions that were published, and yank versions that were yanked. R2 has both.
 
 If the old database cannot be read, check the accounts by hand before anyone can sign in.
