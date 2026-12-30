@@ -24,8 +24,8 @@ import { pathToFileURL } from "node:url";
 const SHA256 = /^[a-f0-9]{64}$/;
 const FORMATS = [["tar.gz", "application/gzip"], ["zip", "application/zip"]];
 const STATE_TAG = "copy-state";
-/** GitHub allows this token 1000 requests an hour, and a file takes at most three. */
-const MAX_NEW = 200;
+/** GitHub allows this token 1000 requests an hour. A file takes six when its group is full. */
+const MAX_NEW = 140;
 const MAX_RETRIES = 20;
 const MAX_LISTED = 10_000;
 /** The text of a release holds 125,000 characters. */
@@ -132,6 +132,15 @@ async function listChanges(fetcher, registry, after) {
   return page.items;
 }
 
+/** Whether the registry still lists this file at this place. */
+async function isListed(fetcher, registry, [sha256, , seq]) {
+  const response = await fetcher(`${registry}/v1/changes?limit=1&after=${seq - 1}`);
+  if (!response.ok) throw new Error(`the registry answered ${response.status}`);
+  const [first] = (await response.json()).items;
+  return first?.seq === seq && first.sha256 === sha256;
+}
+
+/** Null when the CDN has no such file. */
 async function download(fetcher, cdn, sha256, size) {
   for (const [extension, type] of FORMATS) {
     const response = await fetcher(`${cdn}/artifacts/${sha256}.${extension}`);
@@ -142,7 +151,7 @@ async function download(fetcher, cdn, sha256, size) {
     if (actual !== sha256 || bytes.length !== size) throw new Error(`got ${bytes.length} bytes with sha256 ${actual}`);
     return { bytes, extension, type };
   }
-  throw new Error("the registry lists it, but the CDN does not have it");
+  return null;
 }
 
 /**
@@ -160,10 +169,18 @@ export async function copyNew({
   const result = { copied: 0, more: false, waiting: 0, failed: [], dropped: [] };
   const old = state.waiting.splice(0, retries);
 
-  const copy = async ([sha256, size]) => {
+  const copy = async (file) => {
+    const [sha256, size] = file;
     try {
       if (await hub.has(sha256)) return;
-      const { bytes, extension, type } = await download(fetcher, cdn, sha256, size);
+      const found = await download(fetcher, cdn, sha256, size);
+      if (!found) {
+        // Taken down. A file that was published twice is listed twice, and is
+        // still there as long as one of the two is.
+        if (!(await isListed(fetcher, registry, file))) return;
+        throw new Error("the registry lists it, but the CDN does not have it");
+      }
+      const { bytes, extension, type } = found;
       const name = `${sha256}.${extension}`;
       if (!(await hub.store(releaseTag(sha256), name, type, bytes))
           && !(await hub.store(ownReleaseTag(sha256), name, type, bytes))) {
@@ -172,7 +189,7 @@ export async function copyNew({
       result.copied += 1;
     } catch (error) {
       result.failed.push(`${sha256}: ${error.message}`);
-      if (!state.waiting.some(([waiting]) => waiting === sha256)) state.waiting.push([sha256, size]);
+      if (!state.waiting.some(([waiting]) => waiting === sha256)) state.waiting.push(file);
     }
   };
 
@@ -187,7 +204,7 @@ export async function copyNew({
         break reading;
       }
       const before = result.copied + result.failed.length;
-      await copy([sha256, size]);
+      await copy([sha256, size, seq]);
       state.after = seq;
       listed += 1;
       if (result.copied + result.failed.length > before) {

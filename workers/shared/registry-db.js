@@ -334,12 +334,12 @@ export async function recordYank(db, principal, { org, name, version }, yanked, 
   ]);
 }
 
-/** Published versions after `after`, oldest first. `next` is null at the end. */
+/** Published versions after `after`, oldest first, without those taken down. `next` is null at the end. */
 export async function listChanges(db, after, limit) {
   const { results } = await db
     .prepare(
       `SELECT rowid AS seq, org, name, version, sha256, size, yanked FROM versions
-       WHERE rowid > ? ORDER BY rowid LIMIT ?`,
+       WHERE rowid > ? AND removed_at IS NULL ORDER BY rowid LIMIT ?`,
     )
     .bind(after, limit)
     .all();

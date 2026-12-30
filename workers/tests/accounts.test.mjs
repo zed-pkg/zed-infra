@@ -402,6 +402,16 @@ test("the list of changes pages through every version once", async () => {
   assert.deepEqual(Object.keys(seen[0]).sort(), ["name", "org", "seq", "sha256", "size", "version", "yanked"]);
 });
 
+test("a version that was taken down leaves the list, and its number is not used again", async () => {
+  const changes = async (after) => (await (await call("registry", `${REGISTRY}/v1/changes?limit=1000&after=${after}`)).json()).items;
+  assert.equal((await publish(OPERATOR, "legacy-co", "gone")).status, 201);
+  const [{ seq }] = (await changes(0)).slice(-1);
+  await db.prepare("UPDATE versions SET removed_at = unixepoch() WHERE name = 'gone'").run();
+  assert.deepEqual(await changes(seq - 1), []);
+  assert.equal((await publish(OPERATOR, "legacy-co", "after-gone")).status, 201);
+  assert.deepEqual((await changes(seq)).map((item) => item.name), ["after-gone"]);
+});
+
 test("a refused version leaves no file behind", async () => {
   const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
   const files = async () => (await bucket.list({ prefix: "artifacts/" })).objects.length;

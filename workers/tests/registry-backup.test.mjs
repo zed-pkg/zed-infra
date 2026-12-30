@@ -50,7 +50,7 @@ before(async () => {
   await run("INSERT INTO tokens VALUES ('t2', 'u1', 'other-hash', 'old', NULL, 'upload', 1, 2, 9)");
   await run("INSERT INTO packages VALUES ('acme', 'net.http', 'net.http', ?, NULL, 1, 1)", "it's; new\nline -- “x”");
   await run("INSERT INTO audit_log VALUES (41, 1, 'u1', 'claim', 'acme', 'acme')");
-  const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0)");
+  const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0, NULL)");
   await db.batch(Array.from({ length: VERSIONS }, (_, patch) => insert.bind(`1.0.${patch}`)));
 });
 

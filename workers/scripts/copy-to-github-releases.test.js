@@ -8,9 +8,10 @@ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const TOKEN = "repo-token";
 
 /** A registry, a CDN and the parts of GitHub that are used. `limit` is the size of one release. */
-function world(files, { corrupt = new Set(), zip = [], limit = 1000, pageSize = 2 } = {}) {
+function world(files, { corrupt = new Set(), missing = new Set(), zip = [], limit = 1000, pageSize = 2 } = {}) {
   const texts = [];
   const byHash = new Map();
+  const removed = new Set();
   const publish = (text) => {
     texts.push(text);
     byHash.set(digest(text), text);
@@ -62,17 +63,19 @@ function world(files, { corrupt = new Set(), zip = [], limit = 1000, pageSize = 
     if (url.hostname === "registry.test") {
       const after = Number(url.searchParams.get("after"));
       const items = texts.map((text, i) => ({ seq: i + 1, sha256: digest(text), size: text.length }));
-      return reply({ items: items.slice(after, after + pageSize) });
+      const limit = Math.min(pageSize, Number(url.searchParams.get("limit")));
+      return reply({ items: items.filter(({ seq }) => seq > after && !removed.has(texts[seq - 1])).slice(0, limit) });
     }
     const [, sha, extension] = url.pathname.match(/^\/artifacts\/([a-f0-9]{64})\.(.+)$/);
     const text = byHash.get(sha);
+    if (missing.has(text) || removed.has(text)) return reply({}, 404);
     if ((extension === "zip") !== zip.includes(text)) return reply({}, 404);
     return new Response(corrupt.has(text) ? "evil" : text);
   };
   const run = (options) =>
     copyNew({ repository: "zed-pkg/files", token: TOKEN, registry: "https://registry.test", cdn: "https://cdn.test", fetcher, ...options });
   return {
-    run, publish, releases, counts,
+    run, publish, releases, counts, takeDown: (text) => removed.add(text),
     assets: () => releases.flatMap((row) => row.assets.map((asset) => [row.tag_name, asset])),
   };
 }
@@ -90,7 +93,7 @@ test("each file is copied once, to the address its hash gives", async () => {
 });
 
 test("a run costs what is new, however much was copied before", async () => {
-  const github = world(Array.from({ length: 150 }, (_, i) => `file ${i}`), { pageSize: 1000 });
+  const github = world(Array.from({ length: 120 }, (_, i) => `file ${i}`), { pageSize: 1000 });
   await github.run();
   github.publish("new");
   github.counts.api = 0;
@@ -112,6 +115,25 @@ test("files that keep failing never hold up the others", async () => {
   corrupt.clear();
   for (let run = 0; run < 6; run += 1) await github.run({ limit: 5, retries: 2 });
   assert.equal(github.assets().length, 14);
+});
+
+test("a file that is taken down while it waits is forgotten", async () => {
+  const github = world(["one", "two"], { missing: new Set(["one", "two"]) });
+  assert.equal((await github.run()).waiting, 2, "a listed file that is missing is an error");
+  github.takeDown("one");
+  const result = await github.run();
+  assert.deepEqual([result.waiting, result.failed.length], [1, 1]);
+  assert.match(result.failed[0], new RegExp(`^${digest("two")}: the registry lists it`));
+});
+
+test("a full run stays below GitHub's hourly limit when every group is full", async () => {
+  const texts = Array.from({ length: 200 }, (_, i) => `file ${i}`);
+  const github = world(texts, { limit: 1, pageSize: 1000 });
+  for (const tag of new Set(texts.map((text) => releaseTag(digest(text))))) {
+    github.releases.push({ id: `full-${tag}-`, tag_name: tag, assets: [{ id: tag, name: "other", state: "uploaded", text: "" }] });
+  }
+  assert.equal((await github.run()).copied, 140);
+  assert.ok(github.counts.api < 1000, `${github.counts.api} requests`);
 });
 
 test("a run stops at its limit and the next one carries on", async () => {

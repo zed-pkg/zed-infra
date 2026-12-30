@@ -85,7 +85,10 @@ It runs every hour in that repository, with the repository's own token, so the r
 
 The text of the release `copy-state` says how far it got and which files wait for another try. After a restore of the database, start the workflow by hand with `from_start`, because the numbers it counts by may have changed.
 
-A yanked version keeps its copy. To take a file down, delete it from R2 and from the release, and remove its row from `versions`, or the next run reports it as missing.
+A yanked version keeps its copy. To take a file down:
+
+1. Yank the version, and run `UPDATE versions SET removed_at = unixepoch() WHERE org = ... AND name = ... AND version = ...`. Keep the row, because the copy job counts by it.
+2. Delete `<sha256>.tar.gz` or `.zip` from R2 and from the release. Keep the version's JSON document in R2, so nobody can publish other bytes under the same version.
 
 ## Going back to the API server
 
