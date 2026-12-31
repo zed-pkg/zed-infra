@@ -1,3 +1,4 @@
+import { archive } from "./archive.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -165,7 +166,7 @@ const claim = (token, slug) =>
   });
 
 async function publish(token, org, segment, version = "1.0.0", content = `${org}${segment}${version}`, repo, extra = {}) {
-  const bytes = Buffer.from(content);
+  const bytes = Buffer.from(archive(content));
   if (repo === undefined) {
     // An ordinary publisher has set up the repository once.
     repo = `https://github.com/${org}/x`;
