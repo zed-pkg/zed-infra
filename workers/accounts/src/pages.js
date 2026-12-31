@@ -110,7 +110,8 @@ export function orgsPage(user, orgs) {
     "Your organizations",
     `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
      <h2>Claim an organization</h2>
-     <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.</p>
+     <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.
+       The first person to claim a name gets it. Names of other package registries and a few of our own are reserved.</p>
      <form method="post" action="/orgs">
        <label>Name <input name="org" required maxlength="64" autocapitalize="none" placeholder="acme"></label>
        <button>Claim</button></form>`,
@@ -174,6 +175,7 @@ export function newTokenPage(user, secret) {
 
 const ACTIONS = {
   "org.claim": "claimed the organization",
+  "org.give": "gave the organization to its owner",
   "token.create": "created a token for this organization",
   "version.publish": "published",
   "version.yank": "withdrew",

@@ -10,11 +10,16 @@ import { collisionKey } from "../../shared/package-segment.js";
 import { claimOrg, listChanges, searchPackages } from "../../shared/registry-db.js";
 
 const MAX_ORG_PAGES = 20;
-const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_taken: 409, too_many_orgs: 429 };
+const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_has_packages: 409, org_taken: 409, too_many_orgs: 429 };
 const CLAIM_DETAIL = {
   invalid_org: "an org is 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit",
-  org_reserved: "this org is reserved, or already has packages; ask the registry operator",
-  org_taken: "someone else holds this org",
+  org_reserved:
+    "this name is reserved, so nobody can claim it. Choose another name. " +
+    "If it is your project's own name, ask for it at https://github.com/zed-pkg/zed-infra/issues",
+  org_has_packages:
+    "this org has packages from before accounts existed, so nobody can claim it. " +
+    "If they are yours, ask for it at https://github.com/zed-pkg/zed-infra/issues",
+  org_taken: "this org exists already. Ask one of its owners, or choose another name",
   too_many_orgs: "this account has claimed as many orgs as it may",
 };
 

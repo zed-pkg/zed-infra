@@ -217,7 +217,7 @@ export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
     }
     return { error: "org_taken", slug: existing.slug };
   }
-  if (await hasPackages(org)) return { error: "org_reserved" };
+  if (await hasPackages(org)) return { error: "org_has_packages" };
   const [inserted] = await db.batch([
     db
       .prepare(

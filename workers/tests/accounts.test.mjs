@@ -8,6 +8,7 @@ import test, { after, before } from "node:test";
 
 import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 
+import { gift, mistakeIn, questions, refusal } from "../scripts/give-org.mjs";
 import { crawlModules } from "./crawl-modules.mjs";
 
 // The real Workers in workerd, sharing one real D1 and R2. Only GitHub is faked.
@@ -307,14 +308,78 @@ test("reserved names, other spellings and orgs with older packages cannot be cla
     ["maven-", 409, "org_reserved"],
     ["zed__pkg", 409, "org_reserved"],
     ["conan-center", 409, "org_reserved"],
-    ["before-accounts", 409, "org_reserved"],
-    ["before_accounts", 409, "org_reserved"],
+    ["before-accounts", 409, "org_has_packages"],
+    ["before_accounts", 409, "org_has_packages"],
     ["legacy-co", 409, "org_taken"],
     ["my-co", 409, "org_taken"],
     ["has.dot", 422, "invalid_org"],
     ["UPPER", 422, "invalid_org"],
   ]) {
     assert.deepEqual(await status(claim(token, slug)), [code, error], slug);
+  }
+});
+
+test("the website says why a name cannot be claimed", async () => {
+  const cookie = await signIn(3, "cy");
+  for (const [org, reason] of [
+    ["ores", /this name is reserved/],
+    ["before-accounts", /packages from before accounts/],
+    ["legacy-co", /legacy-co: this org exists already/],
+  ]) {
+    const response = await post("/orgs", cookie, { org });
+    assert.equal(response.status, 409);
+    assert.match(await response.text(), reason);
+  }
+});
+
+test("an operator gives a reserved name to a person who has signed in", async () => {
+  await signIn(77, "gail");
+  await signIn(78, "hugo");
+  const run = async (statements) =>
+    (await db.batch(statements.map(({ sql, params }) => db.prepare(sql).bind(...params)))).map(({ results }) => results);
+  const why = async (org, githubId) => refusal(org, ...(await run(questions(org, githubId))));
+  const give = (org, githubId) => run(gift({ org, githubId, actor: "op", id: `id-${org}-${githubId}`, now: 5 }));
+  const owners = async (org) =>
+    (await db.prepare("SELECT u.login FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org = ?").bind(org).all())
+      .results.map(({ login }) => login);
+
+  assert.match(await why("ores", "7777"), /never signed in/);
+  await give("ores", "7777");
+  assert.equal(await db.prepare("SELECT 1 FROM orgs WHERE slug = 'ores'").first(), null);
+
+  assert.equal(await why("ores", "77"), null);
+  await give("ores", "77");
+  assert.deepEqual(await owners("ores"), ["gail"]);
+  const entries = async () => (await db.prepare("SELECT actor, action FROM audit_log WHERE org = 'ores'").all()).results;
+  assert.deepEqual(await entries(), [{ actor: "operator:op", action: "org.give" }]);
+  const page = await view("/orgs/ores", await signIn(77, "gail"));
+  assert.match(page.html, /Ownership: verified by operator/);
+
+  // A second gift changes nothing, for the same person or another one.
+  assert.match(await why("ores", "78"), /already has members/);
+  await give("ores", "77");
+  await give("ores", "78");
+  assert.deepEqual(await owners("ores"), ["gail"]);
+  assert.equal((await entries()).length, 1);
+
+  // An org that exists without an owner, and one in another spelling.
+  assert.equal((await publish(OPERATOR, "older-co", "tool")).status, 201);
+  assert.equal(await why("older-co", "78"), null);
+  await give("older-co", "78");
+  assert.deepEqual(await owners("older-co"), ["hugo"]);
+  assert.match(await why("older_co", "78"), /differs only in/);
+  await give("older_co", "78");
+  assert.deepEqual(await owners("older_co"), []);
+
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'hugo'").run();
+  assert.match(await why("official", "78"), /switched off/);
+  await give("official", "78");
+  assert.equal(await db.prepare("SELECT 1 FROM orgs WHERE slug = 'official'").first(), null);
+
+  const asked = { org: "zed-pkg", login: "gail", githubId: "77" };
+  assert.equal(mistakeIn(asked), null);
+  for (const wrong of [{ org: "a.b" }, { org: "npm" }, { login: "a/b" }, { githubId: "7x" }, { githubId: "" }]) {
+    assert.notEqual(mistakeIn({ ...asked, ...wrong }), null, JSON.stringify(wrong));
   }
 });
 
