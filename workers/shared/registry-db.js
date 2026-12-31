@@ -6,6 +6,7 @@
  * read only R2. So an outage here stops publishing and never installs.
  */
 
+import { nativeRegistryFromOrg } from "./native-registry-catalog.js";
 import { collisionKey, isLevel, splitPackageSegment } from "./package-segment.js";
 
 export const TOKEN_PREFIX = "zpkg_";
@@ -19,21 +20,23 @@ export const MAX_DAILY_BYTES = 1024 ** 3;
 export const TOKEN_SCOPES = ["upload", "yank", "claim"];
 
 /**
- * Names that would read as ours, as a toolchain library, as another registry,
- * as a well-known host, or as a top-level domain. Every two-letter name is
- * reserved too, because each could be a country's domain.
+ * Names that would read as ours, as a toolchain library, as another package
+ * manager, as a well-known host, or as a top-level domain. Every two-letter
+ * name is reserved too, because each could be a country's domain, and so is
+ * every name under which the registry serves packages of another registry.
  */
 const RESERVED_ORGS = new Set([
   "admin", "alloc", "api", "atto", "atto-lang", "attolang", "cargo", "core", "crates", "crates-io",
   "go", "maven", "npm", "nuget", "official", "ores", "pip", "pypi", "root", "rubygems", "std",
   "support", "system", "zed", "zed-pkg", "zpkg", "zpkg-net",
+  "apt", "brew", "homebrew", "pub", "pub-dev", "stackage", "swift-package-index", "test-pypi",
   "bitbucket", "cloudflare", "codeberg", "docker", "github", "gitlab", "google", "sourceforge",
   "app", "arpa", "biz", "cloud", "com", "dev", "edu", "gov", "info", "int", "localhost", "mil",
   "mobi", "name", "net", "online", "org", "pro", "site", "tech", "www", "xyz",
 ]);
 
 function isReservedOrg(key) {
-  return key.length <= 2 || RESERVED_ORGS.has(key);
+  return key.length <= 2 || RESERVED_ORGS.has(key) || nativeRegistryFromOrg(key) !== null;
 }
 
 export const unixNow = () => Math.floor(Date.now() / 1000);
