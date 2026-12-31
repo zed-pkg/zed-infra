@@ -724,9 +724,16 @@ function nativeLatestVersion(host, body, versions) {
     candidates.push(newestStableMaven(versions, body.maven?.release));
   }
   if (host?.id === "nuget") {
-    candidates.push(versions.find((version) => !version.includes("-")));
+    const listed = versions.filter((version) => body.listed.includes(version.toLowerCase()));
+    return listed.find((version) => !version.includes("-")) ?? listed[0] ?? null;
   }
   if (host?.id === "go-proxy") {
+    // Go's proxy can be behind on a module from before modules.
+    if (body.latest?.endsWith("+incompatible")) {
+      candidates.push(
+        versions.find((version) => version.endsWith("+incompatible") && !version.includes("-")),
+      );
+    }
     candidates.push(body.latest);
   }
   for (const candidate of candidates) {
@@ -889,7 +896,7 @@ function mavenListing(xml) {
 }
 
 const MAVEN_PRE_RELEASE =
-  /[.\-_\d](?:alpha|beta|milestone|preview|snapshot|pre|dev|rc|cr|ea|[bm](?=[.\-_]?\d))[.\-_]?\d*(?=$|[.\-_])/i;
+  /[.\-_\d](?:alpha|beta|milestone|preview|snapshot|nightly|test|eap|pre|dev|rc|cr|ea|pr|[bm](?=[.\-_]?\d))[.\-_]?\d*(?=$|[.\-_])/i;
 
 /**
  * Maven's `release` is the last upload, which can be a beta or a fix for an old
