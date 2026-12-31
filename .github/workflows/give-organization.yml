@@ -65,6 +65,9 @@ jobs:
           GITHUB_LOGIN: ${{ inputs.github_login }}
           GITHUB_PERSON_ID: ${{ inputs.github_id }}
           WRITE: ${{ inputs.write }}
+          # Whom the first step checked. After a re-run, GITHUB_ACTOR is
+          # still the person who started the first one.
+          OPERATOR: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
           options=()
