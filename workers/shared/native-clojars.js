@@ -1,3 +1,5 @@
+import { newestStableMaven } from "./native-public-core.js";
+
 const SAFE_GROUP = /^[A-Za-z0-9][A-Za-z0-9._-]{0,191}$/;
 const SAFE_ARTIFACT = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,191}$/;
 const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.!_+~-]{0,127}$/;
@@ -110,7 +112,7 @@ export function isAllowedClojarsDownloadUrl(rawUrl, coordinate, requestedVersion
 }
 
 export function clojarsLatest(body, coordinate, versions) {
-  const candidate = body?.latest_release;
+  const candidate = newestStableMaven(versions, body?.latest_release);
   if (typeof candidate === "string" && versions.includes(candidate)) {
     return candidate;
   }

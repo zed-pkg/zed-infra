@@ -140,8 +140,14 @@ test("a Go module is found only under the name in its go.mod", async () => {
     const url = `https://proxy.golang.org/${path}`;
     return { [url]: goPage(url, text) };
   };
+  const latest = (path, Version) => ({
+    [`https://proxy.golang.org/${path}/@latest`]: () => Response.json({ Version }),
+  });
   serve({
-    ...page("github.com/!acme/kit/@v/list", "v1.0.0\n"),
+    ...page("github.com/!acme/kit/@v/list", "v1.0.0\nv11.0.0+incompatible\n"),
+    ...latest("github.com/!acme/kit", "v1.0.0"),
+    ...latest("github.com/acme/kit", "v1.0.0"),
+    ...latest("github.com/acme/old", "v1.0.0"),
     ...page("github.com/!acme/kit/@v/v1.0.0.mod", "// a comment\nmodule github.com/Acme/kit // note\n\ngo 1.22\n"),
     ...page("github.com/acme/kit/@v/list", "v1.0.0\n"),
     ...page("github.com/acme/kit/@v/v1.0.0.mod", "module github.com/Acme/kit\n"),
@@ -152,9 +158,34 @@ test("a Go module is found only under the name in its go.mod", async () => {
   assert.equal(found.status, 200);
   // Go versions start with a `v`, which semver doesn't allow.
   assert.equal(found.body.version_scheme, "opaque");
+  assert.equal(found.body.latest, "v1.0.0");
   assert.equal((await get("go-proxy", "github.com/acme/kit")).status, 404);
   // A module that moved still lists the versions from before.
   assert.equal((await get("go-proxy", "github.com/acme/old")).status, 200);
+});
+
+test("the latest version is the registry's newest stable one, not its last upload", async () => {
+  const crate = "https://crates.io/api/v1/crates/kit";
+  serve({
+    [crate]: {
+      crate: { id: "kit", name: "kit", newest_version: "0.1.1", max_version: "0.3.0-rc.1", max_stable_version: "0.2.0" },
+      versions: ["0.1.1", "0.3.0-rc.1", "0.2.0"].map((num) => ({ num, yanked: false })),
+    },
+    "https://api.nuget.org/v3-flatcontainer/kit/index.json": { versions: ["1.0.0", "1.0.0.1", "2.0.0-dev-01"] },
+    "https://clojars.org/api/artifacts/acme/kit": {
+      group_name: "acme",
+      jar_name: "kit",
+      latest_release: "2.0.0-alpha4",
+      recent_versions: ["1.0.0", "2.0.0-alpha4"].map((version) => ({ version })),
+    },
+  });
+  for (const [registry, name, latest] of [
+    ["crates-io", "kit", "0.2.0"],
+    ["nuget", "kit", "1.0.0.1"],
+    ["clojars", "acme:kit", "1.0.0"],
+  ]) {
+    assert.equal((await get(registry, name)).body.latest, latest, registry);
+  }
 });
 
 const mavenList = (...versions) =>

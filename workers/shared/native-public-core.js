@@ -714,13 +714,20 @@ function nativeLatestVersion(host, body, versions) {
     candidates.push(body["dist-tags"]?.latest);
   }
   if (host?.id === "crates-io") {
-    candidates.push(body.crate?.newest_version, body.crate?.max_version);
+    // Not `newest_version`: that is the last upload, often a fix for an old line.
+    candidates.push(body.crate?.max_stable_version, body.crate?.max_version);
   }
   if (host?.id === "pypi") {
     candidates.push(body.info?.version);
   }
   if (host?.id === "maven") {
     candidates.push(newestStableMaven(versions, body.maven?.release));
+  }
+  if (host?.id === "nuget") {
+    candidates.push(versions.find((version) => !version.includes("-")));
+  }
+  if (host?.id === "go-proxy") {
+    candidates.push(body.latest);
   }
   for (const candidate of candidates) {
     if (typeof candidate === "string" && versions.includes(candidate)) {
@@ -888,7 +895,7 @@ const MAVEN_PRE_RELEASE =
  * Maven's `release` is the last upload, which can be a beta or a fix for an old
  * line. Some old packages also have dates for versions, such as 20040616.
  */
-function newestStableMaven(versions, release) {
+export function newestStableMaven(versions, release) {
   const stable = versions.filter(
     (version) => /^\d{1,7}(?:\D|$)/.test(version) && !MAVEN_PRE_RELEASE.test(version),
   );
