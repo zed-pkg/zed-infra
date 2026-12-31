@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 
-import { archive, tarEntry, tarGz } from "./archive.mjs";
+import { archive, tarEntry, tarGz, zip } from "./archive.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -194,6 +194,15 @@ test("a small archive that unpacks to a lot does not fill the memory", { timeout
   t.after(() => clearInterval(timer));
   assert.equal((await publish(base, { version: "1.0.1", bytes: tarGz(large, large) })).status, 201);
   assert.equal((await publish(base, { version: "1.0.2", bytes: tarGz(large, large, large) })).status, 422);
+  // One manifest of 1 MiB, many times.
+  const manifest = `[package]\nname = "pkg"\n${"#".repeat(1024 * 1024 - 100)}`;
+  const copies = Array(400).fill(tarEntry("pkg/.atto.pkg.toml", manifest));
+  const listed = zip("pkg/.atto.pkg.toml", manifest, { copies: 1000 });
+  for (const bytes of [tarGz(...copies), listed]) {
+    const refused = await publish(base, { version: "1.0.3", bytes });
+    assert.equal(refused.status, 422);
+    assert.match((await refused.json()).detail, /more than one Atto manifest/);
+  }
   most = Math.max(most, workerdMemory());
   t.diagnostic(`memory grew by ${Math.round(most - before)} MiB`);
   assert.ok(most - before < 120, `memory grew by ${Math.round(most - before)} MiB`);

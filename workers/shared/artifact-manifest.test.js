@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { gzipSync, deflateRawSync } from "node:zlib";
+import { gzipSync } from "node:zlib";
 
 import { manifestProblem } from "./artifact-manifest.js";
-import { tarEntry, tarGz } from "../tests/archive.mjs";
+import { tarEntry, tarGz, zip } from "../tests/archive.mjs";
 
 const FULL = "@evil.tools.fmt";
 const own = `[package]\nname = "${FULL}"\n`;
@@ -44,8 +44,9 @@ test("every way to write the same path is found", async () => {
     await refused(tarGz(tarEntry(path, other)), ANOTHER);
   }
   // A second copy later in the archive, also after an empty block.
-  await refused(tarGz(tarEntry(FILE, own), tarEntry(FILE, other)), ANOTHER);
-  await refused(tarGz(tarEntry(FILE, own), Buffer.alloc(512), tarEntry(FILE, other)), ANOTHER);
+  await refused(tarGz(tarEntry(FILE, own), tarEntry(FILE, other)), /more than one/);
+  await refused(tarGz(tarEntry(FILE, own), Buffer.alloc(512), tarEntry(FILE, other)), /more than one/)
+  await refused(tarGz(tarEntry(FILE, own), tarEntry("pkg/.ores.pkg.toml", own)), /more than one/);
   // Long names, in the GNU and the pax form, and the POSIX prefix.
   await refused(tarGz(tarEntry("long", `${FILE}\0`, { type: "L" }), tarEntry("pkg/a.txt", other)), ANOTHER);
   await refused(tarGz(tarEntry("pax", `27 path=${FILE}\n`, { type: "x" }), tarEntry("pkg/a.txt", other)), ANOTHER);
@@ -99,34 +100,12 @@ test("an archive that unpacks to too much is refused", async () => {
   await refused(zip(FILE, Buffer.alloc(1024 * 1024 + 1, "#")), /larger than 1 MiB/);
 });
 
-function zip(path, text, { extra = 0, method = 8, comment = "" } = {}) {
-  const name = Buffer.from(path);
-  const data = method === 8 ? deflateRawSync(text) : Buffer.from(text);
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(name.length, 26);
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50, 0);
-  central.writeUInt16LE(method, 10);
-  central.writeUInt32LE(data.length, 20);
-  central.writeUInt16LE(name.length, 28);
-  central.writeUInt16LE(extra, 30);
-  const start = 30 + name.length + data.length;
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(46 + name.length + extra, 12);
-  end.writeUInt32LE(start, 16);
-  end.writeUInt16LE(comment.length, 20);
-  return new Uint8Array(Buffer.concat([local, name, data, central, name, Buffer.alloc(extra), end, Buffer.from(comment)]));
-}
-
 test("zip archives are checked too", async () => {
   for (const method of [0, 8]) {
     assert.equal(await manifestProblem(zip(FILE, own, { method }), FULL), null);
     await refused(zip(FILE, other, { method }), ANOTHER);
   }
+  await refused(zip(FILE, own, { copies: 2 }), /more than one/);
   await refused(zip("pkg/a.txt", own, { extra: 9 }), /plain zip/);
   await refused(zip("pkg/a.txt", own, { comment: "hello" }), /plain zip/);
 });

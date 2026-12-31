@@ -22,6 +22,8 @@ const SLICE = 64 * 1024;
 /** Times and a long path. Others would only be a chance to be misread. */
 const PAX_KEYS = new Set(["path", "mtime", "atime", "ctime"]);
 
+const SECOND = "the archive has more than one Atto manifest at its root";
+
 class Refused extends Error {}
 
 /** Null when the archive may be published as this package, or what is wrong. */
@@ -106,6 +108,7 @@ async function tarManifests(bytes) {
       const path = longName ?? tarPath(header);
       longName = null;
       if (type !== "5" && isManifest(path)) {
+        if (found.length > 0) throw new Refused(SECOND);
         if (size > MAX_MANIFEST_BYTES) throw new Refused("the Atto manifest is larger than 1 MiB");
         found.push((await reader.exactly(padded)).slice(0, size));
       } else {
@@ -254,6 +257,7 @@ function zipManifests(bytes) {
     const path = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(at + 46, at + 46 + nameLength));
     if (path.includes("\0")) throw unclear();
     if (isManifest(path)) {
+      if (found.length > 0) throw new Refused(SECOND);
       const local = view.getUint32(at + 42, true);
       if (local + 30 > start || view.getUint32(local, true) !== 0x04034b50) throw unclear();
       const from = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
