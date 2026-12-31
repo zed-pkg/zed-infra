@@ -50,7 +50,8 @@ export function refusal(org, [person], [existing]) {
 }
 
 /**
- * The organization, the log entry and the owner, in the order of `claimOrg`.
+ * The organization with its proof, the log entry and the owner, in the order
+ * of `claimOrg`.
  * Each one checks again that the organization has no members, so somebody who
  * gets it in the meantime keeps it. `created_by` stays empty, because this
  * does not count as one of the person's own claims.
@@ -65,6 +66,10 @@ export function gift({ org, githubId, actor, id, now }) {
             SELECT ?1, ?3, ?4, ?5 WHERE EXISTS (${person})
             ON CONFLICT DO NOTHING`,
       params: [org, githubId, collisionKey(org), String(now), id],
+    },
+    {
+      sql: `UPDATE orgs SET verified_by = 'operator' WHERE slug = ?1 AND ${free} AND EXISTS (${person})`,
+      params: [org, githubId],
     },
     {
       sql: `INSERT INTO audit_log (at, actor, action, org, subject)
@@ -120,7 +125,7 @@ async function main([org, login, githubId, mode]) {
   if (reason) throw new Error(reason);
   console.log(`Organization: ${org} (${orgs.length ? "exists without an owner" : "new"})`);
   console.log(`Owner: ${login}, GitHub id ${githubId}, signed in here as ${people[0].login}`);
-  console.log("Writes: the organization if it is new, one log entry, one owner");
+  console.log("Writes: the organization if it is new, its proof (operator), one log entry, one owner");
   if (mode !== "--write") return console.log("Nothing was written.");
 
   const actor = process.env.GITHUB_ACTOR ?? "unknown";

@@ -352,6 +352,8 @@ test("an operator gives a reserved name to a person who has signed in", async ()
   assert.deepEqual(await owners("ores"), ["gail"]);
   const entries = async () => (await db.prepare("SELECT actor, action FROM audit_log WHERE org = 'ores'").all()).results;
   assert.deepEqual(await entries(), [{ actor: "operator:op", action: "org.give" }]);
+  const page = await view("/orgs/ores", await signIn(77, "gail"));
+  assert.match(page.html, /Ownership: verified by operator/);
 
   // A second gift changes nothing, for the same person or another one.
   assert.match(await why("ores", "78"), /already has members/);
