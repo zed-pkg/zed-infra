@@ -412,15 +412,21 @@ async function nativePublicFallback(route, env) {
 
 /**
  * The versions of a package whose npm answer is too long to read here, such as
- * `typescript`. jsDelivr lists just their names. What a version is still comes
- * from npm itself.
+ * `typescript`. jsDelivr lists just their names. What a version is, and which
+ * one is the latest, still comes from npm itself.
  */
 async function namesOfNpmVersions(coordinate, ask) {
   const response = await ask(`https://data.jsdelivr.com/v1/package/npm/${coordinate}`);
   const listing = response.ok ? await readBoundedJson(response) : null;
   if (!Array.isArray(listing?.versions)) return null;
+  const tagged = await ask(
+    `https://registry.npmjs.org/-/package/${encodeURIComponent(coordinate)}/dist-tags`,
+  );
+  const tags = tagged.ok ? await readBoundedJson(tagged) : null;
+  // jsDelivr can be behind npm.
+  if (!listing.versions.includes(tags?.latest)) return null;
   return {
-    "dist-tags": listing.tags,
+    "dist-tags": tags,
     versions: Object.fromEntries(listing.versions.map((version) => [version, {}])),
   };
 }
@@ -435,11 +441,12 @@ async function askRegistry(env, url, accept) {
     });
   const response = await send(url);
   const turnedAway = [403, 429].includes(response.status) || response.status >= 500;
+  if (!turnedAway || !url.startsWith(MAVEN_CENTRAL)) return response;
   // Google's copy of Maven Central has the same files, and the client still
-  // downloads from Maven Central.
-  return turnedAway && url.startsWith(MAVEN_CENTRAL)
-    ? send(url.replace(MAVEN_CENTRAL, MAVEN_CENTRAL_COPY))
-    : response;
+  // downloads from Maven Central. The copy can be a day behind, so what it
+  // doesn't have may exist.
+  const copy = await send(url.replace(MAVEN_CENTRAL, MAVEN_CENTRAL_COPY));
+  return copy.ok ? copy : response;
 }
 
 /**

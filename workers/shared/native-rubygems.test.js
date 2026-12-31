@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   isAllowedRubyGemsDownloadUrl,
   rubyGemsDownload,
+  rubyGemsLatest,
+  rubyGemsRows,
   rubyGemsVersions,
   rubyGemsVersionsUrl,
 } from "./native-rubygems.js";
@@ -39,7 +41,7 @@ const BODY = [
 test("RubyGems staging uses exact per-gem public version metadata", () => {
   assert.equal(
     rubyGemsVersionsUrl("rack"),
-    "https://rubygems.org/api/v1/versions/rack.json",
+    "https://rubygems.org/info/rack",
   );
   assert.equal(rubyGemsVersionsUrl("../rack"), null);
   assert.deepEqual(rubyGemsVersions(BODY), ["3.1.0", "2.9.0"]);
@@ -79,4 +81,20 @@ test("RubyGems staging rejects alternate platform prerelease digest and path con
   ]) {
     assert.equal(isAllowedRubyGemsDownloadUrl(url, "rack", "3.1.0"), false, url);
   }
+});
+
+test("RubyGems lists one file on a line, and the newest version may lack one for all platforms", () => {
+  const sha = "e".repeat(64);
+  const line = (version) => `${version} rake:>= 0|checksum:${sha},ruby:>= 3.0,created_at:2026-01-02T00:00:00Z`;
+  const rows = rubyGemsRows(["---", line("1.2.0"), line("1.3.0.pre1"), line("1.3.0-java"), ""].join("\n"));
+  assert.deepEqual(rows[0], {
+    number: "1.2.0",
+    platform: "ruby",
+    prerelease: false,
+    sha,
+    created_at: "2026-01-02T00:00:00Z",
+  });
+  assert.deepEqual(rubyGemsVersions(rows), ["1.2.0"]);
+  assert.equal(rubyGemsLatest(rows), null);
+  assert.equal(rubyGemsLatest(rows.slice(0, 2)), "1.2.0");
 });

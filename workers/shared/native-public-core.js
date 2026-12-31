@@ -676,8 +676,9 @@ export function toPackageMetadata(host, org, name, body) {
  * one name for one package, so only the owner's spelling counts.
  */
 export function answersForExactName(host, name, body) {
-  if (host.id !== "crates-io") return true;
+  if (!["crates-io", "maven"].includes(host.id)) return true;
   const coordinate = nativeCoordinate(host, name);
+  if (host.id === "maven") return body.maven?.coordinate === coordinate;
   return (body.version?.crate ?? body.crate?.id) === coordinate;
 }
 
@@ -719,7 +720,7 @@ function nativeLatestVersion(host, body, versions) {
     candidates.push(body.info?.version);
   }
   if (host?.id === "maven") {
-    candidates.push(body.maven?.release);
+    candidates.push(newestStableMaven(versions, body.maven?.release));
   }
   for (const candidate of candidates) {
     if (typeof candidate === "string" && versions.includes(candidate)) {
@@ -868,8 +869,30 @@ function mavenMetadataUrl(coordinate) {
 }
 
 function mavenListing(xml) {
-  const versions = [...xml.matchAll(/<version>([^<]*)<\/version>/g)].map((match) => match[1].trim());
-  return { maven: { versions, release: /<release>([^<]*)<\/release>/.exec(xml)?.[1].trim() } };
+  const [start, ...rest] = xml.split("<!--");
+  const text = start + rest.map((part) => part.split("-->").slice(1).join("-->")).join("");
+  const first = (tag) => new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(text)?.[1].trim();
+  return {
+    maven: {
+      coordinate: `${first("groupId")}:${first("artifactId")}`,
+      versions: [...text.matchAll(/<version>([^<]*)<\/version>/g)].map((match) => match[1].trim()),
+      release: first("release"),
+    },
+  };
+}
+
+const MAVEN_PRE_RELEASE =
+  /[.\-_\d](?:alpha|beta|milestone|preview|snapshot|pre|dev|rc|cr|ea|[bm](?=[.\-_]?\d))[.\-_]?\d*(?=$|[.\-_])/i;
+
+/**
+ * Maven's `release` is the last upload, which can be a beta or a fix for an old
+ * line. Some old packages also have dates for versions, such as 20040616.
+ */
+function newestStableMaven(versions, release) {
+  const stable = versions.filter(
+    (version) => /^\d{1,7}(?:\D|$)/.test(version) && !MAVEN_PRE_RELEASE.test(version),
+  );
+  return stable[0] ?? release;
 }
 
 function jsrCompatCoordinate(coordinate) {

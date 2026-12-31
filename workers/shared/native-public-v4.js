@@ -19,8 +19,11 @@ import {
 } from "./native-packagist.js";
 import {
   isAllowedRubyGemsDownloadUrl,
+  isRubyGemsList,
   rubyGemsCoordinate,
   rubyGemsDownload,
+  rubyGemsLatest,
+  rubyGemsRows,
   rubyGemsVersions,
   rubyGemsVersionsUrl,
 } from "./native-rubygems.js";
@@ -47,7 +50,7 @@ function activeRegistry(id, metadata, artifactHosts) {
 
 const EXTRA_NATIVE_HOSTS = Object.freeze({
   packagist: activeRegistry("packagist", PACKAGIST_METADATA_BASE, ["codeload.github.com"]),
-  rubygems: activeRegistry("rubygems", "https://rubygems.org/api/v1/versions", ["rubygems.org"]),
+  rubygems: activeRegistry("rubygems", "https://rubygems.org/info", ["rubygems.org"]),
   terraform: activeRegistry("terraform", "https://registry.terraform.io/v1/modules", [
     "codeload.github.com",
   ]),
@@ -186,7 +189,7 @@ export function isPrivateOrUnpublished(host, body) {
     return terraformModuleVersions(body).length === 0;
   }
   if (host?.id === "rubygems") {
-    return rubyGemsVersions(body).length === 0;
+    return !Array.isArray(body) || body.length === 0;
   }
   return v3.isPrivateOrUnpublished(host, body);
 }
@@ -216,6 +219,10 @@ export async function readBoundedJson(response, maxBytes = v3.MAX_NATIVE_METADAT
       __terraform_module_download: true,
       x_terraform_get: getter,
     };
+  }
+  if (isRubyGemsList(response)) {
+    const bytes = await v3.readBounded(response, maxBytes);
+    return bytes && rubyGemsRows(new TextDecoder().decode(bytes));
   }
   return v3.readBoundedJson(response, maxBytes);
 }
@@ -281,10 +288,10 @@ export function toPackageMetadata(host, org, name, body) {
     return {
       org,
       name,
-      description: body[0]?.summary || null,
+      description: null,
       vcs: "git",
       repo_url: `https://rubygems.org/gems/${encodeURIComponent(rubyGemsCoordinate(name))}`,
-      latest: versions[0] || null,
+      latest: rubyGemsLatest(body),
       tags: [],
       versions,
       native_host: host.id,
