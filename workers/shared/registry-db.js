@@ -92,7 +92,10 @@ export async function signIn(db, { provider, subject, login }, now = unixNow()) 
   }
   if (user.disabled_at !== null) return null;
   await db.batch([
-    db.prepare("DELETE FROM account_proofs WHERE expires_at <= ?").bind(now),
+    // Whoever had this name before has lost it, also when their proof is still fresh.
+    db
+      .prepare("DELETE FROM account_proofs WHERE expires_at <= ? OR (provider = ? AND account = ? AND subject <> ?)")
+      .bind(now, provider, login.toLowerCase(), subject),
     // Only the name from this sign-in counts, so a renamed account loses the old one.
     db
       .prepare(
@@ -208,6 +211,29 @@ export async function orgId(db, org) {
   return (await db.prepare("SELECT id FROM orgs WHERE slug = ?").bind(org).first())?.id ?? null;
 }
 
+/** Replace what this sign-in proved besides the person's own account. */
+export async function saveGithubOrgs(db, userId, ownId, orgs, now = unixNow()) {
+  const owned = JSON.stringify(orgs.map(({ id, login }) => ({ id: String(id), account: login.toLowerCase() })));
+  await db.batch([
+    // The person's earlier list, and what anyone proved about a name before it changed hands.
+    db
+      .prepare(
+        `DELETE FROM account_proofs WHERE provider = 'github' AND (
+           (user_id = ?1 AND subject <> ?2)
+           OR EXISTS (SELECT 1 FROM json_each(?3)
+                      WHERE value ->> 'account' = account_proofs.account AND value ->> 'id' <> account_proofs.subject))`,
+      )
+      .bind(userId, ownId, owned),
+    // One statement for all of them: D1 limits how many a request may run.
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO account_proofs (user_id, provider, subject, account, expires_at)
+         SELECT ?1, 'github', value ->> 'id', value ->> 'account', ?2 FROM json_each(?3)`,
+      )
+      .bind(userId, now + PROOF_SECONDS, owned),
+  ]);
+}
+
 /** The accounts this person has just proved, as `{ provider, account }`. */
 export async function freshProofs(db, userId, now = unixNow()) {
   const { results } = await db
@@ -219,10 +245,12 @@ export async function freshProofs(db, userId, now = unixNow()) {
 
 /**
  * Claim an org. `foo` belongs to github.com/foo, so it takes a fresh proof of
- * that account. `foo_bar` belongs to github.com/foo-bar, because GitHub names
- * have no `_`. The org stays with its owner when the GitHub account is
- * renamed or deleted later: whoever has the name next must not get the
- * packages. `verified_by` keeps the account's permanent id.
+ * that account, or of being an owner of that GitHub organization. `foo_bar`
+ * belongs to github.com/foo-bar, because only GitHub accounts that a company
+ * manages have a `_`, and those cannot claim a name. The org stays with its
+ * owner when the GitHub account is renamed or deleted later: whoever has the
+ * name next must not get the packages. `verified_by` keeps the account's
+ * permanent id.
  *
  * `hasPackages(org)` reports packages that predate accounts. Such an org has a
  * real owner whom D1 does not know, so a stranger must not be able to take it.

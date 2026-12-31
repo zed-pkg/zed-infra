@@ -23,6 +23,9 @@ let mf;
 let db;
 let github;
 let profile;
+/** What GitHub says about the person's organizations, by page, and what was given back. */
+let memberships = [];
+const givenBack = [];
 /** What each `/owner/repo` says in its verification file. */
 const controlFiles = new Map();
 
@@ -60,6 +63,17 @@ before(async () => {
         if (!contents) return Response.json({ id: 77, owner: { id: owner.length } });
         const file = controlFiles.get(`/${owner}/${repo}`);
         return new Response(file ?? "404", { status: file ? 200 : 404 });
+      }
+      if (url.hostname === "api.github.com" && url.pathname === "/user/memberships/orgs") {
+        if (request.headers.get("authorization") !== "Bearer gho_x" || !memberships) return new Response("{}", { status: 403 });
+        const from = (Number(url.searchParams.get("page")) - 1) * 100;
+        return Response.json(memberships.slice(from, from + 100));
+      }
+      const what = url.href.match(/^https:\/\/api\.github\.com\/applications\/id\/(token|grant)$/)?.[1];
+      if (what && request.method === "DELETE") {
+        assert.equal(request.headers.get("authorization"), `Basic ${btoa("id:secret")}`);
+        givenBack.push([what, (await request.json()).access_token]);
+        return new Response(null, { status: 204 });
       }
       if (url.pathname !== "/login/oauth/access_token" && url.href !== "https://api.github.com/user") {
         return new Response("down", { status: 503 });
@@ -151,7 +165,7 @@ async function signIn(id, login, to = "") {
     headers: { cookie: cookieFrom(started, "__Host-zpkg_login") },
   });
   assert.equal(finished.status, 303);
-  assert.equal(finished.headers.get("location"), to === "?to=orgs" ? "/orgs" : "/");
+  assert.equal(finished.headers.get("location"), /^\?to=(github-)?orgs$/.test(to) ? "/orgs" : "/");
   return cookieFrom(finished, "__Host-zpkg_session");
 }
 
@@ -437,7 +451,7 @@ test("only the GitHub account of the same name can claim an org, soon after sign
   }
   const refused = await post("/orgs", cookie, { org: "somebody" });
   assert.equal(refused.status, 403);
-  assert.match(await refused.text(), /only the GitHub account of the same name/);
+  assert.match(await refused.text(), /only the GitHub account of the same name, or an owner/);
 
   await db.prepare("UPDATE account_proofs SET expires_at = unixepoch() WHERE subject = '500'").run();
   assert.deepEqual(await status(claimOnly(token, "pat-doe")), [403, "org_unproven"]);
@@ -454,6 +468,80 @@ test("only the GitHub account of the same name can claim an org, soon after sign
   assert.match((await view("/orgs/pat_doe", cookie)).html, /proved with github\.com\/pat-doe \(GitHub id 500\)/);
 });
 
+test("an owner of a GitHub organization can claim its name, and a member cannot", async () => {
+  const org = (id, login, role = "admin", state = "active") => ({ state, role, organization: { id, login } });
+  const many = Array.from({ length: 100 }, (_, i) => org(7000 + i, `filler-${i}`, "member"));
+  memberships = [...many, org(6001, "Big-Co"), org(6002, "just-member", "member"), org(6003, "invited", "admin", "pending"), org("6004", "odd-id")];
+  givenBack.length = 0;
+
+  const plain = await call("app", `${SITE}/login`);
+  assert.equal(new URL(plain.headers.get("location")).searchParams.get("scope"), null, "signing in asks for nothing");
+  const asked = await call("app", `${SITE}/login?to=github-orgs`);
+  assert.equal(new URL(asked.headers.get("location")).searchParams.get("scope"), "read:org");
+
+  await signIn(530, "owner-one");
+  assert.deepEqual(givenBack.splice(0), [["token", "gho_x"]]);
+  const cookie = await signIn(530, "owner-one", "?to=github-orgs");
+  assert.deepEqual(givenBack, [["grant", "gho_x"]], "the permission ends too");
+  const { html } = await view("/orgs", cookie);
+  assert.deepEqual([...html.matchAll(/Claim (@[\w-]+)<\/button>/g)].map(([, name]) => name), ["@big-co", "@owner-one"]);
+
+  const token = await tokenFor(cookie);
+  for (const slug of ["just-member", "invited", "odd-id"]) {
+    assert.deepEqual(await status(claimOnly(token, slug)), [403, "org_unproven"], slug);
+  }
+  assert.equal((await claimOnly(token, "big_co")).status, 201);
+  const row = await db.prepare("SELECT verified_by FROM orgs WHERE slug = 'big_co'").first();
+  assert.equal(row.verified_by, "github:6001");
+  assert.doesNotMatch((await view("/orgs", cookie)).html, /Claim @big-co/);
+
+  // Someone who is no longer an owner loses the proof the next time we look.
+  memberships = [org(6005, "short-lived")];
+  await signIn(530, "owner-one", "?to=github-orgs");
+  memberships = [];
+  await signIn(530, "owner-one", "?to=github-orgs");
+  assert.deepEqual(await status(claimOnly(token, "short-lived")), [403, "org_unproven"]);
+});
+
+/** A sign-in that must not succeed. */
+async function failSignIn(to) {
+  const started = await call("app", `${SITE}/login${to}`);
+  const state = new URL(started.headers.get("location")).searchParams.get("state");
+  const finished = await call("app", `${SITE}/callback?code=good&state=${state}`, {
+    headers: { cookie: cookieFrom(started, "__Host-zpkg_login") },
+  });
+  assert.equal(cookieFrom(finished, "__Host-zpkg_session"), undefined);
+  return { status: finished.status, html: await finished.text() };
+}
+
+test("nothing changes when GitHub does not show the organizations", async () => {
+  memberships = null;
+  profile = { id: 531, login: "shy" };
+  const { status, html } = await failSignIn("?to=github-orgs");
+  memberships = [];
+  assert.equal(status, 502);
+  assert.match(html, /did not show your organizations/);
+});
+
+test("GitHub's access is given back however the sign-in ends", async () => {
+  await signIn(532, "switched-off");
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'switched-off'").run();
+  for (const [to, what] of [["", "token"], ["?to=github-orgs", "grant"]]) {
+    givenBack.length = 0;
+    profile = { message: "bad" };
+    assert.equal((await failSignIn(to)).status, 502);
+    profile = { id: 532, login: "switched-off" };
+    assert.equal((await failSignIn(to)).status, 403);
+    await db.prepare("ALTER TABLE identities RENAME TO identities_away").run();
+    try {
+      assert.equal((await failSignIn(to)).status, 503);
+    } finally {
+      await db.prepare("ALTER TABLE identities_away RENAME TO identities").run();
+    }
+    assert.deepEqual(givenBack, Array(3).fill([what, "gho_x"]));
+  }
+});
+
 test("a name that changed hands at GitHub does not take the org along", async () => {
   const first = await tokenFor(await signIn(510, "handle"));
   assert.equal((await claimOnly(first, "handle")).status, 201);
@@ -467,6 +555,25 @@ test("a name that changed hands at GitHub does not take the org along", async ()
   const third = await tokenFor(await signIn(512, "early-name"));
   await signIn(512, "later-name");
   assert.deepEqual(await status(claimOnly(third, "early-name")), [403, "org_unproven"]);
+
+  // And so does the new holder's sign-in, when the first person never comes back.
+  const org = (id, login) => ({ state: "active", role: "admin", organization: { id, login } });
+  const old = await tokenFor(await signIn(513, "swapped"));
+  await signIn(514, "swapped");
+  assert.deepEqual(await status(claimOnly(old, "swapped")), [403, "org_unproven"]);
+  memberships = [org(6010, "swapped-org"), org(6011, "kept-org")];
+  await signIn(513, "elsewhere", "?to=github-orgs");
+  memberships = [org(6012, "swapped-org"), org(6011, "kept-org")];
+  await signIn(515, "new-owner", "?to=github-orgs");
+  memberships = [];
+  assert.deepEqual(await status(claimOnly(old, "swapped-org")), [403, "org_unproven"]);
+  assert.equal((await claimOnly(old, "kept-org")).status, 201);
+});
+
+test("a GitHub account that a company manages gets no claim button", async () => {
+  const { html } = await view("/orgs", await signIn(516, "jo_bigco"));
+  assert.doesNotMatch(html, /<button[^>]*>Claim/);
+  assert.match(html, /company manages this GitHub account/);
 });
 
 test("a domain ending cannot be claimed, even with the GitHub account", async () => {

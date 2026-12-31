@@ -2,9 +2,10 @@
  * app.zpkg.net: sign in with GitHub, then manage packages, organizations and
  * tokens. auth.zpkg.net is the older address and only leads here.
  *
- * There are no passwords. GitHub is asked for no permissions at all: only the
- * public profile's permanent id is used, and its access token is dropped as
- * soon as that id is read.
+ * There are no passwords. Signing in asks GitHub for no permissions at all:
+ * only the public profile's permanent id is used, and its access token is
+ * given back as soon as that id is read. Somebody who wants to claim the name of
+ * a GitHub organization also lets us read, once, which ones they own.
  *
  * This Worker cannot write packages. It asks the registry Worker, which
  * decides for itself whether the person may.
@@ -22,6 +23,7 @@ import {
   packagesOfUser,
   randomSecret,
   revokeToken,
+  saveGithubOrgs,
   SESSION_SECONDS,
   sessionUser,
   sha256Text,
@@ -46,6 +48,9 @@ const SESSION_COOKIE = "__Host-zpkg_session";
 const LOGIN_COOKIE = "__Host-zpkg_login";
 const LOGIN_SECONDS = 600;
 const MAX_FORM_BYTES = 4096;
+const MAX_GITHUB_ORG_PAGES = 3;
+/** Where a sign-in may lead: `/login?to=...`. */
+const SIGN_IN_TARGETS = ["orgs", "github-orgs"];
 
 export default {
   async fetch(request, env) {
@@ -169,6 +174,7 @@ async function login({ env, url }) {
   }
   const state = randomSecret();
   const verifier = randomSecret();
+  const to = SIGN_IN_TARGETS.find((known) => known === url.searchParams.get("to")) ?? "";
   const target = new URL("https://github.com/login/oauth/authorize");
   target.search = new URLSearchParams({
     client_id: env.GITHUB_CLIENT_ID,
@@ -176,28 +182,53 @@ async function login({ env, url }) {
     state,
     code_challenge: hexToBase64Url(await sha256Text(verifier)),
     code_challenge_method: "S256",
+    ...(to === "github-orgs" && { scope: "read:org" }),
   }).toString();
-  return redirect(target.href, [cookie(LOGIN_COOKIE, `${state}.${verifier}.${url.searchParams.get("to") === "orgs" ? "orgs" : ""}`, LOGIN_SECONDS)]);
+  return redirect(target.href, [cookie(LOGIN_COOKIE, `${state}.${verifier}.${to}`, LOGIN_SECONDS)]);
 }
 
 async function callback({ request, env, url }) {
-  const [state, verifier, next] = (readCookie(request, LOGIN_COOKIE) ?? "").split(".");
+  const [state, verifier, to] = (readCookie(request, LOGIN_COOKIE) ?? "").split(".");
   const code = url.searchParams.get("code");
   const clear = cookie(LOGIN_COOKIE, "", 0);
   if (!state || !verifier || !code || url.searchParams.get("state") !== state) {
     return page("Sign-in did not finish", '<p>It expired or was cancelled. <a href="/login">Start again</a>.</p>', { status: 400, cookies: [clear] });
   }
-  const profile = await githubProfile(env, code, verifier);
-  if (!profile) {
-    return page("GitHub did not confirm the sign-in", '<p><a href="/login">Start again</a>.</p>', { status: 502, cookies: [clear] });
+  const token = await githubToken(env, code, verifier);
+  if (!token) return unconfirmed(clear);
+  try {
+    return await finishSignIn(env, token, to, clear);
+  } finally {
+    // GitHub remembers what a person allowed and would put it in the token of
+    // every later sign-in, so permission to read organizations ends here too.
+    await giveBack(env, token, to === "github-orgs" ? "grant" : "token");
   }
-  const userId = await signIn(env.DB, { provider: "github", subject: String(profile.id), login: profile.login });
-  if (!userId) return page("This account is disabled", "<p>Contact the registry operator.</p>", { status: 403, cookies: [clear] });
-  const session = await createSession(env.DB, userId);
-  return redirect(next === "orgs" ? "/orgs" : "/", [clear, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
 }
 
-async function githubProfile(env, code, verifier) {
+const unconfirmed = (clear) =>
+  page("GitHub did not confirm the sign-in", '<p><a href="/login">Start again</a>.</p>', { status: 502, cookies: [clear] });
+
+async function finishSignIn(env, token, to, clear) {
+  const profile = await githubProfile(token);
+  if (!profile) return unconfirmed(clear);
+  const userId = await signIn(env.DB, { provider: "github", subject: String(profile.id), login: profile.login });
+  if (!userId) return page("This account is disabled", "<p>Contact the registry operator.</p>", { status: 403, cookies: [clear] });
+  if (to === "github-orgs") {
+    const owned = await githubOrgsOwned(token);
+    if (!owned) {
+      return page(
+        "GitHub did not show your organizations",
+        '<p>Nothing was changed. <a href="/login?to=github-orgs">Try again</a>, and allow zpkg to read them.</p>',
+        { status: 502, cookies: [clear] },
+      );
+    }
+    await saveGithubOrgs(env.DB, userId, String(profile.id), owned);
+  }
+  const session = await createSession(env.DB, userId);
+  return redirect(to ? "/orgs" : "/", [clear, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
+}
+
+async function githubToken(env, code, verifier) {
   const exchanged = await githubJson("https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
@@ -209,15 +240,51 @@ async function githubProfile(env, code, verifier) {
       redirect_uri: env.CALLBACK_URL,
     }),
   });
-  if (typeof exchanged?.access_token !== "string") return null;
-  const profile = await githubJson("https://api.github.com/user", {
-    headers: {
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${exchanged.access_token}`,
-      "user-agent": "zpkg-accounts",
-    },
+  return typeof exchanged?.access_token === "string" ? exchanged.access_token : null;
+}
+
+const githubHeaders = (authorization) => ({
+  accept: "application/vnd.github+json",
+  authorization,
+  "user-agent": "zpkg-accounts",
+});
+
+async function githubProfile(token) {
+  const profile = await githubJson("https://api.github.com/user", { headers: githubHeaders(`Bearer ${token}`) });
+  return isAccount(profile) ? profile : null;
+}
+
+const isAccount = (value) => Number.isSafeInteger(value?.id) && typeof value.login === "string";
+
+/** The organizations this person is an owner of, or null when GitHub does not say. */
+async function githubOrgsOwned(token) {
+  const owned = [];
+  for (let number = 1; number <= MAX_GITHUB_ORG_PAGES; number += 1) {
+    const memberships = await githubJson(
+      `https://api.github.com/user/memberships/orgs?state=active&per_page=100&page=${number}`,
+      { headers: githubHeaders(`Bearer ${token}`) },
+    );
+    if (!Array.isArray(memberships)) return null;
+    for (const { state, role, organization } of memberships) {
+      // GitHub calls an owner "admin".
+      if (state === "active" && role === "admin" && isAccount(organization)) owned.push(organization);
+    }
+    if (memberships.length < 100) break;
+  }
+  return owned;
+}
+
+/**
+ * End this access token, or with "grant" everything the person allowed us. We
+ * never use it again, so nobody else should be able to. It is no error if this fails.
+ */
+async function giveBack(env, token, what) {
+  const { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = env;
+  await githubJson(`https://api.github.com/applications/${id}/${what}`, {
+    method: "DELETE",
+    headers: githubHeaders(`Basic ${btoa(`${id}:${secret}`)}`),
+    body: JSON.stringify({ access_token: token }),
   });
-  return Number.isSafeInteger(profile?.id) && typeof profile.login === "string" ? profile : null;
 }
 
 async function githubJson(url, init) {

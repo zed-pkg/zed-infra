@@ -1,5 +1,6 @@
 /** The HTML of app.zpkg.net. No script runs on any page. */
 
+import { collisionKey } from "../../shared/package-segment.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 
 const TOKEN_DAYS = [30, 90, 365];
@@ -106,19 +107,31 @@ export function orgsPage(user, orgs, proofs) {
     ({ org, role, verified_by: proof }) =>
       `<tr><td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
   );
+  const held = new Set(orgs.map(({ org }) => collisionKey(org)));
+  // A `_` marks a GitHub account that a company manages. It cannot claim a name.
+  const usable = proofs.filter(({ account }) => !account.includes("_"));
+  const claimable = usable.filter(({ account }) => !held.has(account));
+  const nothingLeft = usable.length
+    ? "You have already claimed every name you have shown to be yours."
+    : "Your company manages this GitHub account, so it cannot claim a name. You can still claim the name of a GitHub organization below.";
   return page(
     "Your organizations",
     `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
      <h2>Claim an organization</h2>
      <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.
-       The name <code>acme</code> belongs to the GitHub account <code>github.com/acme</code>, and nobody else can claim it.
+       The name <code>acme</code> belongs to the GitHub account or organization <code>github.com/acme</code>, and nobody else can claim it.
        Names of other package registries, domain endings and a few of our own are reserved.</p>
      ${
        proofs.length
-         ? `<p>You have proved these accounts:</p>${proofs.map(claimForm).join("")}`
+         ? claimable.map(claimForm).join("") || `<p>${nothingLeft}</p>`
          : `<p>To claim a name, first show again that the account is yours.</p>
             <p><a class="button" href="/login?to=orgs">Connect GitHub</a></p>`
-     }`,
+     }
+     <h2>Your GitHub organizations</h2>
+     <p>You can claim the name of a GitHub organization that you are an owner of.</p>
+     <p><a class="button" href="/login?to=github-orgs">Show my GitHub organizations</a></p>
+     <p class="note">GitHub asks whether zpkg may read your organizations. We read them once and give the access back.
+       If one is missing, allow zpkg for it on GitHub's page, under "Organization access".</p>`,
     { user },
   );
 }

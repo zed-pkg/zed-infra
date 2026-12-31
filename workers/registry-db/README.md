@@ -18,7 +18,7 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 ## Orgs
 
-The org `foo` belongs to github.com/foo. Signing in with that account is the proof, and it is good for an hour; `account_proofs` holds it. `orgs.verified_by` keeps the account's permanent id. A person who renames or deletes the account later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
+The org `foo` belongs to github.com/foo. Signing in with that account is the proof. For a GitHub organization, one of its owners shows their organizations, which asks GitHub for `read:org` once; we revoke that access token right after. Members who are not owners cannot claim. A proof is good for an hour; `account_proofs` holds it. `orgs.verified_by` keeps the account's permanent id. A person who renames or deletes the account later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
 
  `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts, and top-level domains (`shared/top-level-domains.js`), because `@com.acme.http` would read as a package of acme.com's owner. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
 
