@@ -23,11 +23,11 @@ const REQUIRED_REGISTRIES = [
 
 const ACTIVE_REGISTRIES = [
   "clojars", "cpan", "cran", "crates-io", "go-proxy", "hackage", "jsr",
-  "maven", "npm", "nuget", "packagist", "pypi", "terraform",
+  "maven", "npm", "nuget", "packagist", "pypi", "rubygems", "terraform",
 ];
 
 const INACTIVE_REGISTRIES = [
-  "rubygems", "hex", "conan", "luarocks", "opam", "julia", "conda-forge",
+  "hex", "conan", "luarocks", "opam", "julia", "conda-forge",
   "cocoapods", "docker",
 ];
 

@@ -210,7 +210,7 @@ test("Terraform module fallback rejects arbitrary getter transports before artif
     { ORIGIN_URL: "https://api.zpkg.net" },
   );
 
-  assert.equal(response.status, 503);
+  assert.equal(response.status, 404);
   assert.deepEqual(seen.slice(0, 2), [
     `https://api.zpkg.net/v1/packages/terraform/${coordinate}/versions/0.1.0`,
     downloadEndpoint,

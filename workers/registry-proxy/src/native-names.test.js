@@ -157,19 +157,28 @@ test("a Go module is found only under the name in its go.mod", async () => {
   assert.equal((await get("go-proxy", "github.com/acme/old")).status, 200);
 });
 
+const mavenList = (...versions) =>
+  new Response(
+    `<metadata><groupId>org.acme</groupId><artifactId>kit</artifactId><versioning><release>${versions.at(-1)}</release><versions>${versions
+      .map((version) => `<version>${version}</version>`)
+      .join("")}</versions></versioning></metadata>`,
+    { headers: { "content-type": "text/xml" } },
+  );
+
 test("the copy of Maven Central is asked only when Maven Central turns us away", async () => {
   const jar = "org/acme/kit/1.0.0/kit-1.0.0.jar";
   const copy = `https://maven-central.storage-download.googleapis.com/maven2/${jar}`;
-  for (const [status, asked] of [[404, false], [403, true], [429, true], [503, true]]) {
+  for (const [status, asked, answer] of [
+    [404, false, 404],
+    [403, true, 503],
+    [429, true, 503],
+    [503, true, 503],
+  ]) {
     const seen = [];
     globalThis.fetch = async (input) => {
       const url = input instanceof Request ? input.url : String(input);
       seen.push(url);
-      if (url.startsWith("https://search.maven.org/")) {
-        return Response.json({
-          response: { docs: [{ g: "org.acme", a: "kit", v: "1.0.0", p: "jar" }] },
-        });
-      }
+      if (url.endsWith("/maven-metadata.xml")) return mavenList("1.0.0");
       return new Response(null, { status: url === copy ? 404 : status });
     };
     const response = await worker.fetch(
@@ -178,8 +187,100 @@ test("the copy of Maven Central is asked only when Maven Central turns us away",
       ),
       {},
     );
-    assert.equal(response.status, 503);
+    assert.equal(response.status, answer);
     assert.ok(seen.includes(`https://repo1.maven.org/maven2/${jar}`));
     assert.equal(seen.includes(copy), asked, String(status));
+  }
+});
+
+const look = (path) =>
+  worker.fetch(new Request(`https://registry.zpkg.net/v1/packages/${path}`), {});
+
+test("Maven versions come from Maven Central's own list, or from its copy", async () => {
+  const name = encodeNativeCoordinate("org.acme:kit");
+  const list = "https://repo1.maven.org/maven2/org/acme/kit/maven-metadata.xml";
+  let down = false;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/maven-metadata.xml")) {
+      return down && url === list ? new Response(null, { status: 503 }) : mavenList("r09", "1.0.0");
+    }
+    assert.equal(url, "https://repo1.maven.org/maven2/org/acme/kit/1.0.0/kit-1.0.0.jar");
+    return new Response("jar", {
+      headers: { "content-length": "3", "last-modified": "Mon, 18 Dec 2023 20:49:31 GMT" },
+    });
+  };
+  for (down of [false, true]) {
+    const listing = await (await look(`maven/${name}`)).json();
+    assert.equal(listing.latest, "1.0.0");
+    assert.deepEqual(listing.versions.sort(), ["1.0.0", "r09"]);
+  }
+  const version = await (await look(`maven/${name}/versions/1.0.0`)).json();
+  assert.equal(version.published_at, "2023-12-18T20:49:31.000Z");
+  assert.equal((await look(`maven/${name}/versions/2.0.0`)).status, 404);
+});
+
+test("Maven's newest version is a stable one, and its list must be about the package", async () => {
+  const listed = async (coordinate, release, ...versions) => {
+    const [group, artifact] = coordinate.split(":");
+    const xml = `<metadata><!-- <version>9.0</version> --><groupId>${group}</groupId>
+      <artifactId>${artifact}</artifactId><versioning><release>${release}</release>
+      ${versions.map((version) => `<version>${version}</version>`).join("")}</versioning></metadata>`;
+    globalThis.fetch = async () => new Response(xml, { headers: { "content-type": "text/xml" } });
+    return look(`maven/${encodeNativeCoordinate("org.acme:kit")}`);
+  };
+  for (const [latest, release, ...others] of [
+    ["4.2.22.Final", "5.0.0.Alpha2", "4.2.22.Final", "4.2.9.Final"],
+    ["2.26.1", "3.0.0-beta3", "2.26.1", "3.0-M1", "3.0-rc-1"],
+    ["33.8.0-jre", "33.8.0-jre", "33.8.0-android", "r09"],
+    ["7.1.1", "6.2.9", "7.1.1", "8.0.0-SNAPSHOT"],
+    ["2.22.0", "2.22.0", "20030203.000550"],
+    ["1.0-alpha", "1.0-alpha"],
+  ]) {
+    const answer = await listed("org.acme:kit", release, release, ...others);
+    assert.equal((await answer.json()).latest, latest);
+  }
+  assert.equal((await listed("org.acme:other", "1.0.0", "1.0.0")).status, 404);
+});
+
+test("an npm package that is too long to read lists the names of its versions", async () => {
+  let latest = "1.0.0";
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url === "https://registry.npmjs.org/-/package/%40acme%2Fkit/dist-tags") {
+      return Response.json({ latest });
+    }
+    if (url.startsWith("https://registry.npmjs.org/")) {
+      return new Response("{}", {
+        headers: { "content-type": "application/json", "content-length": String(9 * 1024 * 1024) },
+      });
+    }
+    assert.equal(url, "https://data.jsdelivr.com/v1/package/npm/@acme/kit");
+    return Response.json({ tags: { latest: "0.9" }, versions: ["2.0.0-beta", "1.0.0", "../bad"] });
+  };
+  const listing = await (await look(`npm/${encodeNativeCoordinate("@acme/kit")}`)).json();
+  assert.equal(listing.latest, "1.0.0");
+  assert.deepEqual(listing.versions, ["2.0.0-beta", "1.0.0"]);
+  latest = "1.0.1";
+  assert.equal((await look(`npm/${encodeNativeCoordinate("@acme/kit")}`)).status, 503);
+});
+
+const gemList = (text) => {
+  const response = new Response(text, { headers: { "content-type": "text/plain; charset=utf-8" } });
+  return Object.defineProperty(response, "url", { value: "https://rubygems.org/info/rake" });
+};
+
+test("a gem is refused when its file isn't the one RubyGems lists", async () => {
+  const gem = "gem";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(gem));
+  const real = Buffer.from(digest).toString("hex");
+  for (const [sha, status] of [[real, 200], ["a".repeat(64), 503]]) {
+    globalThis.fetch = async (input) =>
+      String(input) === "https://rubygems.org/info/rake"
+        ? gemList(`---\n13.2.1 |checksum:${sha},created_at:2026-01-02T00:00:00Z\n`)
+        : new Response(gem, { headers: { "content-length": "3" } });
+    const response = await look("rubygems/rake/versions/13.2.1");
+    assert.equal(response.status, status);
+    if (status === 200) assert.equal((await response.json()).sha256, real);
   }
 });
