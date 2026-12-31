@@ -7,7 +7,8 @@ const TERRAFORM_MODULE_BASE = "https://registry.terraform.io/v1/modules";
 const COMPONENT = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,191}$/;
 const VERSION = /^[0-9][0-9A-Za-z.!_+~-]{0,127}$/;
 const GITHUB_COMPONENT = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/;
-const GIT_REF = /^[0-9A-Za-z][0-9A-Za-z._+~/-]{0,191}$/;
+// A tag or branch can move, and zed installs only from a full commit.
+const GIT_COMMIT = /^[0-9a-f]{40}$/;
 
 export function terraformModuleCoordinate(encodedOrLegacy) {
   const coordinate = decodeAndValidateNativeCoordinate(
@@ -65,9 +66,9 @@ export function terraformModuleVersions(body) {
  * arbitrary go-getter syntax.
  *
  * The Terraform protocol permits many source forms and relative URLs. The
- * degraded Zed adapter deliberately accepts only the documented GitHub API
- * tarball form for now, rewrites it to an immutable codeload endpoint, and
- * rejects everything else until a source-specific adapter exists.
+ * degraded Zed adapter accepts only a whole GitHub repository at a full
+ * commit, rewrites it to an immutable codeload endpoint, and rejects
+ * everything else until a source-specific adapter exists.
  */
 export function terraformModuleDownloadCandidate(response, encodedOrLegacy, version) {
   const module = terraformModuleCoordinate(encodedOrLegacy);
@@ -78,12 +79,12 @@ export function terraformModuleDownloadCandidate(response, encodedOrLegacy, vers
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048) {
     return null;
   }
-  const parsed = parseDocumentedGithubGetter(raw);
+  const parsed = parseGithubGetter(raw);
   if (!parsed) {
     return null;
   }
   return {
-    url: `https://codeload.github.com/${parsed.owner}/${parsed.repo}/tar.gz/${encodeURIComponent(parsed.reference)}`,
+    url: `https://codeload.github.com/${parsed.owner}/${parsed.repo}/tar.gz/${parsed.reference}`,
     sha256: "",
     size: 0,
     format: "tar.gz",
@@ -104,7 +105,7 @@ export function isAllowedTerraformModuleArtifact(rawUrl, candidate) {
     validation?.kind !== "terraform-module-github-tarball" ||
     !GITHUB_COMPONENT.test(validation.owner || "") ||
     !GITHUB_COMPONENT.test(validation.repo || "") ||
-    !isSafeGitRef(validation.reference)
+    !GIT_COMMIT.test(validation.reference || "")
   ) {
     return false;
   }
@@ -126,63 +127,22 @@ export function isAllowedTerraformModuleArtifact(rawUrl, candidate) {
     return false;
   }
   return url.pathname ===
-    `/${validation.owner}/${validation.repo}/tar.gz/${encodeURIComponent(validation.reference)}`;
+    `/${validation.owner}/${validation.repo}/tar.gz/${validation.reference}`;
 }
 
-function parseDocumentedGithubGetter(raw) {
-  if (
-    raw.startsWith("/") ||
-    raw.startsWith("./") ||
-    raw.startsWith("../") ||
-    raw.includes("::") ||
-    raw.includes("#")
-  ) {
-    return null;
-  }
-
-  const marker = "//*?archive=tar.gz";
-  if (!raw.endsWith(marker)) {
-    return null;
-  }
-  const ordinaryUrl = raw.slice(0, -marker.length);
-  let url;
-  try {
-    url = new URL(ordinaryUrl);
-  } catch {
-    return null;
-  }
-  if (
-    url.protocol !== "https:" ||
-    url.hostname !== "api.github.com" ||
-    url.username ||
-    url.password ||
-    url.port ||
-    url.search ||
-    url.hash
-  ) {
-    return null;
-  }
-  const match = url.pathname.match(
-    /^\/repos\/([^/]+)\/([^/]+)\/tarball\/([^/]+)$/,
-  );
-  if (!match) {
-    return null;
-  }
-  let owner;
-  let repo;
-  let reference;
-  try {
-    owner = decodeURIComponent(match[1]);
-    repo = decodeURIComponent(match[2]);
-    reference = decodeURIComponent(match[3]);
-  } catch {
-    return null;
-  }
-  if (
-    !GITHUB_COMPONENT.test(owner) ||
-    !GITHUB_COMPONENT.test(repo) ||
-    !isSafeGitRef(reference)
-  ) {
+/**
+ * Reads the two forms the registry has used for a whole GitHub repository:
+ *   git::https://github.com/OWNER/REPO?ref=COMMIT
+ *   https://api.github.com/repos/OWNER/REPO/tarball/COMMIT//*?archive=tar.gz
+ */
+function parseGithubGetter(raw) {
+  const match =
+    raw.match(/^git::https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)\?ref=([^&#]+)$/) ??
+    raw.match(/^https:\/\/api\.github\.com\/repos\/([^/?#]+)\/([^/?#]+)\/tarball\/([^/?#]+)\/\/\*\?archive=tar\.gz$/);
+  if (!match) return null;
+  const [, owner, repository, reference] = match;
+  const repo = repository.replace(/\.git$/, "");
+  if (!GITHUB_COMPONENT.test(owner) || !GITHUB_COMPONENT.test(repo) || !GIT_COMMIT.test(reference)) {
     return null;
   }
   return { owner, repo, reference };
@@ -195,17 +155,6 @@ function isSafeTerraformVersion(value) {
     !value.includes("..") &&
     !value.includes("/") &&
     !value.includes("\\")
-  );
-}
-
-function isSafeGitRef(value) {
-  return (
-    typeof value === "string" &&
-    GIT_REF.test(value) &&
-    !value.includes("..") &&
-    !value.includes("\\") &&
-    !value.startsWith("/") &&
-    !value.endsWith("/")
   );
 }
 

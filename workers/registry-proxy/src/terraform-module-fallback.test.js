@@ -1,10 +1,26 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { afterEach, test } from "node:test";
 
 import { encodeNativeCoordinate } from "../../shared/native-registry-catalog.js";
 import worker from "./index.js";
 
 const realFetch = globalThis.fetch;
+
+// Workers have this class and Node does not. tests/public-fallback.test.mjs
+// runs the same path with the real one.
+crypto.DigestStream ??= class extends WritableStream {
+  constructor() {
+    const hash = createHash("sha256");
+    const { promise, resolve, reject } = Promise.withResolvers();
+    super({
+      write: (chunk) => void hash.update(chunk),
+      close: () => resolve(new Uint8Array(hash.digest()).buffer),
+      abort: reject,
+    });
+    this.digest = promise;
+  }
+};
 
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -66,7 +82,7 @@ test("registry proxy resolves and hashes a confined Terraform module tarball", a
   const downloadEndpoint =
     "https://registry.terraform.io/v1/modules/hashicorp/consul/aws/0.1.0/download";
   const artifactUrl =
-    "https://codeload.github.com/hashicorp/terraform-aws-consul/tar.gz/v0.1.0";
+    "https://codeload.github.com/hashicorp/terraform-aws-consul/tar.gz/e9ceb573687c3d28516c9e3714caca84db64a766";
   const artifact = new TextEncoder().encode("terraform-module-tar-gz");
   const seen = [];
 
@@ -83,7 +99,7 @@ test("registry proxy resolves and hashes a confined Terraform module tarball", a
           status: 204,
           headers: {
             "x-terraform-get":
-              "https://api.github.com/repos/hashicorp/terraform-aws-consul/tarball/v0.1.0//*?archive=tar.gz",
+              "git::https://github.com/hashicorp/terraform-aws-consul?ref=e9ceb573687c3d28516c9e3714caca84db64a766",
           },
         },
         downloadEndpoint,
@@ -95,8 +111,8 @@ test("registry proxy resolves and hashes a confined Terraform module tarball", a
         {
           status: 200,
           headers: {
+            // GitHub sends no content-length with these.
             "content-type": "application/gzip",
-            "content-length": String(artifact.byteLength),
           },
         },
         artifactUrl,
@@ -191,4 +207,43 @@ test("Terraform module fallback rejects arbitrary getter transports before artif
     seen.some((url) => url.startsWith("https://codeload.github.com/")),
     false,
   );
+});
+
+test("an artifact that is empty, too large or cut short is not offered", async () => {
+  const coordinate = encodeNativeCoordinate("hashicorp/consul/aws");
+  const megabyte = new Uint8Array(1024 * 1024);
+  let sent = 0;
+  const endless = () =>
+    new ReadableStream({
+      pull(controller) {
+        sent += 1;
+        controller.enqueue(megabyte);
+      },
+    });
+  const cutShort = () =>
+    new ReadableStream({
+      start: (controller) => controller.enqueue(megabyte),
+      pull: (controller) => controller.error(new Error("connection lost")),
+    });
+  for (const [body, headers] of [
+    [new Uint8Array(0), {}],
+    [endless(), {}],
+    [cutShort(), {}],
+    [new Uint8Array(10), { "content-length": "11" }],
+    [new Uint8Array(10), { "content-length": String(64 * 1024 * 1024) }],
+  ]) {
+    globalThis.fetch = async (input) =>
+      String(input.url ?? input).startsWith("https://codeload.github.com/")
+        ? new Response(body, { status: 200, headers })
+        : new Response(null, {
+            status: 204,
+            headers: { "x-terraform-get": "git::https://github.com/hashicorp/terraform-aws-consul?ref=e9ceb573687c3d28516c9e3714caca84db64a766" },
+          });
+    const response = await worker.fetch(
+      request(`/v1/packages/terraform/${coordinate}/versions/0.1.0`),
+      { ORIGIN_URL: "" },
+    );
+    assert.equal(response.status, 503);
+  }
+  assert.ok(sent < 40, `read ${sent} MiB`);
 });

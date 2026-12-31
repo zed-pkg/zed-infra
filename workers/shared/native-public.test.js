@@ -225,7 +225,7 @@ test("production Terraform adapter supports modules while providers stay outside
     status: 204,
     headers: {
       "x-terraform-get":
-        "https://api.github.com/repos/hashicorp/terraform-aws-consul/tarball/v0.0.1//*?archive=tar.gz",
+        "https://api.github.com/repos/hashicorp/terraform-aws-consul/tarball/e9ceb573687c3d28516c9e3714caca84db64a766//*?archive=tar.gz",
     },
   });
   Object.defineProperty(response, "url", {
@@ -236,7 +236,7 @@ test("production Terraform adapter supports modules while providers stay outside
   const download = downloadFromNativeVersion(host, name, "0.0.1", body);
   assert.equal(
     download?.url,
-    "https://codeload.github.com/hashicorp/terraform-aws-consul/tar.gz/v0.0.1",
+    "https://codeload.github.com/hashicorp/terraform-aws-consul/tar.gz/e9ceb573687c3d28516c9e3714caca84db64a766",
   );
   assert.equal(download?.format, "tar.gz");
   assert.equal(
@@ -246,7 +246,7 @@ test("production Terraform adapter supports modules while providers stay outside
   assert.equal(
     isAllowedNativeDownloadUrl(
       host,
-      "https://codeload.github.com/hashicorp/terraform-aws-consul/tar.gz/v0.0.2",
+      "https://codeload.github.com/hashicorp/terraform-aws-consul/tar.gz/25322b6b6be69db6cca7f167d7b0e5327156a595",
       name,
       "0.0.1",
       download,
