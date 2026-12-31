@@ -87,5 +87,4 @@ test("no Worker is set up to forward to a server", async () => {
   }
   assert.match(await config("api-proxy"), /service = "zpkg-registry-proxy"/);
   assert.match(await config("registry-proxy"), /^ORIGIN_URL = ""$/m);
-  assert.match(await config("public-intake"), /^API_ORIGIN = ""$/m);
 });

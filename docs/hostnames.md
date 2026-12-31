@@ -20,9 +20,6 @@ Organization login accepts `/ORG`, `/orgs/ORG`, or `/login?org=ORG` and sends
 the browser to `https://app.zpkg.net/orgs`, which lists all of a person's orgs.
 Only a bounded lowercase slug is accepted.
 
-The forms `user.zpkg.net/pre-interest` and `org.zpkg.net/quote` in
-`workers/public-intake` are not deployed.
-
 A merge to `main` that changes `workers/` deploys every Worker. To take a
 Worker back to its previous version, use `wrangler rollback`. No step makes an
 R2 bucket public.
