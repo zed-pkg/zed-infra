@@ -387,6 +387,8 @@ async function nativePublicFallback(route, env) {
     const latest = await ask(metadataUrl.replace(/@v\/list$/, "@latest"));
     if (latest.ok) body.latest = (await readBoundedJson(latest))?.Version;
     else if (latest.status !== 404) return null;
+    // Without tags, the list is empty and the latest commit has a version.
+    if (!body.versions.length && body.latest) body.versions = [body.latest];
   }
   if (!body || isPrivateOrUnpublished(host, body)) return null;
   if (!(await isOwnersSpelling(host, route, body, ask))) {

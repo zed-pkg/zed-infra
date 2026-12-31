@@ -140,6 +140,7 @@ test("a Go module is found only under the name in its go.mod", async () => {
     const url = `https://proxy.golang.org/${path}`;
     return { [url]: goPage(url, text) };
   };
+  const untagged = "v0.0.0-20261221221335-b60be12c2001";
   const latest = (path, Version) => ({
     [`https://proxy.golang.org/${path}/@latest`]: () => Response.json({ Version }),
   });
@@ -148,6 +149,9 @@ test("a Go module is found only under the name in its go.mod", async () => {
     ...latest("github.com/!acme/kit", "v1.0.0"),
     ...latest("github.com/acme/kit", "v1.0.0"),
     ...latest("github.com/acme/old", "v1.0.0"),
+    ...page("github.com/acme/untagged/@v/list", ""),
+    ...latest("github.com/acme/untagged", untagged),
+    ...page(`github.com/acme/untagged/@v/${untagged}.mod`, "module github.com/acme/untagged\n"),
     ...page("github.com/!acme/kit/@v/v1.0.0.mod", "// a comment\nmodule github.com/Acme/kit // note\n\ngo 1.22\n"),
     ...page("github.com/acme/kit/@v/list", "v1.0.0\n"),
     ...page("github.com/acme/kit/@v/v1.0.0.mod", "module github.com/Acme/kit\n"),
@@ -160,6 +164,7 @@ test("a Go module is found only under the name in its go.mod", async () => {
   assert.equal(found.body.version_scheme, "opaque");
   assert.equal(found.body.latest, "v1.0.0");
   assert.equal((await get("go-proxy", "github.com/acme/kit")).status, 404);
+  assert.deepEqual((await get("go-proxy", "github.com/acme/untagged")).body.versions, [untagged]);
   // A module that moved still lists the versions from before.
   assert.equal((await get("go-proxy", "github.com/acme/old")).status, 200);
 });
