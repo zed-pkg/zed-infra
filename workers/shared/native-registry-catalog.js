@@ -78,6 +78,23 @@ export function nativeRegistryFromOrg(org) {
   return ALIASES.get(normalized) || null;
 }
 
+/** Package registries that are not in the catalog above. */
+const OTHER_REGISTRIES = new Set([
+  "apt", "brew", "conan-center", "crates", "dub", "go-modules", "homebrew", "nimble",
+  "powershell-gallery", "pub", "pub-dev", "racket", "shards", "stackage", "swift-package-index",
+  "test-pypi", "vcs", "zig",
+]);
+
+/**
+ * Whether an org name belongs to another package registry, in any spelling
+ * that a reader would take for it. No package here may use such a name.
+ */
+export function isOtherRegistryName(org) {
+  if (typeof org !== "string") return false;
+  const name = org.toLowerCase().replace(/[-_ .]+/g, "-").replace(/^-|-$/g, "");
+  return OTHER_REGISTRIES.has(name) || nativeRegistryFromOrg(name) !== null;
+}
+
 /**
  * Encode a native package coordinate into one Zed path-safe segment.
  *

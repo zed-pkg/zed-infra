@@ -6,7 +6,7 @@
  * read only R2. So an outage here stops publishing and never installs.
  */
 
-import { nativeRegistryFromOrg } from "./native-registry-catalog.js";
+import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { collisionKey, isLevel, splitPackageSegment } from "./package-segment.js";
 
 export const TOKEN_PREFIX = "zpkg_";
@@ -20,23 +20,23 @@ export const MAX_DAILY_BYTES = 1024 ** 3;
 export const TOKEN_SCOPES = ["upload", "yank", "claim"];
 
 /**
- * Names that would read as ours, as a toolchain library, as another package
- * manager, as a well-known host, or as a top-level domain. Every two-letter
- * name is reserved too, because each could be a country's domain, and so is
- * every name under which the registry serves packages of another registry.
+ * Names that would read as ours, as a toolchain library, as a package manager,
+ * as a well-known host, or as a top-level domain. Every two-letter
+ * name is reserved too, because each could be a country's domain. The names
+ * of other registries are in `isOtherRegistryName`.
  */
 const RESERVED_ORGS = new Set([
   "admin", "alloc", "api", "atto", "atto-lang", "attolang", "cargo", "core", "crates", "crates-io",
   "go", "maven", "npm", "nuget", "official", "ores", "pip", "pypi", "root", "rubygems", "std",
   "support", "system", "zed", "zed-pkg", "zpkg", "zpkg-net",
-  "apt", "brew", "homebrew", "pub", "pub-dev", "stackage", "swift-package-index", "test-pypi",
   "bitbucket", "cloudflare", "codeberg", "docker", "github", "gitlab", "google", "sourceforge",
   "app", "arpa", "biz", "cloud", "com", "dev", "edu", "gov", "info", "int", "localhost", "mil",
   "mobi", "name", "net", "online", "org", "pro", "site", "tech", "www", "xyz",
 ]);
 
 function isReservedOrg(key) {
-  return key.length <= 2 || RESERVED_ORGS.has(key) || nativeRegistryFromOrg(key) !== null;
+  const name = key.replace(/-+/g, "-").replace(/-$/, "");
+  return name.length <= 2 || RESERVED_ORGS.has(name) || isOtherRegistryName(name);
 }
 
 export const unixNow = () => Math.floor(Date.now() / 1000);
@@ -347,7 +347,9 @@ export async function listChanges(db, after, limit) {
     .bind(after, limit)
     .all();
   return {
-    items: results.map((row) => ({ ...row, yanked: row.yanked === 1 })),
+    items: results
+      .filter((row) => !isOtherRegistryName(row.org))
+      .map((row) => ({ ...row, yanked: row.yanked === 1 })),
     next: results.length === limit ? results.at(-1).seq : null,
   };
 }
@@ -368,13 +370,14 @@ export async function searchPackages(db, query, limit, offset = 0) {
       .bind(pattern, limit, offset),
     db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(pattern),
   ]);
+  const shown = items.results.filter((row) => !isOtherRegistryName(row.org));
   return {
-    items: items.results.map(({ org, name, ...rest }) =>
+    items: shown.map(({ org, name, ...rest }) =>
       Object.fromEntries(
         Object.entries({ org, ...splitPackageSegment(name), ...rest }).filter(([, value]) => value !== null),
       ),
     ),
-    total: total.results[0].n,
+    total: total.results[0].n - (items.results.length - shown.length),
   };
 }
 

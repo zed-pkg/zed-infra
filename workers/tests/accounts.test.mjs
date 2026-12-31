@@ -285,6 +285,10 @@ test("reserved names, other spellings and orgs with older packages cannot be cla
     ["terraform", 409, "org_reserved"],
     ["conda_forge", 409, "org_reserved"],
     ["swift", 409, "org_reserved"],
+    ["docker__hub", 409, "org_reserved"],
+    ["maven-", 409, "org_reserved"],
+    ["zed__pkg", 409, "org_reserved"],
+    ["conan-center", 409, "org_reserved"],
     ["before-accounts", 409, "org_reserved"],
     ["before_accounts", 409, "org_reserved"],
     ["legacy-co", 409, "org_taken"],
@@ -294,6 +298,32 @@ test("reserved names, other spellings and orgs with older packages cannot be cla
   ]) {
     assert.deepEqual(await status(claim(token, slug)), [code, error], slug);
   }
+});
+
+test("an org with another registry's name can neither publish nor be listed", async () => {
+  const token = await tokenFor(await signIn(40, "early"));
+  assert.equal((await claim(token, "early-org")).status, 201);
+  const { user_id } = await db.prepare("SELECT user_id FROM org_members WHERE org = 'early-org'").first();
+  await db.batch([
+    db.prepare("INSERT INTO orgs (slug, collision_key, created_by, created_at, id) VALUES ('terraform', 'terraform', ?, 1, 'early')").bind(user_id),
+    db.prepare("INSERT INTO org_members (org, user_id, role) VALUES ('terraform', ?, 'owner')").bind(user_id),
+  ]);
+  const search = async () => (await call("registry", `${REGISTRY}/v1/search?q=lookalike`)).json();
+  const changes = async () => (await (await call("registry", `${REGISTRY}/v1/changes`)).json()).items.map(({ org }) => org);
+
+  assert.deepEqual(await status(publish(token, "terraform", "net.lookalike")), [403, "org_reserved"]);
+  assert.deepEqual(await status(publish(OPERATOR, "conda", "lookalike")), [403, "org_reserved"]);
+
+  assert.equal((await publish(token, "early-org", "net.lookalike")).status, 201);
+  assert.equal((await search()).items.length, 1);
+  await db.batch([
+    db.prepare("PRAGMA defer_foreign_keys = on"),
+    ...["packages", "versions"].map((table) =>
+      db.prepare(`UPDATE ${table} SET org = 'terraform' WHERE org = 'early-org'`),
+    ),
+  ]);
+  assert.deepEqual((await search()).items, []);
+  assert.ok(!(await changes()).includes("terraform"));
 });
 
 test("a race for one org has one winner", async () => {
@@ -407,7 +437,7 @@ test("the list of changes pages through every version once", async () => {
     seen.push(...page.items);
     after = page.next;
   }
-  const { results } = await db.prepare("SELECT org, name, version, sha256, size FROM versions ORDER BY rowid").all();
+  const { results } = await db.prepare("SELECT org, name, version, sha256, size FROM versions WHERE org <> 'terraform' ORDER BY rowid").all();
   assert.deepEqual(seen.map(({ seq, yanked, ...rest }) => rest), results);
   assert.equal(seen.find((item) => item.name === "net.http_cli").yanked, true);
   assert.deepEqual(Object.keys(seen[0]).sort(), ["name", "org", "seq", "sha256", "size", "version", "yanked"]);

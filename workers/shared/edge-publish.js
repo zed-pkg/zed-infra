@@ -38,6 +38,7 @@
 
 import { manifestProblem } from "./artifact-manifest.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
+import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
 import { hasMembers, mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
@@ -526,6 +527,12 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
   const principal = await authenticate(request, env);
   const refusal = await refuseWrite(principal, env, route.org, "upload");
   if (refusal) return refusal;
+  if (isOtherRegistryName(route.org)) {
+    return {
+      status: 403,
+      body: { error: "org_reserved", detail: `${route.org} is the name of another package registry` },
+    };
+  }
 
   // Reject invalid declarations before reading, then enforce that declaration
   // against actual streamed bytes before handing each chunk to the parser.
