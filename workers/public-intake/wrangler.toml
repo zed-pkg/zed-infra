@@ -9,4 +9,6 @@ routes = [
 ]
 
 [vars]
-API_ORIGIN = "https://api.zpkg.net"
+# Empty while the old API server is off: a submitted form gets a 503 and is not
+# sent anywhere.
+API_ORIGIN = ""

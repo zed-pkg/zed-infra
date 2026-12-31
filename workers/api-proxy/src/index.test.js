@@ -70,3 +70,23 @@ test("api Wrangler config is an origin-backed route with no workers.dev alias", 
   assert.doesNotMatch(config, /custom_domain = true/);
   assert.match(config, /redact_query_string = true/);
 });
+
+test("an api origin that is switched off gets no request at all", async () => {
+  globalThis.fetch = async () => assert.fail("nothing may be forwarded");
+  for (const init of [
+    { headers: { authorization: "Bearer opaque" } },
+    { method: "POST", body: "{}" },
+    { headers: { upgrade: "websocket", connection: "Upgrade" } },
+  ]) {
+    const response = await worker.fetch(new Request("https://api.zpkg.net/v1/account/me", init), { ORIGIN_OFF: "true" });
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).origin_status, 0);
+  }
+});
+
+test("no deployed Worker forwards to the api while it is off", async () => {
+  const config = (name) => readFile(new URL(`../../${name}/wrangler.toml`, import.meta.url), "utf8");
+  assert.match(await config("api-proxy"), /^ORIGIN_OFF = "true"$/m);
+  assert.match(await config("registry-proxy"), /^ORIGIN_URL = ""$/m);
+  assert.match(await config("public-intake"), /^API_ORIGIN = ""$/m);
+});

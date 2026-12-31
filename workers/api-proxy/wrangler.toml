@@ -9,6 +9,9 @@ workers_dev = false
 # and only normalizes origin outages into a typed, cache-disabled 503.
 
 [vars]
+# The old API server is off, so every request gets the typed 503 and none is
+# forwarded. Remove this only when that server is back at the DNS target.
+ORIGIN_OFF = "true"
 ORIGIN_TIMEOUT_MS = "8000"
 
 [observability]
