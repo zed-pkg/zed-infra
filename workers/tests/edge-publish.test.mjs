@@ -1,4 +1,6 @@
-import { archive } from "./archive.mjs";
+import { execFileSync } from "node:child_process";
+
+import { archive, tarEntry, tarGz } from "./archive.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -169,6 +171,32 @@ test("concurrent publishes of different versions are all listed", { timeout: 60_
   assert.equal(listing.vcs, "git");
   assert.equal(listing.repo_url, "https://github.com/ORESoftware/listed");
   assert.ok(versions.includes(listing.latest));
+});
+
+/** The memory in MiB of the workerd processes that this test started. */
+function workerdMemory() {
+  const rows = execFileSync("ps", ["-axo", "ppid=,rss=,comm="], { encoding: "utf8" }).split("\n");
+  return rows
+    .map((row) => row.trim().split(/\s+/))
+    .filter(([parent, , name]) => Number(parent) === process.pid && name?.includes("workerd"))
+    .reduce((sum, [, size]) => sum + Number(size) / 1024, 0);
+}
+
+test("a small archive that unpacks to a lot does not fill the memory", { timeout: 60_000 }, async (t) => {
+  const { base } = await startRegistry(t);
+  const large = tarEntry("pkg/a.bin", Buffer.alloc(250 * 1024 * 1024));
+  // Warm up, so that the start does not count.
+  assert.equal((await publish(base, { version: "1.0.0", bytes: archive("small") })).status, 201);
+  const before = workerdMemory();
+  assert.ok(before > 0, "the workerd process was found");
+  let most = before;
+  const timer = setInterval(() => { most = Math.max(most, workerdMemory()); }, 25);
+  t.after(() => clearInterval(timer));
+  assert.equal((await publish(base, { version: "1.0.1", bytes: tarGz(large, large) })).status, 201);
+  assert.equal((await publish(base, { version: "1.0.2", bytes: tarGz(large, large, large) })).status, 422);
+  most = Math.max(most, workerdMemory());
+  t.diagnostic(`memory grew by ${Math.round(most - before)} MiB`);
+  assert.ok(most - before < 120, `memory grew by ${Math.round(most - before)} MiB`);
 });
 
 test("the write path is closed unless both switches are on", { timeout: 60_000 }, async (t) => {

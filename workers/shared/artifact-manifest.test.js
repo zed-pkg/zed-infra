@@ -65,6 +65,40 @@ test("an archive that can be read in two ways is refused", async () => {
   await refused(new Uint8Array(twice), /./);
 });
 
+const record = (key, value) => {
+  const rest = Buffer.byteLength(` ${key}=${value}\n`);
+  let length = rest + 1;
+  while (String(length).length + rest !== length) length = String(length).length + rest;
+  return `${length} ${key}=${value}\n`;
+};
+
+test("a pax header that installers could split differently is refused", async () => {
+  const path = record("path", FILE);
+  for (const header of [
+    record("comment", `x\n${path.trimEnd()}`),
+    record("path", `pkg/a.txt\n\n${path.trimEnd()}`),
+    record("mtime", `1\n${path.trimEnd()}`),
+    `\n${path}`,
+    record("\ufeffpath", FILE),
+    record("path", `${FILE}\0`),
+    record("path", `${FILE}\r`),
+    path + path,
+    path.trimEnd(),
+    record("path", ""),
+    `99 path=${FILE}\n`,
+  ]) await refused(tarGz(tarEntry("pax", header, { type: "x" }), tarEntry("pkg/a.txt", other)), /unclear/);
+  const long = `pkg/${"é".repeat(120)}`;
+  const fine = record("mtime", "1.5") + record("path", long);
+  assert.equal(await manifestProblem(tarGz(tarEntry("pax", fine, { type: "x" }), tarEntry("pkg/a.txt", other)), FULL), null);
+});
+
+test("an archive that unpacks to too much is refused", async () => {
+  const large = tarEntry("pkg/a.bin", Buffer.alloc(300 * 1024 * 1024));
+  await refused(tarGz(large, large), /512 MiB/);
+  await refused(tarGz(tarEntry(FILE, Buffer.alloc(1024 * 1024 + 1, "#"))), /larger than 1 MiB/);
+  await refused(zip(FILE, Buffer.alloc(1024 * 1024 + 1, "#")), /larger than 1 MiB/);
+});
+
 function zip(path, text, { extra = 0, method = 8, comment = "" } = {}) {
   const name = Buffer.from(path);
   const data = method === 8 ? deflateRawSync(text) : Buffer.from(text);

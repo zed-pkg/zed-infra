@@ -8,6 +8,9 @@
  * The archive is read as strictly as the installers read it: anything that
  * they and this file could understand differently is refused as well.
  */
+import { Readable } from "node:stream";
+import { createGunzip, inflateRawSync } from "node:zlib";
+
 import { parse } from "../node_modules/smol-toml/dist/index.js";
 
 const MANIFESTS = new Set(["pkg/.atto.pkg.toml", "pkg/.ores.pkg.toml"]);
@@ -15,6 +18,9 @@ const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
 const MAX_ENTRIES = 100_000;
 const BLOCK = 512;
+const SLICE = 64 * 1024;
+/** Times and a long path. Others would only be a chance to be misread. */
+const PAX_KEYS = new Set(["path", "mtime", "atime", "ctime"]);
 
 class Refused extends Error {}
 
@@ -23,7 +29,7 @@ export async function manifestProblem(bytes, fullName) {
   try {
     // Installers go by the first bytes and not by the declared format.
     const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-    const texts = zip ? await zipManifests(bytes) : await tarManifests(bytes);
+    const texts = zip ? zipManifests(bytes) : await tarManifests(bytes);
     for (const text of texts) checkName(text, fullName);
     return null;
   } catch (error) {
@@ -55,10 +61,23 @@ function isManifest(path) {
   return MANIFESTS.has(parts.join("/").toUpperCase().toLowerCase());
 }
 
+/**
+ * The unpacked bytes, piece by piece. A DecompressionStream would unpack all of
+ * its input at once, whether or not anybody has read what came before.
+ */
+function unpacked(bytes) {
+  function* slices() {
+    for (let at = 0; at < bytes.byteLength; at += SLICE) yield bytes.subarray(at, at + SLICE);
+  }
+  const source = Readable.from(slices());
+  const gunzip = createGunzip();
+  source.on("error", (error) => gunzip.destroy(error));
+  gunzip.on("close", () => source.destroy());
+  return source.pipe(gunzip);
+}
+
 async function tarManifests(bytes) {
-  const reader = new Blocks(
-    new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader(),
-  );
+  const reader = new Blocks(unpacked(bytes));
   const found = [];
   let longName = null;
   try {
@@ -94,7 +113,7 @@ async function tarManifests(bytes) {
       }
     }
   } finally {
-    await reader.cancel();
+    reader.cancel();
   }
   return found;
 }
@@ -116,43 +135,45 @@ function tarPath(header) {
   return prefix === "" ? name : `${prefix}/${name}`;
 }
 
-/** The path in a pax header. A size there would hide where the file ends. */
+/**
+ * The path in a pax header. Some readers go by the stated length of a record
+ * and others by its line end, so a record must mean the same to both.
+ */
 function paxPath(data) {
-  let path = null;
-  for (let at = 0; at < data.length; ) {
-    const space = data.indexOf(0x20, at);
-    const digits = space < 0 ? "" : cString(data.subarray(at, space));
-    const end = at + Number(digits);
-    if (!/^[1-9][0-9]{0,6}$/.test(digits) || end > data.length || end <= space + 1 || data[end - 1] !== 0x0a) {
-      throw new Refused("the archive has an unclear file header");
-    }
-    const record = cString(data.subarray(space + 1, end - 1));
-    const equals = record.indexOf("=");
-    const key = record.slice(0, equals);
-    if (equals < 1 || key === "size" || key.startsWith("GNU.sparse") || (key === "path" && path !== null)) {
-      throw new Refused("the archive has an unclear file header");
-    }
-    if (key === "path") path = record.slice(equals + 1);
-    at = end;
+  const unclear = () => new Refused("the archive has an unclear file header");
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+  } catch {
+    throw unclear();
   }
-  return path;
+  if (!text.endsWith("\n") || text.includes("\0") || text.includes("\r")) throw unclear();
+  const found = new Map();
+  for (const line of text.slice(0, -1).split("\n")) {
+    const record = /^([1-9][0-9]{0,6}) ([a-z]+)=(.+)$/.exec(line);
+    if (!record || Number(record[1]) !== new TextEncoder().encode(line).byteLength + 1) throw unclear();
+    if (!PAX_KEYS.has(record[2]) || found.has(record[2])) throw unclear();
+    found.set(record[2], record[3]);
+  }
+  return found.get("path") ?? null;
 }
 
 function cString(bytes) {
   const end = bytes.indexOf(0);
-  return new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end));
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(end < 0 ? bytes : bytes.subarray(0, end));
 }
 
 /** Reads a stream in pieces of a given size, and never past the limit. */
 class Blocks {
   constructor(source) {
     this.source = source;
+    this.pieces = source[Symbol.asyncIterator]();
     this.chunk = new Uint8Array(0);
     this.total = 0;
   }
 
   async more() {
-    const { done, value } = await this.source.read();
+    const { done, value } = await this.pieces.next();
     if (done) return false;
     this.total += value.byteLength;
     if (this.total > MAX_UNPACKED_BYTES) throw new Refused("the archive unpacks to more than 512 MiB");
@@ -198,8 +219,9 @@ class Blocks {
     }
   }
 
-  async cancel() {
-    await this.source.cancel().catch(() => {});
+  cancel() {
+    this.source.on("error", () => {});
+    this.source.destroy();
   }
 }
 
@@ -207,7 +229,7 @@ class Blocks {
  * Only the plain form that `zed` writes: one list of files at the very end,
  * and no comment, second list or 64-bit part that could hide another.
  */
-async function zipManifests(bytes) {
+function zipManifests(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = bytes.byteLength - 22;
   const unclear = () => new Refused("the archive is not a plain zip file");
@@ -229,14 +251,14 @@ async function zipManifests(bytes) {
     if (next > end) throw unclear();
     // The extra part can hold a second file name.
     if (extraLength !== 0) throw unclear();
-    const path = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
+    const path = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(at + 46, at + 46 + nameLength));
     if (path.includes("\0")) throw unclear();
     if (isManifest(path)) {
       const local = view.getUint32(at + 42, true);
       if (local + 30 > start || view.getUint32(local, true) !== 0x04034b50) throw unclear();
       const from = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
       if (from + packed > start) throw unclear();
-      found.push(await zipEntry(bytes.subarray(from, from + packed), method));
+      found.push(zipEntry(bytes.subarray(from, from + packed), method));
     }
     at = next;
   }
@@ -244,24 +266,16 @@ async function zipManifests(bytes) {
   return found;
 }
 
-async function zipEntry(data, method) {
+function zipEntry(data, method) {
+  const tooLarge = "the Atto manifest is larger than 1 MiB";
   if (method === 0) {
-    if (data.byteLength > MAX_MANIFEST_BYTES) throw new Refused("the Atto manifest is larger than 1 MiB");
+    if (data.byteLength > MAX_MANIFEST_BYTES) throw new Refused(tooLarge);
     return data;
   }
   if (method !== 8) throw new Refused("the archive is packed in an unknown way");
-  const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
-  const parts = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_MANIFEST_BYTES) {
-      await reader.cancel().catch(() => {});
-      throw new Refused("the Atto manifest is larger than 1 MiB");
-    }
-    parts.push(value);
+  try {
+    return new Uint8Array(inflateRawSync(data, { maxOutputLength: MAX_MANIFEST_BYTES }));
+  } catch (error) {
+    throw error?.code === "ERR_BUFFER_TOO_LARGE" ? new Refused(tooLarge) : error;
   }
-  return new Uint8Array(await new Blob(parts).arrayBuffer());
 }
