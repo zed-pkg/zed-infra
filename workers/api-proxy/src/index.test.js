@@ -84,9 +84,24 @@ test("an api origin that is switched off gets no request at all", async () => {
   }
 });
 
-test("no deployed Worker forwards to the api while it is off", async () => {
+test("no Worker forwards to the old servers while they are off", async () => {
   const config = (name) => readFile(new URL(`../../${name}/wrangler.toml`, import.meta.url), "utf8");
-  assert.match(await config("api-proxy"), /^ORIGIN_OFF = "true"$/m);
+  for (const name of ["api-proxy", "web-proxy", "app-proxy", "user-proxy"]) {
+    assert.match(await config(name), /^ORIGIN_OFF = "true"$/m, name);
+  }
   assert.match(await config("registry-proxy"), /^ORIGIN_URL = ""$/m);
   assert.match(await config("public-intake"), /^API_ORIGIN = ""$/m);
+});
+
+test("web, app and user answer for themselves while their server is off", async () => {
+  globalThis.fetch = async () => assert.fail("nothing may be forwarded");
+  for (const name of ["web", "app", "user"]) {
+    const { default: proxy } = await import(`../../${name}-proxy/src/index.js`);
+    const response = await proxy.fetch(
+      new Request(`https://${name}.zpkg.net/auth/sign-in`, { headers: { cookie: "session=opaque", accept: "text/html" } }),
+      { ORIGIN_OFF: "true" },
+    );
+    assert.equal(response.status, 503, name);
+    assert.equal(response.headers.get("x-zed-edge"), `${name}.zpkg.net`);
+  }
 });

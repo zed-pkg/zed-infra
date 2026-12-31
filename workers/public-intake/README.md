@@ -15,6 +15,6 @@ Required production bindings:
 - `TURNSTILE_SECRET_KEY` — Worker secret;
 - `INTAKE_SIGNING_KEY` — at least 32 bytes, shared only with the Rust API;
 - `CONSENT_REVISION` and `MARKETING_CONSENT_REVISION` — reviewed portable identifiers;
-- `API_ORIGIN` — HTTPS origin, normally `https://api.zpkg.net`.
+- `API_ORIGIN` — HTTPS origin of the API. Without it, a submitted form gets a 503 and is sent nowhere.
 
 A successful response is deliberately generic and cannot reveal whether an address or request ID already existed. No live route is claimed until the protected deployment workflow and outside-in canary succeed.

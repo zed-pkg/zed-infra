@@ -5,6 +5,9 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 
 [vars]
+# The old web server is off, so every request gets the maintenance answer and
+# none is forwarded. Remove this only when that server is back.
+ORIGIN_OFF = "true"
 ORIGIN_TIMEOUT_MS = "8000"
 
 [observability]

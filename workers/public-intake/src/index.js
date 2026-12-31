@@ -534,7 +534,7 @@ async function hmacHex(key, value) {
 function apiOrigin(env) {
   let url;
   try {
-    url = new URL(String(env.API_ORIGIN ?? "https://api.zpkg.net"));
+    url = new URL(String(env.API_ORIGIN ?? ""));
   } catch {
     throw new IntakeError("temporarily_unavailable", 503, true);
   }

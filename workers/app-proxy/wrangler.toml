@@ -7,6 +7,9 @@ workers_dev = false
 # Signed-in package UI. Same origin as web.zpkg.net today; split later.
 
 [vars]
+# The old web server is off, so every request gets the maintenance answer and
+# none is forwarded. Remove this only when that server is back.
+ORIGIN_OFF = "true"
 ORIGIN_TIMEOUT_MS = "8000"
 
 [observability]

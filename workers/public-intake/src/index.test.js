@@ -208,15 +208,17 @@ test("with no API address, a submitted form is sent nowhere", async () => {
       return Response.json({ success: true, hostname: "user.zpkg.net", action: "zed_pre_interest_v1" });
     },
   });
-  const response = await handle(
-    request("user.zpkg.net/pre-interest", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-zed-abuse-proof": "proof" },
-      body: JSON.stringify(preInterest()),
-    }),
-    { ...env, API_ORIGIN: "" },
-  );
-  assert.equal(response.status, 503);
+  for (const API_ORIGIN of ["", undefined]) {
+    const response = await handle(
+      request("user.zpkg.net/pre-interest", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-zed-abuse-proof": "proof" },
+        body: JSON.stringify(preInterest()),
+      }),
+      { ...env, API_ORIGIN },
+    );
+    assert.equal(response.status, 503);
+  }
 });
 
 test("oversized bodies and unsupported media types are rejected without I/O", async () => {
