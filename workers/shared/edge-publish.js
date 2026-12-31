@@ -40,7 +40,7 @@ import { manifestProblem } from "./artifact-manifest.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
-import { hasMembers, mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
+import { hasMembers, mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
@@ -840,7 +840,10 @@ export async function setYanked(principal, env, route, yanked) {
   const key = versionMetadataKey(route.org, route.name, route.version);
   const object = key && (await env.ARTIFACTS.get(key));
   const metadata = object && (await parseJsonObject(object));
-  if (!metadata) return { status: 404, body: { error: "not_found", detail: "no such version" } };
+  // A version that was taken down stays down, even while its file is still there.
+  if (!metadata || (env.DB && (await wasRemoved(env.DB, route)))) {
+    return { status: 404, body: { error: "not_found", detail: "no such version" } };
+  }
   await env.ARTIFACTS.put(key, JSON.stringify({ ...metadata, yanked }), {
     customMetadata: {
       ...object.customMetadata,

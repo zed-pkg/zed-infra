@@ -265,7 +265,9 @@ async function dropToken({ request, env, user }) {
 async function readForm(request) {
   const length = Number(request.headers.get("content-length") ?? NaN);
   if (!(length <= MAX_FORM_BYTES)) return null;
-  return request.formData().catch(() => null);
+  const form = await request.formData().catch(() => null);
+  // No form of ours sends a file.
+  return form && [...form.values()].every((value) => typeof value === "string") ? form : null;
 }
 
 function readCookie(request, name) {

@@ -1,6 +1,7 @@
 import { edgePublishEnabled, setYanked } from "../../shared/edge-publish.js";
 import { jsonResponse } from "../../shared/github-fallback.js";
 import { isPackageCoordinate } from "../../shared/package-segment.js";
+import { isActiveUser } from "../../shared/registry-db.js";
 import { claimFor, edgeIsBackend } from "./edge-backend.js";
 
 /**
@@ -17,7 +18,9 @@ export const site = {
       return jsonResponse({ error: "registry_unavailable", detail: "changes are switched off" }, 503);
     }
     const { userId, org, name, version, yanked } = await request.json();
-    if (typeof userId !== "string" || !userId) return jsonResponse({ error: "unauthorized" }, 401);
+    if (typeof userId !== "string" || !(await isActiveUser(env.DB, userId))) {
+      return jsonResponse({ error: "unauthorized" }, 401);
+    }
     switch (new URL(request.url).pathname) {
       case "/claim":
         return claimFor(userId, org, env);

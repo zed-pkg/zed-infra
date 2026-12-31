@@ -95,6 +95,13 @@ before(async () => {
           serviceBindings: { ACCOUNTS: "accounts" },
         },
         {
+          name: "asks-registry",
+          modules: true,
+          compatibilityDate: "2026-08-28",
+          serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
+          script: `export default { fetch(request, env) { return env.REGISTRY.fetch(request); } }`,
+        },
+        {
           // Miniflare refuses a foreign Origin header from the test itself, so
           // this stands in for the browser and sets it.
           name: "browser",
@@ -462,6 +469,15 @@ test("a version that was taken down leaves the list, and its number is not used 
   assert.deepEqual(await changes(seq - 1), []);
   assert.equal((await publish(OPERATOR, "legacy-co", "after-gone")).status, 201);
   assert.deepEqual((await changes(seq)).map((item) => item.name), ["after-gone"]);
+
+  for (const yanked of [true, false]) {
+    const response = await call("registry", `${REGISTRY}/v1/packages/legacy-co/gone/versions/1.0.0/yank`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${OPERATOR}` },
+      body: JSON.stringify({ yanked }),
+    });
+    assert.equal(response.status, 404);
+  }
 });
 
 test("a refused version leaves no file behind", async () => {
@@ -547,6 +563,32 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.equal((await post(path, "", fields, SITE)).headers.get("location"), "/");
   }
   assert.equal((await db.prepare("SELECT yanked FROM versions WHERE org = 'site-acme'").first()).yanked, 0);
+});
+
+test("the registry refuses a switched-off account even when the website asks", async () => {
+  const site = (await mf.getWorker("asks-registry")).fetch;
+  const eve = await db.prepare("SELECT id FROM users WHERE login = 'site-eve'").first();
+  const ask = async (userId) =>
+    (await site("https://registry.zpkg.net/claim", { method: "POST", body: JSON.stringify({ userId, org: "eve-late" }) })).status;
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE id = ?").bind(eve.id).run();
+  assert.equal(await ask(eve.id), 401);
+  assert.equal(await ask("nobody"), 401);
+  await db.prepare("UPDATE users SET disabled_at = NULL WHERE id = ?").bind(eve.id).run();
+  assert.equal(await ask(eve.id), 201);
+});
+
+test("a file in a form changes nothing", async () => {
+  const ann = await signIn(9001, "site-ann");
+  const form = new FormData();
+  form.set("id", new Blob(["x"]), "x");
+  const encoded = new Response(form);
+  const body = Buffer.from(await encoded.arrayBuffer());
+  const response = await call("browser", `${SITE}/tokens/revoke`, {
+    method: "POST",
+    body,
+    headers: { cookie: ann, "x-test-origin": SITE, "content-type": encoded.headers.get("content-type"), "content-length": String(body.length) },
+  });
+  assert.equal(response.status, 303);
 });
 
 test("text from a package or a name cannot become markup", async () => {
