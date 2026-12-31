@@ -62,20 +62,13 @@ resource "cloudflare_r2_bucket" "static_registry_e2e" {
 # intentionally has no records here.)
 #
 #   zpkg.net / www.zpkg.net  -> GitHub Pages marketing site (zed-pkg.github.io)
-#   user.zpkg.net            -> zed-web-server.rs on k8s (Worker user-proxy)
-#   api.zpkg.net             -> zed-api-server.rs on k8s (full API; Worker
-#                               normalizes origin outages without fallback)
-#   registry.zpkg.net        -> same API process, explicit registry route table
-#                               (Worker + API host guard; public read fallback)
-#   web.zpkg.net / app.zpkg.net -> aliases of user.zpkg.net (same web Service)
+#   api / registry / web / app / user.zpkg.net
+#                            -> Worker routes; the DNS record has no origin
 #   org.zpkg.net             -> originless Worker Custom Domain for bounded
 #                               organization login redirects (DNS/cert Worker-owned)
 #   cdn.zpkg.net             -> Worker Route; private R2 binding first, then
 #                               explicitly public GitHub/npm/crates fallbacks
 #
-# Ordering rule (see docs/wiring-k8s-cluster.md and the canonical.plus runbook
-# in ORESoftware/k8s-cluster): app records stay DNS-only until cert-manager
-# has issued the HTTP-01 certs on the cluster, then flip proxy_app_records.
 # The Pages records stay DNS-only permanently so GitHub can provision and
 # renew its own certificate for the custom domain.
 # ---------------------------------------------------------------------------
@@ -100,19 +93,9 @@ resource "cloudflare_dns_record" "www" {
   ttl     = 1
 }
 
-# Origin hosts: one per cluster, always DNS-only (cert-manager HTTP-01 and
-# direct origin reachability depend on it). IPs are the cluster edge nodes
-# documented in ORESoftware/k8s-cluster (Hetzner ingress-nginx hostNetwork
-# node; AWS dd-remote-gateway EIP).
-resource "cloudflare_dns_record" "origin_hetzner" {
-  zone_id = var.zone_id
-  name    = "origin-hetzner.zpkg.net"
-  type    = "A"
-  content = var.hetzner_ingress_ip
-  proxied = false
-  ttl     = 300
-}
-
+# Origin host of the AWS cluster, always DNS-only (cert-manager HTTP-01 and
+# direct origin reachability depend on it). The IP is the dd-remote-gateway EIP
+# documented in ORESoftware/k8s-cluster.
 resource "cloudflare_dns_record" "origin_aws" {
   zone_id = var.zone_id
   name    = "origin-aws.zpkg.net"
@@ -122,56 +105,40 @@ resource "cloudflare_dns_record" "origin_aws" {
   ttl     = 300
 }
 
-# Primary public hostnames. Hetzner is the serving cluster today; repoint
-# primary_origin when that changes.
-#
-# api.zpkg.net and registry.zpkg.net both resolve to the same zed-api-server
-# process. The registry hostname is a least-privilege API slice, enforced by
-# the Worker transition table and independently by the API's Host transition
-# table; it is not a broad /v1 prefix or a separate origin. DNS stays shared.
-# The api-proxy Worker is deliberately not a content fallback: it preserves
-# the full API origin as the sole auth/write authority and only converts raw
-# Cloudflare 52x responses to typed, cache-disabled 503s.
+# Hostnames that a Worker route answers. A Worker needs a proxied record to run
+# on, and the address in it is never used: 100:: is the discard prefix.
 resource "cloudflare_dns_record" "api" {
   zone_id = var.zone_id
   name    = "api.zpkg.net"
-  type    = "CNAME"
-  content = var.api_origin != "" ? var.api_origin : var.primary_origin
-  # Same rule as registry: a cfargotunnel.com target only works proxied.
-  proxied = var.api_origin != "" ? true : var.proxy_app_records
+  type    = "AAAA"
+  content = local.worker_address
+  proxied = true
   ttl     = 1
 }
 
 resource "cloudflare_dns_record" "registry" {
   zone_id = var.zone_id
   name    = "registry.zpkg.net"
-  type    = "CNAME"
-  content = var.registry_origin != "" ? var.registry_origin : var.primary_origin
-  # A cfargotunnel.com target only works through the proxy — when the
-  # transitional tunnel override is set, force proxied regardless of the
-  # zone-wide flag, or the live registry goes dark.
-  proxied = var.registry_origin != "" ? true : var.proxy_app_records
+  type    = "AAAA"
+  content = local.worker_address
+  proxied = true
   ttl     = 1
 }
 
 resource "cloudflare_dns_record" "web" {
   zone_id = var.zone_id
   name    = "web.zpkg.net"
-  type    = "CNAME"
-  content = var.web_origin != "" ? var.web_origin : var.primary_origin
-  proxied = var.web_origin != "" ? true : var.proxy_app_records
+  type    = "AAAA"
+  content = local.worker_address
+  proxied = true
   ttl     = 1
 }
 
-# app.zpkg.net / user.zpkg.net share the web origin today. They are always
-# proxied: the matching Workers (workers/app-proxy, workers/user-proxy)
-# require an orange-cloud hostname. Split ORIGIN_URL later without a DNS
-# change.
 resource "cloudflare_dns_record" "app" {
   zone_id = var.zone_id
   name    = "app.zpkg.net"
-  type    = "CNAME"
-  content = var.web_origin != "" ? var.web_origin : var.primary_origin
+  type    = "AAAA"
+  content = local.worker_address
   proxied = true
   ttl     = 1
 }
@@ -179,8 +146,8 @@ resource "cloudflare_dns_record" "app" {
 resource "cloudflare_dns_record" "user" {
   zone_id = var.zone_id
   name    = "user.zpkg.net"
-  type    = "CNAME"
-  content = var.web_origin != "" ? var.web_origin : var.primary_origin
+  type    = "AAAA"
+  content = local.worker_address
   proxied = true
   ttl     = 1
 }
@@ -220,9 +187,10 @@ resource "cloudflare_dns_record" "web_per_cloud" {
 
 locals {
   cloud_origins = {
-    aws     = "origin-aws.zpkg.net"
-    hetzner = "origin-hetzner.zpkg.net"
+    aws = "origin-aws.zpkg.net"
   }
+
+  worker_address = "100::"
 }
 
 # Email anti-spoofing: zpkg.net sends no mail, and says so. These three were

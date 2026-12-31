@@ -22,44 +22,8 @@ variable "marketing_origin" {
   default     = "zed-pkg.github.io"
 }
 
-variable "primary_origin" {
-  description = "Cluster origin hostname used by api/registry/web/app/user when no transitional override is set"
-  type        = string
-  default     = "origin-hetzner.zpkg.net"
-}
-
-variable "hetzner_ingress_ip" {
-  description = "Hetzner cluster edge node (ingress-nginx hostNetwork; see ORESoftware/k8s-cluster remote/hetzner)"
-  type        = string
-  default     = "95.217.171.250"
-}
-
 variable "aws_gateway_ip" {
   description = "AWS cluster gateway EIP (dd-remote-gateway hostPort; see ORESoftware/k8s-cluster remote/ec2)"
   type        = string
   default     = "98.90.186.114"
-}
-
-variable "registry_origin" {
-  description = "Transitional override for registry.zpkg.net's target. Today the record is a CNAME to the zpkg-registry-local tunnel (a laptop origin — see DEN-2760); set this to that tunnel hostname to keep the registry serving until DEN-534/DEN-535 promote the cluster API, then clear it. Empty = primary_origin."
-  type        = string
-  default     = ""
-}
-
-variable "api_origin" {
-  description = "Transitional override for api.zpkg.net's target — same tunnel story as registry_origin (api and registry share the zed-api-server root today). Clear once DEN-534/DEN-535 promote the cluster API. Empty = primary_origin."
-  type        = string
-  default     = ""
-}
-
-variable "web_origin" {
-  description = "Transitional override for web.zpkg.net's target — the tunnel fronting a locally run zed-web-server (port 8081) while the Hetzner origin is down (billing) and the clusters have no zed apps (DEN-2881). Empty = primary_origin."
-  type        = string
-  default     = ""
-}
-
-variable "proxy_app_records" {
-  description = "Proxy api/registry/web through Cloudflare. app/user are always proxied for their Workers. Keep false until cert-manager has issued cluster certificates, or HTTP-01 issuance deadlocks."
-  type        = bool
-  default     = false
 }

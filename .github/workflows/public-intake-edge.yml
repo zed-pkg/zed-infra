@@ -5,14 +5,12 @@ on:
     paths:
       - "workers/public-intake/**"
       - "workers/package.json"
-      - "terraform/cloudflare/public-intake.tf"
       - ".github/workflows/public-intake-edge.yml"
   push:
     branches: [main]
     paths:
       - "workers/public-intake/**"
       - "workers/package.json"
-      - "terraform/cloudflare/public-intake.tf"
       - ".github/workflows/public-intake-edge.yml"
 
 permissions:
