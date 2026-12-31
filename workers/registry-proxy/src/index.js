@@ -13,6 +13,7 @@ import {
   r2VersionMetadata,
 } from "../../shared/edge-publish.js";
 import {
+  answersForExactName,
   downloadFromNativeVersion,
   isAllowedNativeDownloadUrl,
   isPrivateOrUnpublished,
@@ -25,12 +26,20 @@ import {
   toPackageMetadata,
   toVersionMetadata,
 } from "../../shared/native-public.js";
-import { isOtherRegistryName } from "../../shared/native-registry-catalog.js";
+import {
+  decodeAndValidateNativeCoordinate,
+  isOtherRegistryName,
+  nativeSpelling,
+} from "../../shared/native-registry-catalog.js";
+import { terraformModuleUrl } from "../../shared/native-terraform-module.js";
 import { edgeIsBackend, handleEdgeBackend, publishResponse } from "./edge-backend.js";
 import { NonPublicObjectError } from "../../shared/public-visibility.js";
 
 
 const MAX_NATIVE_DIGEST_BYTES = 32 * 1024 * 1024;
+const MAX_SHORT_NPM_BYTES = 4 * 1024 * 1024;
+const MAVEN_CENTRAL = "https://repo1.maven.org/maven2/";
+const MAVEN_CENTRAL_COPY = "https://maven-central.storage-download.googleapis.com/maven2/";
 const SHA256 = /^[a-f0-9]{64}$/;
 
 export default {
@@ -335,20 +344,42 @@ async function tryOrigin(request, env) {
 async function nativePublicFallback(route, env) {
   const host = publicNativeHostFromOrg(route.org);
   if (!host) return null;
+  // One name per package, so that a pin or a block on it holds: no aliases of
+  // the registry, and no second spelling of the package.
+  const coordinate = decodeAndValidateNativeCoordinate(host, route.name);
+  if (!coordinate) return problem(404, "not_found", "no such public package");
+  const spelled = nativeSpelling(host.id, coordinate);
+  if (route.org !== host.id || spelled !== coordinate) {
+    return problem(404, "not_found", `use the name ${host.id}/${spelled}`);
+  }
   const metadataUrl =
     route.kind === "get_package"
       ? nativePackageMetadataUrl(host, route.name)
       : nativeVersionMetadataUrl(host, route.name, route.version);
   if (!metadataUrl) return null;
 
-  const response = await fetch(metadataUrl, {
-    headers: nativeHeaders(),
-    redirect: "manual",
-    signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
-  });
+  const ask = (url, accept) =>
+    fetch(url, {
+      headers: nativeHeaders(accept),
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
+    });
+  const response = await ask(metadataUrl);
+  if (response.status === 404 || response.status === 410) {
+    return problem(404, "not_found", "no such public package");
+  }
   if (statusMeansPrivateOrMissing(response.status) || !response.ok) return null;
-  const body = await readBoundedJson(response);
+  let body = await readBoundedJson(response);
+  if (!body && host.id === "npm" && route.kind === "get_package") {
+    // npm keeps the readme of every version in the full answer. The short one
+    // has all that an install needs.
+    const short = await ask(metadataUrl, "application/vnd.npm.install-v1+json");
+    if (short.ok) body = await readBoundedJson(short, MAX_SHORT_NPM_BYTES);
+  }
   if (!body || isPrivateOrUnpublished(host, body)) return null;
+  if (!(await isOwnersSpelling(host, route.name, body, ask))) {
+    return problem(404, "not_found", "the package has another spelling in its registry");
+  }
 
   if (route.kind === "get_package") {
     return jsonResponse(toPackageMetadata(host, route.org, route.name, body), 200, {
@@ -369,6 +400,22 @@ async function nativePublicFallback(route, env) {
     toVersionMetadata(host, route.org, route.name, route.version, body, download),
     200,
     { source: `native-${host.id}` },
+  );
+}
+
+/**
+ * crates.io and Terraform answer for a name in several spellings and show the
+ * owner's. Terraform does that only in the description of the module.
+ */
+async function isOwnersSpelling(host, name, body, ask) {
+  if (host.id !== "terraform") return answersForExactName(host, name, body);
+  const response = await ask(terraformModuleUrl(name));
+  const module = response.ok ? await readBoundedJson(response) : null;
+  // Without an answer there is nothing to compare: not found is not certain.
+  if (!module) throw new Error("the module's description is unavailable");
+  return (
+    `${module.namespace}/${module.name}/${module.provider}` ===
+    decodeAndValidateNativeCoordinate(host, name)
   );
 }
 
@@ -396,7 +443,17 @@ async function completeNativeDownload(host, name, version, candidate, env) {
       current = new URL(location, current).toString();
       continue;
     }
-    if (!response.ok) return null;
+    if (!response.ok) {
+      if (host.id !== "maven") return null;
+      // Maven Central turns some servers away. Google's copy of it has the same
+      // files, and the client still downloads from Maven Central.
+      response = await fetch(current.replace(MAVEN_CENTRAL, MAVEN_CENTRAL_COPY), {
+        headers: nativeHeaders("application/octet-stream"),
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
+      });
+      if (!response.ok) return null;
+    }
     const hashed = await sizeAndDigest(response);
     return hashed && { ...candidate, url: current, ...hashed };
   }

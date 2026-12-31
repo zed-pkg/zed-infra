@@ -83,6 +83,8 @@ const OTHER_REGISTRIES = new Set([
   "apt", "brew", "conan-center", "crates", "dub", "go-modules", "homebrew", "nimble",
   "powershell-gallery", "pub", "pub-dev", "racket", "shards", "stackage", "swift-package-index",
   "test-pypi", "vcs", "zig",
+  // Languages and runtimes that readers take for a registry.
+  "javascript", "node", "rust", "typescript",
 ]);
 
 /**
@@ -93,6 +95,17 @@ export function isOtherRegistryName(org) {
   if (typeof org !== "string") return false;
   const name = org.toLowerCase().replace(/[-_ .]+/g, "-").replace(/^-|-$/g, "");
   return OTHER_REGISTRIES.has(name) || nativeRegistryFromOrg(name) !== null;
+}
+
+/**
+ * The one accepted spelling of a name, for registries with a rule for it: PyPI
+ * folds case and runs of `-`, `_` and `.`; NuGet, Packagist and JSR fold case.
+ * zed-interfaces has the same rules.
+ */
+export function nativeSpelling(id, coordinate) {
+  if (id === "pypi") return coordinate.toLowerCase().replace(/[-_.]+/g, "-");
+  if (["nuget", "packagist", "jsr"].includes(id)) return coordinate.toLowerCase();
+  return coordinate;
 }
 
 /**

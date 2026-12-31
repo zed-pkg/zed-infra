@@ -38,6 +38,15 @@ export function terraformModuleVersionsUrl(encodedOrLegacy) {
   return `${TERRAFORM_MODULE_BASE}/${encodeURIComponent(module.namespace)}/${encodeURIComponent(module.name)}/${encodeURIComponent(module.system)}/versions`;
 }
 
+/** Describes the module, under the name its owner gave it. */
+export function terraformModuleUrl(encodedOrLegacy) {
+  const module = terraformModuleCoordinate(encodedOrLegacy);
+  return (
+    module &&
+    `${TERRAFORM_MODULE_BASE}/${[module.namespace, module.name, module.system].map(encodeURIComponent).join("/")}`
+  );
+}
+
 export function terraformModuleDownloadUrl(encodedOrLegacy, version) {
   const module = terraformModuleCoordinate(encodedOrLegacy);
   if (!module || !isSafeTerraformVersion(version)) {

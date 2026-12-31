@@ -42,6 +42,9 @@ test("registry proxy lists Terraform module versions through the public module p
 
   globalThis.fetch = async (input) => {
     const url = input instanceof Request ? input.url : String(input);
+    if (url === "https://registry.terraform.io/v1/modules/hashicorp/consul/aws") {
+      return Response.json({ namespace: "hashicorp", name: "consul", provider: "aws" });
+    }
     if (url.startsWith("https://api.zpkg.net/")) {
       return new Response(null, { status: 503 });
     }
@@ -88,6 +91,9 @@ test("registry proxy resolves and hashes a confined Terraform module tarball", a
 
   globalThis.fetch = async (input) => {
     const url = input instanceof Request ? input.url : String(input);
+    if (url === "https://registry.terraform.io/v1/modules/hashicorp/consul/aws") {
+      return Response.json({ namespace: "hashicorp", name: "consul", provider: "aws" });
+    }
     seen.push(url);
     if (url.startsWith("https://api.zpkg.net/")) {
       return new Response(null, { status: 503 });
@@ -146,6 +152,9 @@ test("Terraform providers remain fail-closed and never reach the module API", as
 
   globalThis.fetch = async (input) => {
     const url = input instanceof Request ? input.url : String(input);
+    if (url === "https://registry.terraform.io/v1/modules/hashicorp/consul/aws") {
+      return Response.json({ namespace: "hashicorp", name: "consul", provider: "aws" });
+    }
     seen.push(url);
     if (url.startsWith("https://api.zpkg.net/")) {
       return new Response(null, { status: 503 });
@@ -173,6 +182,9 @@ test("Terraform module fallback rejects arbitrary getter transports before artif
 
   globalThis.fetch = async (input) => {
     const url = input instanceof Request ? input.url : String(input);
+    if (url === "https://registry.terraform.io/v1/modules/hashicorp/consul/aws") {
+      return Response.json({ namespace: "hashicorp", name: "consul", provider: "aws" });
+    }
     seen.push(url);
     if (url.startsWith("https://api.zpkg.net/")) {
       return new Response(null, { status: 503 });

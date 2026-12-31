@@ -51,22 +51,26 @@ test("CPAN dispatcher binds exact MetaCPAN version SHA-256 and size", () => {
   const host = publicNativeHostFromOrg("cpan");
   assert.equal(
     nativePackageMetadataUrl(host, "HTTP-Message"),
-    "https://fastapi.metacpan.org/v1/download_url/HTTP-Message",
+    "https://fastapi.metacpan.org/v1/release/HTTP-Message",
   );
   assert.equal(
     nativeVersionMetadataUrl(host, "HTTP-Message", "6.36"),
-    "https://fastapi.metacpan.org/v1/download_url/HTTP-Message?version=6.36",
+    "https://fastapi.metacpan.org/v1/release/_search?q=distribution%3A%22HTTP-Message%22+AND+version%3A%226.36%22&size=10",
   );
   const body = {
     version: "6.36",
-    release: "HTTP-Message-6.36",
+    authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.36",
     checksum_sha256: "a".repeat(64),
-    size: 12345,
+    stat: { size: 12345 },
     download_url:
       "https://cpan.metacpan.org/authors/id/O/OA/OALDERS/HTTP-Message-6.36.tar.gz",
   };
   assert.equal(isPrivateOrUnpublished(host, body), false);
-  assert.equal(isPrivateOrUnpublished(host, { ...body, size: 0 }), true);
+  assert.equal(isPrivateOrUnpublished(host, { ...body, authorized: false }), true);
+  assert.equal(
+    downloadFromNativeVersion(host, "HTTP-Message", "6.36", { ...body, stat: { size: 0 } }),
+    null,
+  );
   assert.deepEqual(versionsFromNativeBody(host, body), ["6.36"]);
   const download = downloadFromNativeVersion(host, "HTTP-Message", "6.36", body);
   assert.equal(download?.sha256, "a".repeat(64));
