@@ -37,6 +37,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Holds a token that can only change D1, and asks a reviewer first.
+    environment: registry-operator
     steps:
       - name: Require an administrator of this repository
         env:
@@ -60,7 +62,7 @@ jobs:
         working-directory: workers
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_DEPLOY_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_TOKEN }}
           ORG: ${{ inputs.org }}
           GITHUB_LOGIN: ${{ inputs.github_login }}
           GITHUB_PERSON_ID: ${{ inputs.github_id }}

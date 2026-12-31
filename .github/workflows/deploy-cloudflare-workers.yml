@@ -20,6 +20,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Holds the deploy token, and lets only main have it.
+    environment: cloudflare-production
     # Only the steps that talk to Cloudflare get its token. Installing packages
     # and running tests must not see it.
     steps:
