@@ -395,16 +395,8 @@ async function completeNativeDownload(host, name, version, candidate, env) {
       continue;
     }
     if (!response.ok) return null;
-    const declared = Number(response.headers.get("content-length") || 0);
-    if (
-      !Number.isSafeInteger(declared) ||
-      declared <= 0 ||
-      declared > MAX_NATIVE_DIGEST_BYTES
-    ) {
-      return null;
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength !== declared) return null;
+    const bytes = await readBoundedBytes(response);
+    if (!bytes) return null;
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const sha256 = [...new Uint8Array(digest)]
       .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -412,6 +404,36 @@ async function completeNativeDownload(host, name, version, candidate, env) {
     return { ...candidate, url: current, sha256, size: bytes.byteLength };
   }
   return null;
+}
+
+/** The whole body, or null when it is empty, too large or cut short. */
+async function readBoundedBytes(response) {
+  // GitHub makes its archives on request and does not say how long they are.
+  const length = response.headers.get("content-length");
+  const declared = length === null ? null : Number(length);
+  if (declared !== null && !(Number.isSafeInteger(declared) && declared > 0 && declared <= MAX_NATIVE_DIGEST_BYTES)) {
+    await response.body?.cancel();
+    return null;
+  }
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of response.body ?? []) {
+      size += chunk.byteLength;
+      if (size > MAX_NATIVE_DIGEST_BYTES) return null;
+      chunks.push(chunk);
+    }
+  } catch {
+    return null;
+  }
+  if (size === 0 || (declared !== null && size !== declared)) return null;
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes;
 }
 
 function timeout(env, name, fallback) {
