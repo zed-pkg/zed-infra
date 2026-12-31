@@ -25,14 +25,12 @@ deliberately stay dashboard-managed.
 | `auth.zpkg.net` | Accounts and tokens | Custom Domain of the `accounts` Worker, which makes its DNS and TLS. |
 | `cdn.zpkg.net` | Public artifacts | Exact `cdn.zpkg.net/*` Worker Route for `zpkg-cdn`, with a private `zed-pkg-artifacts` binding. **Not** an R2 custom domain or k8s origin. |
 | `org.zpkg.net` | Organization login | Originless `zpkg-org-proxy` Custom Domain. Cloudflare creates DNS and TLS; redirects go only to `https://auth.zpkg.net/`. |
-| `api./registry./web.aws.zpkg.net` | Per-cloud canary/debug | `k8s/overlays/aws` in the app repos |
-| `origin-aws.zpkg.net` | Origin A record, never proxied | Cluster edge node (ORESoftware/k8s-cluster) |
 
 The records of `api`, `registry`, `web`, `app` and `user` are proxied `AAAA`
 records to `100::`, the discard prefix. A Worker route needs a proxied record to
 run on; nothing is ever sent to the address. There is no server or tunnel behind
-these names. The Hetzner records and the tunnel to a workstation were removed on
-2026-12-31.
+these names. The Hetzner and AWS records and the tunnel to a workstation were
+removed on 2026-12-31.
 
 Defaults that already point here: `zed-cli` ships with
 `registry.zpkg.net` (zed-cli#228), and `zed-interfaces`

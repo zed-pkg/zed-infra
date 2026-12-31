@@ -23,15 +23,11 @@ set -euo pipefail
 expected="$(cat <<'TABLE'
 zpkg.net|CNAME|zed-pkg.github.io|false
 www.zpkg.net|CNAME|zed-pkg.github.io|false
-origin-aws.zpkg.net|A|98.90.186.114|false
 api.zpkg.net|AAAA|100::|true
-api.aws.zpkg.net|CNAME|origin-aws.zpkg.net|false
 registry.zpkg.net|AAAA|100::|true
 web.zpkg.net|AAAA|100::|true
 app.zpkg.net|AAAA|100::|true
 user.zpkg.net|AAAA|100::|true
-registry.aws.zpkg.net|CNAME|origin-aws.zpkg.net|false
-web.aws.zpkg.net|CNAME|origin-aws.zpkg.net|false
 zpkg.net|TXT|"v=spf1 -all"|false
 _dmarc.zpkg.net|TXT|"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s"|false
 zpkg.net|MX|.|false

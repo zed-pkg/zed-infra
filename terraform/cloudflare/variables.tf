@@ -21,9 +21,3 @@ variable "marketing_origin" {
   type        = string
   default     = "zed-pkg.github.io"
 }
-
-variable "aws_gateway_ip" {
-  description = "AWS cluster gateway EIP (dd-remote-gateway hostPort; see ORESoftware/k8s-cluster remote/ec2)"
-  type        = string
-  default     = "98.90.186.114"
-}

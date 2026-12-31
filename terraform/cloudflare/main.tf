@@ -93,18 +93,6 @@ resource "cloudflare_dns_record" "www" {
   ttl     = 1
 }
 
-# Origin host of the AWS cluster, always DNS-only (cert-manager HTTP-01 and
-# direct origin reachability depend on it). The IP is the dd-remote-gateway EIP
-# documented in ORESoftware/k8s-cluster.
-resource "cloudflare_dns_record" "origin_aws" {
-  zone_id = var.zone_id
-  name    = "origin-aws.zpkg.net"
-  type    = "A"
-  content = var.aws_gateway_ip
-  proxied = false
-  ttl     = 300
-}
-
 # Hostnames that a Worker route answers. A Worker needs a proxied record to run
 # on, and the address in it is never used: 100:: is the discard prefix.
 resource "cloudflare_dns_record" "api" {
@@ -152,44 +140,7 @@ resource "cloudflare_dns_record" "user" {
   ttl     = 1
 }
 
-# Per-cloud hostnames asserted by the dual-cloud deploy contract
-# (registry.<cloud>.zpkg.net / web.<cloud>.zpkg.net). Always DNS-only:
-# they exist for cert issuance, canaries, and direct-to-cluster debugging.
-resource "cloudflare_dns_record" "api_per_cloud" {
-  for_each = local.cloud_origins
-  zone_id  = var.zone_id
-  name     = "api.${each.key}.zpkg.net"
-  type     = "CNAME"
-  content  = each.value
-  proxied  = false
-  ttl      = 300
-}
-
-resource "cloudflare_dns_record" "registry_per_cloud" {
-  for_each = local.cloud_origins
-  zone_id  = var.zone_id
-  name     = "registry.${each.key}.zpkg.net"
-  type     = "CNAME"
-  content  = each.value
-  proxied  = false
-  ttl      = 300
-}
-
-resource "cloudflare_dns_record" "web_per_cloud" {
-  for_each = local.cloud_origins
-  zone_id  = var.zone_id
-  name     = "web.${each.key}.zpkg.net"
-  type     = "CNAME"
-  content  = each.value
-  proxied  = false
-  ttl      = 300
-}
-
 locals {
-  cloud_origins = {
-    aws = "origin-aws.zpkg.net"
-  }
-
   worker_address = "100::"
 }
 
