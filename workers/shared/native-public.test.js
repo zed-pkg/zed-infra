@@ -13,7 +13,7 @@ import {
   readBoundedJson,
 } from "./native-public.js";
 
-test("production native dispatcher exposes exactly thirteen audited adapters", () => {
+test("production native dispatcher exposes exactly fourteen audited adapters", () => {
   assert.deepEqual(publicNativeFallbackIds().sort(), [
     "clojars",
     "cpan",
@@ -27,6 +27,7 @@ test("production native dispatcher exposes exactly thirteen audited adapters", (
     "nuget",
     "packagist",
     "pypi",
+    "rubygems",
     "terraform",
   ]);
   assert.equal(publicNativeHostFromOrg("clojars")?.id, "clojars");
@@ -36,7 +37,6 @@ test("production native dispatcher exposes exactly thirteen audited adapters", (
   assert.equal(publicNativeHostFromOrg("composer")?.id, "packagist");
   assert.equal(publicNativeHostFromOrg("terraform")?.id, "terraform");
   for (const token of [
-    "rubygems",
     "hex",
     "conan",
     "luarocks",

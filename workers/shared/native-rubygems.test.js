@@ -51,6 +51,7 @@ test("RubyGems staging binds ruby-platform release digest and exact gem URL", ()
     url: "https://rubygems.org/downloads/rack-3.1.0.gem",
     sha256: "a".repeat(64),
     size: 0,
+    format: "tar.gz",
     native_format: "gem",
     published_at: "2026-08-01T00:00:00.000Z",
   });
@@ -78,10 +79,4 @@ test("RubyGems staging rejects alternate platform prerelease digest and path con
   ]) {
     assert.equal(isAllowedRubyGemsDownloadUrl(url, "rack", "3.1.0"), false, url);
   }
-});
-
-test("RubyGems stays a staged native format until shared ArtifactFormat supports gem", () => {
-  const download = rubyGemsDownload(BODY, "rack", "3.1.0");
-  assert.equal(download?.native_format, "gem");
-  assert.equal(Object.prototype.hasOwnProperty.call(download, "format"), false);
 });

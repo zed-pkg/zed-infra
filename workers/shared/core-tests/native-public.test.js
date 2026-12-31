@@ -101,8 +101,8 @@ test("anonymous metadata rejects private, missing, and empty registry responses"
   assert.equal(isPrivateOrUnpublished(pypi, { info: { name: "requests" } }), true);
 
   const maven = publicNativeHostFromOrg("maven");
-  assert.equal(isPrivateOrUnpublished(maven, { response: { docs: [{ v: "1.0.0" }] } }), false);
-  assert.equal(isPrivateOrUnpublished(maven, { response: { docs: [] } }), true);
+  assert.equal(isPrivateOrUnpublished(maven, { maven: { versions: ["1.0.0"] } }), false);
+  assert.equal(isPrivateOrUnpublished(maven, { maven: { versions: [] } }), true);
 
   const nuget = publicNativeHostFromOrg("nuget");
   assert.equal(isPrivateOrUnpublished(nuget, { versions: ["1.0.0"] }), false);
@@ -140,18 +140,9 @@ test("metadata URLs are canonical and coordinates never become arbitrary paths",
 
   const maven = publicNativeHostFromOrg("maven");
   const mavenName = encodeNativeCoordinate("com.google.guava:guava");
-  const mavenPackage = new URL(nativePackageMetadataUrl(maven, mavenName));
-  assert.equal(mavenPackage.origin, "https://search.maven.org");
-  assert.equal(mavenPackage.pathname, "/solrsearch/select");
-  assert.equal(mavenPackage.searchParams.get("q"), 'g:"com.google.guava" AND a:"guava"');
-  assert.equal(mavenPackage.searchParams.get("core"), "gav");
-  assert.equal(mavenPackage.searchParams.get("wt"), "json");
-
-  const mavenVersion = new URL(nativeVersionMetadataUrl(maven, mavenName, "33.4.8-jre"));
-  assert.equal(
-    mavenVersion.searchParams.get("q"),
-    'g:"com.google.guava" AND a:"guava" AND v:"33.4.8-jre" AND p:"jar"',
-  );
+  const mavenList = "https://repo1.maven.org/maven2/com/google/guava/guava/maven-metadata.xml";
+  assert.equal(nativePackageMetadataUrl(maven, mavenName), mavenList);
+  assert.equal(nativeVersionMetadataUrl(maven, mavenName, "33.4.8-jre"), mavenList);
 
   const nuget = publicNativeHostFromOrg("nuget");
   assert.equal(
@@ -424,16 +415,7 @@ test("package metadata exposes only validated installable versions", () => {
   assert.deepEqual(
     versionsFromNativeBody(
       maven,
-      {
-        response: {
-          docs: [
-            { g: "com.google.guava", a: "guava", v: "33.4.8-jre", p: "jar" },
-            { g: "com.google.guava", a: "guava", v: "33.4.7-jre", p: "jar" },
-            { g: "evil", a: "guava", v: "99.0.0", p: "jar" },
-            { g: "com.google.guava", a: "guava", v: "1.0.0", p: "pom" },
-          ],
-        },
-      },
+      { maven: { versions: ["33.4.7-jre", "33.4.8-jre", "33.4.8-jre", "../bad"] } },
       mavenName,
     ),
     ["33.4.8-jre", "33.4.7-jre"],
@@ -519,17 +501,7 @@ test("version candidates stay inside the Rust tar.gz/zip artifact contract", () 
   const maven = publicNativeHostFromOrg("maven");
   const mavenName = encodeNativeCoordinate("com.google.guava:guava");
   const mavenCandidate = downloadFromNativeVersion(maven, mavenName, "33.4.8-jre", {
-    response: {
-      docs: [
-        {
-          g: "com.google.guava",
-          a: "guava",
-          v: "33.4.8-jre",
-          p: "jar",
-          timestamp: 1760000000000,
-        },
-      ],
-    },
+    maven: { versions: ["33.4.8-jre"] },
   });
   assert.equal(mavenCandidate.format, "zip");
 

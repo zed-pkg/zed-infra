@@ -42,7 +42,7 @@ const BODY = {
   },
 };
 
-test("v4 adds only Packagist and Terraform modules beyond production v3", () => {
+test("v4 adds only Packagist, RubyGems and Terraform modules beyond production v3", () => {
   assert.deepEqual(publicNativeFallbackIds().sort(), [
     "clojars",
     "cpan",
@@ -56,6 +56,7 @@ test("v4 adds only Packagist and Terraform modules beyond production v3", () => 
     "nuget",
     "packagist",
     "pypi",
+    "rubygems",
     "terraform",
   ]);
   assert.equal(publicNativeHostFromOrg("packagist")?.id, "packagist");

@@ -22,6 +22,8 @@ const GO_PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/;
 const GO_FIRST_SEGMENT = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 export const MAX_NATIVE_METADATA_BYTES = 1024 * 1024;
 
+const MAVEN_CENTRAL = "https://repo1.maven.org/maven2/";
+
 function activeRegistry(id, metadata, artifactHosts) {
   const catalog = NATIVE_REGISTRIES[id];
   if (!catalog) {
@@ -41,7 +43,7 @@ export const PUBLIC_NATIVE_HOSTS = Object.freeze({
     "static.crates.io",
   ]),
   pypi: activeRegistry("pypi", "https://pypi.org/pypi", ["files.pythonhosted.org"]),
-  maven: activeRegistry("maven", "https://search.maven.org/solrsearch/select", [
+  maven: activeRegistry("maven", MAVEN_CENTRAL, [
     "repo1.maven.org",
   ]),
   nuget: activeRegistry("nuget", "https://api.nuget.org/v3-flatcontainer", [
@@ -132,7 +134,7 @@ export function nativePackageMetadataUrl(host, name) {
     case "pypi":
       return `${host.metadata}/${encodeURIComponent(coordinate)}/json`;
     case "maven":
-      return mavenSearchUrl(host, coordinate, null);
+      return mavenMetadataUrl(coordinate);
     case "nuget":
       return `${host.metadata}/${encodeURIComponent(coordinate.toLowerCase())}/index.json`;
     case "go-proxy": {
@@ -165,7 +167,7 @@ export function nativeVersionMetadataUrl(host, name, version) {
     case "pypi":
       return `${host.metadata}/${encodeURIComponent(coordinate)}/${encodeURIComponent(version)}/json`;
     case "maven":
-      return mavenSearchUrl(host, coordinate, version);
+      return mavenMetadataUrl(coordinate);
     case "nuget":
       return `${host.metadata}/${encodeURIComponent(coordinate.toLowerCase())}/index.json`;
     case "go-proxy": {
@@ -383,7 +385,7 @@ export function isPrivateOrUnpublished(host, body) {
     case "pypi":
       return !body.info || (!body.releases && !Array.isArray(body.urls));
     case "maven":
-      return !Array.isArray(body.response?.docs) || body.response.docs.length === 0;
+      return !body.maven?.versions.length;
     case "nuget":
       return !Array.isArray(body.versions) || body.versions.length === 0;
     case "go-proxy":
@@ -437,6 +439,10 @@ export async function readBoundedJson(response, maxBytes = MAX_NATIVE_METADATA_B
     }
   }
 
+  if (/^(?:text|application)\/xml(?:\s*;|$)/i.test(contentType)) {
+    return mavenListing(new TextDecoder().decode(bytes));
+  }
+
   if (isGoVersionListResponse(response, contentType)) {
     const text = new TextDecoder().decode(bytes);
     const versions = text
@@ -472,7 +478,7 @@ export function versionsFromNativeBody(host, body, name = null) {
         .filter(isSafeNativeVersion)
         .sort(sortVersionsDesc);
     case "maven":
-      return mavenVersions(body, name)
+      return [...new Set(body.maven?.versions ?? [])]
         .filter(isSafeNativeVersion)
         .sort(sortVersionsDesc);
     case "nuget":
@@ -573,19 +579,7 @@ export function downloadFromNativeVersion(host, name, version, body) {
   }
 
   if (host?.id === "maven") {
-    const parts = mavenCoordinate(coordinate);
-    if (!parts) {
-      return null;
-    }
-    const [group, artifact] = parts;
-    const exact = (body.response?.docs || []).find(
-      (row) =>
-        row?.g === group &&
-        row?.a === artifact &&
-        row?.v === version &&
-        row?.p === "jar",
-    );
-    if (!exact) {
+    if (!body.maven?.versions.includes(version)) {
       return null;
     }
     const url = nativeTarballUrls(host, name, version)[0];
@@ -597,9 +591,7 @@ export function downloadFromNativeVersion(host, name, version, body) {
       sha256: "",
       size: 0,
       format: "zip",
-      published_at: Number.isFinite(exact.timestamp)
-        ? new Date(exact.timestamp).toISOString()
-        : null,
+      published_at: null,
     };
   }
 
@@ -725,6 +717,9 @@ function nativeLatestVersion(host, body, versions) {
   }
   if (host?.id === "pypi") {
     candidates.push(body.info?.version);
+  }
+  if (host?.id === "maven") {
+    candidates.push(body.maven?.release);
   }
   for (const candidate of candidates) {
     if (typeof candidate === "string" && versions.includes(candidate)) {
@@ -862,38 +857,19 @@ function mavenGroupPath(group) {
   return group.split(".").map(encodeURIComponent).join("/");
 }
 
-function mavenSearchUrl(host, coordinate, version) {
+/** Maven Central's own list of versions. Its search service is slow, and incomplete. */
+function mavenMetadataUrl(coordinate) {
   const parts = mavenCoordinate(coordinate);
   if (!parts) {
     return null;
   }
   const [group, artifact] = parts;
-  const queryParts = [`g:\"${group}\"`, `a:\"${artifact}\"`];
-  if (version) {
-    queryParts.push(`v:\"${version}\"`, "p:\"jar\"");
-  }
-  const url = new URL(host.metadata);
-  url.searchParams.set("q", queryParts.join(" AND "));
-  url.searchParams.set("core", "gav");
-  url.searchParams.set("rows", "200");
-  url.searchParams.set("wt", "json");
-  return url.toString();
+  return `${MAVEN_CENTRAL}${mavenGroupPath(group)}/${encodeURIComponent(artifact)}/maven-metadata.xml`;
 }
 
-function mavenVersions(body, name) {
-  const coordinate = typeof name === "string" ? nativeCoordinate(PUBLIC_NATIVE_HOSTS.maven, name) : null;
-  const expected = coordinate ? mavenCoordinate(coordinate) : null;
-  return (body.response?.docs || [])
-    .filter((row) => {
-      if (!row || row.p !== "jar" || typeof row.v !== "string") {
-        return false;
-      }
-      if (!expected) {
-        return true;
-      }
-      return row.g === expected[0] && row.a === expected[1];
-    })
-    .map((row) => row.v);
+function mavenListing(xml) {
+  const versions = [...xml.matchAll(/<version>([^<]*)<\/version>/g)].map((match) => match[1].trim());
+  return { maven: { versions, release: /<release>([^<]*)<\/release>/.exec(xml)?.[1].trim() } };
 }
 
 function jsrCompatCoordinate(coordinate) {

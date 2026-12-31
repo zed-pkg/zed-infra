@@ -49,6 +49,7 @@ export function rubyGemsDownload(body, encodedOrLegacy, version) {
     url: `${DOWNLOAD_BASE}/${encodeURIComponent(name)}-${encodeURIComponent(version)}.gem`,
     sha256: release.sha,
     size: 0,
+    format: "tar.gz",
     native_format: "gem",
     published_at: safeTimestamp(release.created_at),
   };

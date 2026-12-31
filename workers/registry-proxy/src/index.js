@@ -42,7 +42,7 @@ import { NonPublicObjectError } from "../../shared/public-visibility.js";
 
 const MAX_NATIVE_DIGEST_BYTES = 32 * 1024 * 1024;
 const MAX_GO_MOD_BYTES = 256 * 1024;
-const MAX_SHORT_NPM_BYTES = 4 * 1024 * 1024;
+const MAX_LONG_LISTING_BYTES = 4 * 1024 * 1024;
 const MAVEN_CENTRAL = "https://repo1.maven.org/maven2/";
 const MAVEN_CENTRAL_COPY = "https://maven-central.storage-download.googleapis.com/maven2/";
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -366,23 +366,21 @@ async function nativePublicFallback(route, env) {
       : nativeVersionMetadataUrl(host, route.name, route.version);
   if (!metadataUrl) return null;
 
-  const ask = (url, accept) =>
-    fetch(url, {
-      headers: nativeHeaders(accept),
-      redirect: "manual",
-      signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
-    });
+  const ask = (url, accept) => askRegistry(env, url, accept);
   const response = await ask(metadataUrl);
   if (response.status === 404 || response.status === 410) {
     return problem(404, "not_found", "no such public package");
   }
   if (statusMeansPrivateOrMissing(response.status) || !response.ok) return null;
-  let body = await readBoundedJson(response);
+  // RubyGems lists every version once for each platform.
+  const limit = host.id === "rubygems" ? MAX_LONG_LISTING_BYTES : undefined;
+  let body = await readBoundedJson(response, limit);
   if (!body && host.id === "npm" && route.kind === "get_package") {
     // npm keeps the readme of every version in the full answer. The short one
     // has all that an install needs.
     const short = await ask(metadataUrl, "application/vnd.npm.install-v1+json");
-    if (short.ok) body = await readBoundedJson(short, MAX_SHORT_NPM_BYTES);
+    if (short.ok) body = await readBoundedJson(short, MAX_LONG_LISTING_BYTES);
+    if (short.ok && !body) body = await namesOfNpmVersions(coordinate, ask);
   }
   if (!body || isPrivateOrUnpublished(host, body)) return null;
   if (!(await isOwnersSpelling(host, route, body, ask))) {
@@ -395,7 +393,7 @@ async function nativePublicFallback(route, env) {
     });
   }
   const candidate = downloadFromNativeVersion(host, route.name, route.version, body);
-  if (!candidate) return null;
+  if (!candidate) return problem(404, "not_found", "no such version, or none that can be installed");
   const download = await completeNativeDownload(
     host,
     route.name,
@@ -404,11 +402,44 @@ async function nativePublicFallback(route, env) {
     env,
   );
   if (!download) return null;
+  if (download.missing) return problem(404, "not_found", "this version has no file to install");
   return jsonResponse(
     toVersionMetadata(host, route.org, route.name, route.version, body, download),
     200,
     { source: `native-${host.id}` },
   );
+}
+
+/**
+ * The versions of a package whose npm answer is too long to read here, such as
+ * `typescript`. jsDelivr lists just their names. What a version is still comes
+ * from npm itself.
+ */
+async function namesOfNpmVersions(coordinate, ask) {
+  const response = await ask(`https://data.jsdelivr.com/v1/package/npm/${coordinate}`);
+  const listing = response.ok ? await readBoundedJson(response) : null;
+  if (!Array.isArray(listing?.versions)) return null;
+  return {
+    "dist-tags": listing.tags,
+    versions: Object.fromEntries(listing.versions.map((version) => [version, {}])),
+  };
+}
+
+/** One request to another registry, or to its copy if it turns us away. */
+async function askRegistry(env, url, accept) {
+  const send = (address) =>
+    fetch(address, {
+      headers: nativeHeaders(accept),
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
+    });
+  const response = await send(url);
+  const turnedAway = [403, 429].includes(response.status) || response.status >= 500;
+  // Google's copy of Maven Central has the same files, and the client still
+  // downloads from Maven Central.
+  return turnedAway && url.startsWith(MAVEN_CENTRAL)
+    ? send(url.replace(MAVEN_CENTRAL, MAVEN_CENTRAL_COPY))
+    : response;
 }
 
 /**
@@ -453,11 +484,7 @@ async function completeNativeDownload(host, name, version, candidate, env) {
     if (!isAllowedNativeDownloadUrl(host, current, name, version, candidate)) return null;
     let response;
     try {
-      response = await fetch(current, {
-        headers: nativeHeaders("application/octet-stream"),
-        redirect: "manual",
-        signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
-      });
+      response = await askRegistry(env, current, "application/octet-stream");
     } catch {
       return null;
     }
@@ -467,20 +494,16 @@ async function completeNativeDownload(host, name, version, candidate, env) {
       current = new URL(location, current).toString();
       continue;
     }
-    if (!response.ok) {
-      const turnedAway = [403, 429].includes(response.status) || response.status >= 500;
-      if (host.id !== "maven" || !turnedAway) return null;
-      // Google's copy of Maven Central has the same files, and the client still
-      // downloads from Maven Central.
-      response = await fetch(current.replace(MAVEN_CENTRAL, MAVEN_CENTRAL_COPY), {
-        headers: nativeHeaders("application/octet-stream"),
-        redirect: "manual",
-        signal: AbortSignal.timeout(timeout(env, "FALLBACK_TIMEOUT_MS", 4000)),
-      });
-      if (!response.ok) return null;
-    }
+    if (response.status === 404 || response.status === 410) return { missing: true };
+    if (!response.ok) return null;
     const hashed = await sizeAndDigest(response);
-    return hashed && { ...candidate, url: current, ...hashed };
+    if (!hashed) return null;
+    // The registry named another hash for this file.
+    if (candidate.sha256 && candidate.sha256 !== hashed.sha256) return null;
+    const changed = Date.parse(response.headers.get("last-modified") ?? "");
+    const published_at =
+      candidate.published_at ?? (changed ? new Date(changed).toISOString() : null);
+    return { ...candidate, url: current, published_at, ...hashed };
   }
   return null;
 }

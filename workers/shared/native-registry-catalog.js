@@ -14,7 +14,7 @@ export const NATIVE_REGISTRIES = Object.freeze({
   npm: registry("npm", ["npm", "npmjs", "npmjs.com"], ["registry.npmjs.org"], "npm"),
   "crates-io": registry("crates-io", ["crates-io", "crates.io", "cargo"], ["crates.io", "static.crates.io"], "cargo"),
   pypi: registry("pypi", ["pypi", "python", "pip", "poetry", "uv"], ["pypi.org", "files.pythonhosted.org"], "python"),
-  maven: registry("maven", ["maven", "maven-central", "gradle", "sbt", "java", "kotlin", "scala"], ["repo1.maven.org", "search.maven.org"], "maven"),
+  maven: registry("maven", ["maven", "maven-central", "gradle", "sbt", "java", "kotlin", "scala"], ["repo1.maven.org"], "maven"),
   nuget: registry("nuget", ["nuget", "dotnet", "csharp", "fsharp"], ["api.nuget.org", "globalcdn.nuget.org"], "nuget"),
   packagist: registry("packagist", ["packagist", "composer", "php"], ["repo.packagist.org", "api.github.com", "github.com", "codeload.github.com"], "composer"),
   rubygems: registry("rubygems", ["rubygems", "gem", "bundler", "ruby"], ["rubygems.org"], "rubygems"),
