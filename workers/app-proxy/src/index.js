@@ -1,5 +1,12 @@
-import { createHostRedirect } from "../../shared/host-redirect.js";
-
-// Until the website for managing packages is here, the sign-in page is the
-// only part of it that exists.
-export default createHostRedirect({ label: "app.zpkg.net", location: "https://auth.zpkg.net/" });
+/**
+ * app.zpkg.net: the website where people manage their packages. The accounts
+ * Worker is the website; this one only holds the address.
+ */
+export default {
+  async fetch(request, env) {
+    const answer = await env.ACCOUNTS.fetch(request);
+    const labelled = new Response(answer.body, answer);
+    labelled.headers.set("x-zed-edge", "app.zpkg.net");
+    return labelled;
+  },
+};

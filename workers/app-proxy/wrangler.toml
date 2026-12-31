@@ -4,8 +4,11 @@ compatibility_date = "2026-08-28"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 
-# Sends people to the sign-in page until the website for managing packages is
-# built here.
+# The website where people manage their packages.
+
+[[services]]
+binding = "ACCOUNTS"
+service = "zpkg-accounts"
 
 [observability]
 enabled = true

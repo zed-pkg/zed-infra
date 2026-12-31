@@ -74,7 +74,11 @@ async function claim(request, env) {
     return answer(status, body);
   }
   const body = await request.json().catch(() => null);
-  const result = await claimOrg(env.DB, principal.userId, body?.slug, (org) => orgIsInUse(env, org));
+  return claimFor(principal.userId, body?.slug, env);
+}
+
+export async function claimFor(userId, slug, env) {
+  const result = await claimOrg(env.DB, userId, slug, (org) => orgIsInUse(env, org));
   if (result.error) {
     return answer(CLAIM_STATUS[result.error], {
       error: result.error,

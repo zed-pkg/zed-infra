@@ -12,7 +12,7 @@ test("root and generic login go to the sign-in page", async () => {
   for (const path of ["/", "/login", "/login?ignored=https://evil.test"]) {
     const response = await worker.fetch(request(path));
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get("location"), "https://auth.zpkg.net/");
+    assert.equal(response.headers.get("location"), "https://app.zpkg.net/orgs");
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("x-zed-edge"), "org.zpkg.net");
   }
@@ -30,7 +30,7 @@ test("short, canonical, and query routes of an organization go there too", async
     assert.equal(response.status, 302);
     assert.equal(
       response.headers.get("location"),
-      "https://auth.zpkg.net/",
+      "https://app.zpkg.net/orgs",
     );
   }
 });

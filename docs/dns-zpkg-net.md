@@ -22,10 +22,10 @@ deliberately stay dashboard-managed.
 | `api.zpkg.net` | The registry's routes, for clients that use this name | Worker `api-proxy`, which hands them to `registry-proxy` |
 | `registry.zpkg.net` | Registry slice only | Worker `registry-proxy`: packages from its own database, and those of 13 other public registries from there. A GitHub repository never answers for a package. |
 | `web.zpkg.net` | Redirect to `app.zpkg.net` | Worker `web-proxy` |
-| `app.zpkg.net` | The one website for managing packages. Until it is here, a redirect to `auth.zpkg.net` | Worker `app-proxy` |
-| `auth.zpkg.net` | Accounts and tokens | Custom Domain of the `accounts` Worker, which makes its DNS and TLS. |
+| `app.zpkg.net` | The one website for managing packages | Worker `app-proxy`, which hands requests to `accounts` |
+| `auth.zpkg.net` | Older address of the website; GitHub returns to it after a sign-in | Custom Domain of the `accounts` Worker, which makes its DNS and TLS. |
 | `cdn.zpkg.net` | Public artifacts | Exact `cdn.zpkg.net/*` Worker Route for `zpkg-cdn`, with a private `zed-pkg-artifacts` binding. **Not** an R2 custom domain or k8s origin. |
-| `org.zpkg.net` | Organization login | Originless `zpkg-org-proxy` Custom Domain. Cloudflare creates DNS and TLS; redirects go only to `https://auth.zpkg.net/`. |
+| `org.zpkg.net` | Organization login | Originless `zpkg-org-proxy` Custom Domain. Cloudflare creates DNS and TLS; redirects go only to `https://app.zpkg.net/orgs`. |
 
 The records of `api`, `registry`, `web`, `app` and `user` are proxied `AAAA`
 records to `100::`, the discard prefix. A Worker route needs a proxied record to

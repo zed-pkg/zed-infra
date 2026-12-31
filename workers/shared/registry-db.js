@@ -398,3 +398,63 @@ export async function accountOverview(db, userId, now = unixNow()) {
   ]);
   return { orgs: orgs.results, tokens: tokens.results };
 }
+
+export const PACKAGES_PER_PAGE = 50;
+
+/** Packages in all orgs of this person, the last changed first. */
+export async function packagesOfUser(db, userId, offset) {
+  const { results } = await db
+    .prepare(
+      `SELECT p.org, p.name, p.description, p.updated_at,
+         (SELECT count(*) FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.removed_at IS NULL) AS versions
+       FROM org_members m JOIN packages p ON p.org = m.org
+       WHERE m.user_id = ? ORDER BY p.updated_at DESC, p.org, p.name LIMIT ? OFFSET ?`,
+    )
+    .bind(userId, PACKAGES_PER_PAGE + 1, offset)
+    .all();
+  return { items: results.slice(0, PACKAGES_PER_PAGE), more: results.length > PACKAGES_PER_PAGE };
+}
+
+/** One package with its last 200 versions, or null unless this person belongs to its org. */
+export async function packageOfUser(db, userId, org, name) {
+  const [found, versions] = await db.batch([
+    db
+      .prepare(
+        `SELECT p.org, p.name, p.description, p.repo_url FROM packages p JOIN org_members m ON m.org = p.org
+         WHERE m.user_id = ? AND p.org = ? AND p.name = ?`,
+      )
+      .bind(userId, org, name),
+    db
+      .prepare(
+        `SELECT v.version, v.size, v.received_at, v.yanked, u.login AS publisher
+         FROM versions v JOIN org_members m ON m.org = v.org LEFT JOIN users u ON u.id = v.published_by
+         WHERE m.user_id = ? AND v.org = ? AND v.name = ? AND v.removed_at IS NULL
+         ORDER BY v.received_at DESC, v.rowid DESC LIMIT 200`,
+      )
+      .bind(userId, org, name),
+  ]);
+  return found.results.length === 1 ? { ...found.results[0], versions: versions.results } : null;
+}
+
+/** An org with its members and latest changes, or null unless this person belongs to it. */
+export async function orgOfUser(db, userId, org) {
+  const belongs = "EXISTS (SELECT 1 FROM org_members WHERE org = ?1 AND user_id = ?2)";
+  const [found, members, activity] = await db.batch([
+    db.prepare(`SELECT slug, id, verified_by FROM orgs WHERE slug = ?1 AND ${belongs}`).bind(org, userId),
+    db
+      .prepare(
+        `SELECT u.login, m.role FROM org_members m JOIN users u ON u.id = m.user_id
+         WHERE m.org = ?1 AND ${belongs} ORDER BY m.role, u.login`,
+      )
+      .bind(org, userId),
+    db
+      .prepare(
+        `SELECT a.at, a.action, a.subject, coalesce(u.login, a.actor) AS actor
+         FROM audit_log a LEFT JOIN users u ON u.id = a.actor
+         WHERE a.org = ?1 AND ${belongs} ORDER BY a.seq DESC LIMIT 50`,
+      )
+      .bind(org, userId),
+  ]);
+  if (found.results.length !== 1) return null;
+  return { ...found.results[0], members: members.results, activity: activity.results };
+}

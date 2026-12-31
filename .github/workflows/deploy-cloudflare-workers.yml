@@ -100,12 +100,13 @@ jobs:
             return "${release_status}"
           }
 
-          deploy_one app-proxy zpkg-app-proxy
           deploy_one user-proxy zpkg-user-proxy
           deploy_one web-proxy zpkg-web-proxy
           deploy_one api-proxy zpkg-api-proxy
           deploy_one registry-proxy zpkg-registry-proxy
+          # The website needs the registry's entry point, and its address the website.
           deploy_one accounts zpkg-accounts
+          deploy_one app-proxy zpkg-app-proxy
           deploy_one registry-backup zpkg-registry-backup
           deploy_one org-proxy zpkg-org-proxy
           deploy_one cdn-proxy zpkg-cdn
@@ -129,7 +130,7 @@ jobs:
           node scripts/sync-worker-secrets.mjs zpkg-registry-proxy
           node scripts/sync-worker-secrets.mjs zpkg-accounts
 
-      - name: Verify that app, web and user send people on
+      - name: Verify the website and the addresses that lead to it
         run: |
           set -euo pipefail
           check() {
@@ -141,9 +142,15 @@ jobs:
             tr -d '\r' < "${headers}" | grep -qix "location: $2"
             echo "$1 sends people to $2"
           }
-          check app.zpkg.net https://auth.zpkg.net/
           check web.zpkg.net https://app.zpkg.net/
           check user.zpkg.net https://app.zpkg.net/
+
+          site="${RUNNER_TEMP}/site"
+          curl -sS --max-time 30 --retry 5 --retry-all-errors -D "${site}.headers" -o "${site}.html" https://app.zpkg.net/
+          grep -qi '^x-zed-edge: app.zpkg.net' "${site}.headers"
+          grep -q 'Sign in with GitHub' "${site}.html"
+          curl -sS --max-time 30 -o /dev/null -D "${site}.headers" https://auth.zpkg.net/
+          tr -d '\r' < "${site}.headers" | grep -qix 'location: https://app.zpkg.net/'
 
       - name: Verify the registry routes on api.zpkg.net and bounded organization login
         run: |
@@ -194,7 +201,7 @@ jobs:
           }
           test "${org_status}" = 302
           grep -qi '^x-zed-edge: org.zpkg.net' "${org_headers}"
-          tr -d '\r' < "${org_headers}" | grep -qx 'location: https://auth.zpkg.net/'
+          tr -d '\r' < "${org_headers}" | grep -qx 'location: https://app.zpkg.net/orgs'
           echo "org.zpkg.net is serving the bounded organization-login redirect"
 
       - name: Verify public registry metadata and CDN bytes through the edge

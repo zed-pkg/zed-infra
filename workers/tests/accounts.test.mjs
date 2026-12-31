@@ -14,6 +14,7 @@ import { crawlModules } from "./crawl-modules.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const OPERATOR = "operator-token-for-tests";
+const SITE = "https://app.zpkg.net";
 const AUTH = "https://auth.zpkg.net";
 const REGISTRY = "https://registry.zpkg.net";
 
@@ -75,7 +76,7 @@ before(async () => {
         {
           ...shared,
           name: "registry",
-          modules: modules("registry-proxy/src/index.js"),
+          modules: modules("registry-proxy/src/entry.js"),
           r2Buckets: { ARTIFACTS: "artifacts" },
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: { EDGE_PUBLISH_ENABLED: "true", EDGE_PUBLISH_TOKEN: OPERATOR, REGISTRY_BACKEND: "edge", ORIGIN_URL: "" },
@@ -84,7 +85,14 @@ before(async () => {
           ...shared,
           name: "accounts",
           modules: modules("accounts/src/index.js"),
-          bindings: { PUBLIC_URL: AUTH, GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret" },
+          serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
+          bindings: { PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret" },
+        },
+        {
+          ...shared,
+          name: "app",
+          modules: modules("app-proxy/src/index.js"),
+          serviceBindings: { ACCOUNTS: "accounts" },
         },
         {
           // Miniflare refuses a foreign Origin header from the test itself, so
@@ -92,7 +100,7 @@ before(async () => {
           name: "browser",
           modules: true,
           compatibilityDate: "2026-08-28",
-          serviceBindings: { ACCOUNTS: "accounts" },
+          serviceBindings: { ACCOUNTS: "app" },
           script: `export default { fetch(request, env) {
             const headers = new Headers(request.headers);
             headers.set("origin", headers.get("x-test-origin"));
@@ -126,9 +134,12 @@ const cookieFrom = (response, name) =>
 
 async function signIn(id, login) {
   profile = { id, login };
-  const started = await call("accounts", `${AUTH}/login`);
-  const state = new URL(started.headers.get("location")).searchParams.get("state");
-  const finished = await call("accounts", `${AUTH}/callback?code=good&state=${state}`, {
+  const started = await call("app", `${SITE}/login`);
+  const github = new URL(started.headers.get("location")).searchParams;
+  assert.equal(github.get("redirect_uri"), `${AUTH}/callback`);
+  const returned = await call("accounts", `${AUTH}/callback?code=good&state=${github.get("state")}&next=https://evil.test`);
+  assert.equal(returned.headers.get("location"), `${SITE}/callback?code=good&state=${github.get("state")}`);
+  const finished = await call("app", returned.headers.get("location"), {
     headers: { cookie: cookieFrom(started, "__Host-zpkg_login") },
   });
   assert.equal(finished.status, 303);
@@ -137,8 +148,8 @@ async function signIn(id, login) {
 
 /** The Origin that a browser sends with a form on our own page. */
 async function formOrigin(cookie) {
-  const policy = (await call("accounts", `${AUTH}/`, { headers: { cookie } })).headers.get("referrer-policy");
-  return policy === "no-referrer" ? "null" : AUTH;
+  const policy = (await call("app", `${SITE}/`, { headers: { cookie } })).headers.get("referrer-policy");
+  return policy === "no-referrer" ? "null" : SITE;
 }
 
 const post = async (path, cookie, fields = {}, origin) => {
@@ -146,7 +157,7 @@ const post = async (path, cookie, fields = {}, origin) => {
   const body = new URLSearchParams(
     Object.entries(fields).flatMap(([name, value]) => [value].flat().map((one) => [name, one])),
   ).toString();
-  return call("browser", `${AUTH}${path}`, {
+  return call("browser", `${SITE}${path}`, {
     method: "POST",
     body,
     headers: {
@@ -357,16 +368,16 @@ test("one-org tokens, revoked tokens and expired tokens are held to their limits
 });
 
 test("sign-in rejects a forged or replayed answer, and forms from other sites", async () => {
-  const started = await call("accounts", `${AUTH}/login`);
+  const started = await call("app", `${SITE}/login`);
   const cookie = cookieFrom(started, "__Host-zpkg_login");
-  assert.equal((await call("accounts", `${AUTH}/callback?code=good&state=forged`, { headers: { cookie } })).status, 400);
-  assert.equal((await call("accounts", `${AUTH}/callback?code=good&state=x`)).status, 400);
+  assert.equal((await call("app", `${SITE}/callback?code=good&state=forged`, { headers: { cookie } })).status, 400);
+  assert.equal((await call("app", `${SITE}/callback?code=good&state=x`)).status, 400);
   const session = await signIn(5, "<b>eve</b>");
   assert.equal((await post("/tokens", session, { name: "x", days: "90" }, "https://evil.example")).status, 403);
-  const home = await (await call("accounts", `${AUTH}/`, { headers: { cookie: session } })).text();
+  const home = await (await call("app", `${SITE}/`, { headers: { cookie: session } })).text();
   assert.ok(!home.includes("<b>eve"));
   await post("/logout", session);
-  assert.match(await (await call("accounts", `${AUTH}/`, { headers: { cookie: session } })).text(), /Sign in to zpkg/);
+  assert.match(await (await call("app", `${SITE}/`, { headers: { cookie: session } })).text(), /Sign in to zpkg/);
 });
 
 test("a renamed GitHub login keeps its account, and its old name gets a new one", async () => {
@@ -471,6 +482,107 @@ test("one account cannot publish without end", async () => {
   assert.deepEqual(await status(publish(token, "kim-co", "p.a", "1.0.1")), [429, "daily_limit"]);
   await db.prepare(`UPDATE versions SET received_at = received_at - 86401 ${mine}`).run();
   assert.equal((await publish(token, "kim-co", "p.a", "1.0.1")).status, 201);
+});
+
+const view = async (path, cookie) => {
+  const response = await call("app", `${SITE}${path}`, { headers: { cookie: cookie ?? "" } });
+  return { status: response.status, headers: response.headers, html: await response.text() };
+};
+
+test("a person claims an org, and withdraws and restores a version on the website", async () => {
+  const ann = await signIn(9001, "site-ann");
+  assert.match((await view("/", ann)).html, /None yet/);
+  const claimed = await post("/orgs", ann, { org: "@site-acme" });
+  assert.equal(claimed.headers.get("location"), "/orgs/site-acme");
+  const token = await tokenFor(ann);
+  assert.equal((await publish(token, "site-acme", "net.http")).status, 201);
+
+  const id = (await db.prepare("SELECT id FROM orgs WHERE slug = 'site-acme'").first()).id;
+  const org = await view("/orgs/site-acme", ann);
+  assert.ok(org.html.includes(`zpkg-verify=${id}`));
+  assert.match(org.html, /site-ann/);
+  assert.match(org.html, /published <code>net.http@1.0.0<\/code>/);
+  assert.match((await view("/", ann)).html, /@site-acme\.net\.http/);
+
+  const fields = { org: "site-acme", name: "net.http", version: "1.0.0" };
+  const read = async () =>
+    (await call("registry", `${REGISTRY}/v1/packages/site-acme/net.http/versions/1.0.0`)).json();
+  for (const [yanked, word] of [["yes", "Restore"], ["no", "Withdraw"]]) {
+    const done = await post("/packages/yank", ann, { ...fields, yanked });
+    assert.equal(done.status, 303);
+    assert.equal(done.headers.get("location"), "/packages/site-acme/net.http");
+    assert.equal((await read()).yanked ?? false, yanked === "yes");
+    assert.ok((await view("/packages/site-acme/net.http", ann)).html.includes(`<button>${word}</button>`));
+  }
+});
+
+test("someone outside the org sees and changes nothing there", async () => {
+  const eve = await signIn(9002, "site-eve");
+  for (const path of ["/orgs/site-acme", "/packages/site-acme/net.http", "/orgs/no-such-org"]) {
+    const { status: code, html } = await view(path, eve);
+    assert.equal(code, 404, path);
+    assert.doesNotMatch(html, /site-ann|zpkg-verify/);
+  }
+  assert.doesNotMatch((await view("/", eve)).html, /site-acme/);
+  const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes" };
+  assert.equal((await post("/packages/yank", eve, fields)).status, 404);
+  assert.equal((await post("/orgs", eve, { org: "site_acme" })).status, 409);
+  const row = await db.prepare("SELECT yanked FROM versions WHERE org = 'site-acme'").first();
+  assert.equal(row.yanked, 0);
+});
+
+test("the website needs a session, and refuses another site's form for every change", async () => {
+  const ann = await signIn(9001, "site-ann");
+  for (const path of ["/orgs", "/orgs/site-acme", "/packages/site-acme/net.http", "/tokens"]) {
+    const { status: code, headers } = await view(path);
+    assert.deepEqual([code, headers.get("location")], [303, "/"], path);
+  }
+  const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout"]) {
+    for (const origin of ["https://evil.test", AUTH, "null"]) {
+      assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
+    }
+  }
+  for (const path of ["/packages/yank", "/orgs"]) {
+    assert.equal((await post(path, "", fields, SITE)).headers.get("location"), "/");
+  }
+  assert.equal((await db.prepare("SELECT yanked FROM versions WHERE org = 'site-acme'").first()).yanked, 0);
+});
+
+test("text from a package or a name cannot become markup", async () => {
+  const ann = await signIn(9001, "site-ann");
+  const bad = '<img src=x onerror="alert(1)">';
+  await db.prepare("UPDATE packages SET description = ?, repo_url = ? WHERE org = 'site-acme'").bind(bad, "javascript:alert(1)").run();
+  await db.prepare("UPDATE users SET login = ? WHERE login = 'site-ann'").bind(bad).run();
+  for (const path of ["/", "/orgs/site-acme", "/packages/site-acme/net.http"]) {
+    const { html, headers } = await view(path, ann);
+    assert.doesNotMatch(html, /<img|javascript:/, path);
+    assert.match(headers.get("content-security-policy"), /default-src 'none'/);
+    assert.equal(headers.get("cache-control"), "no-store");
+  }
+});
+
+test("the older address only leads to the website", async () => {
+  for (const [path, location] of [
+    ["/", `${SITE}/`],
+    ["/tokens?next=https://evil.test", `${SITE}/`],
+    ["/callback?code=a%0d%0ab&state=x", `${SITE}/`],
+    ["/callback?code=abc&state=//evil.test", `${SITE}/`],
+    ["/callback?code=abc&state=x-_1", `${SITE}/callback?code=abc&state=x-_1`],
+  ]) {
+    const response = await call("accounts", `${AUTH}${path}`);
+    assert.deepEqual([response.status, response.headers.get("location")], [303, location], path);
+  }
+});
+
+test("the registry's own addresses do not reach what the website uses", async () => {
+  for (const path of ["/yank", "/claim"]) {
+    const response = await call("registry", `${REGISTRY}${path}`, {
+      method: "POST",
+      body: JSON.stringify({ userId: "x", org: "site-acme", name: "net.http", version: "1.0.0", yanked: true }),
+    });
+    assert.equal(response.status, 404, path);
+  }
 });
 
 test("secrets are stored only as hashes", async () => {

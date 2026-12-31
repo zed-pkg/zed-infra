@@ -57,10 +57,9 @@ test("a registry Worker that fails is a 503, not a crash", async () => {
   assert.equal(response.headers.get("retry-after"), "30");
 });
 
-test("app, web and user only redirect, without the path, query or cookies", async () => {
+test("web and user only redirect, without the path, query or cookies", async () => {
   globalThis.fetch = async () => assert.fail("nothing may be forwarded");
   for (const [name, location] of [
-    ["app", "https://auth.zpkg.net/"],
     ["web", "https://app.zpkg.net/"],
     ["user", "https://app.zpkg.net/"],
   ]) {

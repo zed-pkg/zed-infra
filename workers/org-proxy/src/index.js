@@ -1,5 +1,5 @@
 const ORG_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-const SIGN_IN = "https://auth.zpkg.net/";
+const SIGN_IN = "https://app.zpkg.net/orgs";
 
 export default {
   async fetch(request) {
