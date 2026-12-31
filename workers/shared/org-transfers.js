@@ -11,7 +11,7 @@
  * before it only say why something is refused.
  */
 
-import { MAX_ORGS_PER_USER, orgsHeldBy, provenBy, unixNow } from "./registry-db.js";
+import { MAX_ORGS_PER_USER, memberRole, orgsHeldBy, provenBy, sha256Text, unixNow } from "./registry-db.js";
 
 const DAY = 86400;
 export const APPROVE_SECONDS = 5 * DAY;
@@ -199,4 +199,75 @@ export async function stillMayPublish(db, { userId, tokenId }, org, orgId) {
     .bind(org, orgId, userId, tokenId)
     .first();
   return row !== null;
+}
+
+/** Whether this session began in the last few minutes, for steps a stolen cookie must not be enough for. */
+export async function signedInWithin(db, secret, seconds, now = unixNow()) {
+  if (!secret) return false;
+  const row = await db
+    .prepare("SELECT 1 FROM sessions WHERE token_sha256 = ? AND created_at > ? AND expires_at > ?")
+    .bind(await sha256Text(secret), now - seconds, now)
+    .first();
+  return row !== null;
+}
+
+const DETAILS = `t.id, t.org, t.to_provider, t.to_login, t.started_at, t.expires_at, t.approved_at, t.finish_at, t.ended_at, t.outcome,
+  (SELECT login FROM users WHERE id = t.started_by) AS from_login, ${isReceiver("?1")} AS receiving`;
+/** An owner sees the org's open transfer. The two people of a transfer see it afterwards too. */
+const MAY_SEE = `(${isReceiver("?1")} OR t.started_by = ?1 OR (t.ended_at IS NULL AND ${isOwner("?1", "t.org")}))`;
+/** An unanswered request is over at its deadline, even before the schedule closes it. */
+function present(row, now) {
+  const receiving = row.receiving === 1;
+  const late = row.outcome === null && row.approved_at === null && row.expires_at <= now;
+  return { ...row, receiving, ...(late && { outcome: "expired", ended_at: row.expires_at }) };
+}
+
+/** This person's transfers, the newest first. */
+export async function transfersOf(db, userId, now = unixNow()) {
+  const { results } = await db
+    .prepare(`SELECT ${DETAILS} FROM org_transfers t WHERE ${MAY_SEE} ORDER BY t.started_at DESC, t.rowid DESC LIMIT 50`)
+    .bind(userId)
+    .all();
+  return results.map((row) => present(row, now));
+}
+
+const MAX_NOTICES = 5;
+
+/** Those to tell this person about on every page. */
+export async function noticesFor(db, userId, now = unixNow()) {
+  return (await transfersOf(db, userId, now))
+    .filter(({ outcome, ended_at: ended }) => outcome === null || (outcome === "done" && ended > now - REST_SECONDS))
+    .slice(0, MAX_NOTICES);
+}
+
+/** What an owner would hand over, or null for anybody else. */
+export async function offerOf(db, userId, org) {
+  return (await memberRole(db, userId, org)) === "owner" ? contentsOf(db, org) : null;
+}
+
+async function contentsOf(db, org) {
+  const [packages, members, versions] = await db.batch([
+    db.prepare("SELECT name FROM packages WHERE org = ? ORDER BY name").bind(org),
+    db.prepare("SELECT u.login, m.role FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org = ? ORDER BY m.role, u.login").bind(org),
+    db.prepare("SELECT 1 FROM versions WHERE org = ? LIMIT 1").bind(org),
+  ]);
+  return { org, packages: packages.results.map(({ name }) => name), members: members.results, published: versions.results.length > 0 };
+}
+
+/** One transfer, or null unless this person has to do with it. While it waits for their answer, also what they would get. */
+export async function transferFor(db, userId, id, now = unixNow()) {
+  const row = await db.prepare(`SELECT ${DETAILS} FROM org_transfers t WHERE t.id = ?2 AND ${MAY_SEE}`).bind(userId, id).first();
+  if (!row) return null;
+  const transfer = present(row, now);
+  if (transfer.outcome !== null || !transfer.receiving || transfer.approved_at !== null) return transfer;
+  const [contents, [proof, tokens]] = await Promise.all([
+    contentsOf(db, transfer.org),
+    db.batch([
+      db.prepare(provenBy("?1", "(SELECT collision_key FROM orgs WHERE slug = ?2)", "?3")).bind(userId, transfer.org, now),
+      db
+        .prepare("SELECT name FROM tokens WHERE user_id = ? AND org IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY name")
+        .bind(userId, now),
+    ]),
+  ]);
+  return { ...transfer, ...contents, proven: proof.results.length > 0, tokens: tokens.results.map(({ name }) => name) };
 }

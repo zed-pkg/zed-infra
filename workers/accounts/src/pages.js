@@ -1,6 +1,7 @@
 /** The HTML of app.zpkg.net. No script runs on any page. */
 
 import { collisionKey } from "../../shared/package-segment.js";
+import { notices } from "./transfer-pages.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 
 const TOKEN_DAYS = [30, 90, 365];
@@ -40,10 +41,10 @@ export function page(title, body, { status = 200, cookies = [], user = null } = 
 :root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}
 nav{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin-bottom:2rem}nav form{margin:0 0 0 auto}
 h1{overflow-wrap:anywhere}label{display:block;margin:.75rem 0}form{margin:.5rem 0}td form{margin:0}
-pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.wide{overflow-x:auto}
+pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:1px solid;padding:.5rem 1rem}.wide{overflow-x:auto}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
 input,select,button,.button{font:inherit;padding:.3rem .6rem}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? ""}<h1>${escape(title)}</h1>${body}</html>`,
+</style>${nav ?? ""}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}</html>`,
     { status, headers },
   );
 }
@@ -140,7 +141,7 @@ const claimForm = ({ account }) =>
   `<form method="post" action="/orgs">${hidden({ org: account })}
      <button>Claim @${escape(account)}</button> <span class="note">github.com/${escape(account)}</span></form>`;
 
-export function orgPage(user, org) {
+export function orgPage(user, org, { canTransfer = false } = {}) {
   const members = org.members.map(({ login, role }) => `<tr><td>${escape(login)}</td><td>${escape(role)}</td></tr>`);
   const activity = org.activity.map(
     (row) => `<tr><td>${day(row.at)}</td><td>${escape(row.actor)}</td>
@@ -153,6 +154,7 @@ export function orgPage(user, org) {
      <p>To show that a repository belongs to this organization, add this line to its file
        <code>${escape(CONTROL_FILE)}</code>:</p><pre>${escape(controlLine(org.id))}</pre>
      <h2>Members</h2>${table(["GitHub name", "Role"], members)}
+     ${canTransfer ? `<p><a href="/transfers/new?org=${escape(org.slug)}">Hand this organization to somebody else</a></p>` : ""}
      <h2>Latest changes</h2>${table(["Date", "By", "Change"], activity)}`,
     { user },
   );
@@ -197,6 +199,14 @@ export function newTokenPage(user, secret) {
 const ACTIONS = {
   "org.claim": "claimed the organization",
   "org.give": "gave the organization to its owner",
+  "org.transfer.start": "offered the organization to somebody else",
+  "org.transfer.approve": "agreed to take the organization",
+  "org.transfer.done": "took over the organization",
+  "org.transfer.cancelled": "cancelled the transfer",
+  "org.transfer.declined": "declined the transfer",
+  "org.transfer.stopped": "stopped the transfer",
+  "org.transfer.expired": "got no answer to the transfer in time",
+  "org.transfer.void": "could no longer hand the organization over",
   "token.create": "created a token for this organization",
   "version.publish": "published",
   "version.yank": "withdrew",
@@ -220,15 +230,15 @@ function proofText(proof, org) {
   // The name it had when the org was claimed. The number never changes.
   return `proved with github.com/${escape(org.replaceAll("_", "-"))} (GitHub id ${escape(id)})`;
 }
-const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
+export const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
 const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} kB` : `${(bytes / 1e6).toFixed(1)} MB`);
 
-function hidden(fields) {
+export function hidden(fields) {
   return Object.entries(fields)
     .map(([name, value]) => `<input type="hidden" name="${name}" value="${escape(value)}">`)
     .join("");
 }
 
-function table(heads, rows) {
+export function table(heads, rows) {
   return `<div class="wide"><table><tr>${heads.map((head) => `<th>${head}</th>`).join("")}</tr>${rows.join("")}</table></div>`;
 }

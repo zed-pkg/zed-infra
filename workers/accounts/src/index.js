@@ -17,6 +17,7 @@ import {
   createToken,
   endSession,
   freshProofs,
+  memberRole,
   orgOfUser,
   packageOfUser,
   PACKAGES_PER_PAGE,
@@ -30,6 +31,8 @@ import {
   signIn,
 } from "../../shared/registry-db.js";
 import { isLevel, isPackageCoordinate } from "../../shared/package-segment.js";
+import { finishTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
+import { asOurApp, githubHeaders, githubJson, isAccount } from "./github.js";
 import {
   newTokenPage,
   orgPage,
@@ -43,6 +46,7 @@ import {
   signInPage,
   tokensPage,
 } from "./pages.js";
+import * as transfers from "./transfers.js";
 
 const SESSION_COOKIE = "__Host-zpkg_session";
 const LOGIN_COOKIE = "__Host-zpkg_login";
@@ -50,7 +54,13 @@ const LOGIN_SECONDS = 600;
 const MAX_FORM_BYTES = 4096;
 const MAX_GITHUB_ORG_PAGES = 3;
 /** Where a sign-in may lead: `/login?to=...`. */
-const SIGN_IN_TARGETS = ["orgs", "github-orgs"];
+const SIGN_IN_TARGETS = { orgs: "/orgs", "github-orgs": "/orgs", transfers: "/transfers" };
+/** How long ago somebody may have signed in to give away or take over an org. */
+const RECENT_SECONDS = 600;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** Handing over orgs is off unless this says so. Off also stops transfers that are under way. */
+const transfersOn = (env) => env.TRANSFERS_ENABLED === "true";
 
 export default {
   async fetch(request, env) {
@@ -66,11 +76,17 @@ export default {
     try {
       const user = await sessionUser(env.DB, readCookie(request, SESSION_COOKIE));
       if (route.signedIn && !user) return redirect("/");
+      if (route.transfers && !transfersOn(env)) return notYours(user);
+      if (user && transfersOn(env)) user.notices = await noticesFor(env.DB, user.id);
       return await route.handler({ request, env, url, user, params: route.params });
     } catch (error) {
       console.error("accounts request failed", error);
       return page("Try again shortly", "<p>Something went wrong on our side.</p>", { status: 503 });
     }
+  },
+
+  async scheduled(event, env) {
+    if (transfersOn(env)) console.log(`${await finishTransfers(env.DB)} orgs changed hands`);
   },
 };
 
@@ -96,17 +112,39 @@ const SIGNED_IN = {
   "POST /tokens/revoke": dropToken,
   "POST /packages/yank": yank,
 };
+const TRANSFERS = {
+  "GET /transfers": transfers.list,
+  "GET /transfers/new": transfers.name,
+  "POST /transfers/check": transfers.confirm,
+  "POST /transfers": transfers.start,
+  "POST /transfers/approve": transfers.approve,
+  "POST /transfers/end": transfers.end,
+};
+
+const transferRoute = (handler, params) => ({
+  signedIn: true,
+  transfers: true,
+  params,
+  handler: async (context) =>
+    handler({
+      ...context,
+      form: context.request.method === "POST" ? await readForm(context.request) : null,
+      recent: () => signedInWithin(context.env.DB, readCookie(context.request, SESSION_COOKIE), RECENT_SECONDS),
+    }),
+});
 
 function findRoute(method, pathname) {
   const key = `${method} ${pathname}`;
   if (Object.hasOwn(OPEN, key)) return { handler: OPEN[key], signedIn: false };
   if (Object.hasOwn(SIGNED_IN, key)) return { handler: SIGNED_IN[key], signedIn: true };
+  if (Object.hasOwn(TRANSFERS, key)) return transferRoute(TRANSFERS[key]);
   if (method !== "GET") return null;
   const [, area, org, name, ...rest] = pathname.split("/");
   if (rest.length > 0) return null;
   if (area === "orgs" && name === undefined && isLevel(org)) {
     return { handler: oneOrg, signedIn: true, params: { org } };
   }
+  if (area === "transfers" && name === undefined && UUID.test(org)) return transferRoute(transfers.show, { id: org });
   if (area === "packages" && isPackageCoordinate(org, name)) {
     return { handler: onePackage, signedIn: true, params: { org, name } };
   }
@@ -145,7 +183,9 @@ async function orgs({ env, user }) {
 
 async function oneOrg({ env, user, params }) {
   const found = await orgOfUser(env.DB, user.id, params.org);
-  return found ? orgPage(user, found) : notYours(user);
+  if (!found) return notYours(user);
+  const canTransfer = transfersOn(env) && (await memberRole(env.DB, user.id, params.org)) === "owner";
+  return orgPage(user, found, { canTransfer });
 }
 
 async function claimOrg({ request, env, user }) {
@@ -174,7 +214,8 @@ async function login({ env, url }) {
   }
   const state = randomSecret();
   const verifier = randomSecret();
-  const to = SIGN_IN_TARGETS.find((known) => known === url.searchParams.get("to")) ?? "";
+  const wanted = url.searchParams.get("to") ?? "";
+  const to = Object.hasOwn(SIGN_IN_TARGETS, wanted) ? wanted : "";
   const target = new URL("https://github.com/login/oauth/authorize");
   target.search = new URLSearchParams({
     client_id: env.GITHUB_CLIENT_ID,
@@ -225,7 +266,7 @@ async function finishSignIn(env, token, to, clear) {
     await saveGithubOrgs(env.DB, userId, String(profile.id), owned);
   }
   const session = await createSession(env.DB, userId);
-  return redirect(to ? "/orgs" : "/", [clear, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
+  return redirect(SIGN_IN_TARGETS[to] ?? "/", [clear, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
 }
 
 async function githubToken(env, code, verifier) {
@@ -243,18 +284,10 @@ async function githubToken(env, code, verifier) {
   return typeof exchanged?.access_token === "string" ? exchanged.access_token : null;
 }
 
-const githubHeaders = (authorization) => ({
-  accept: "application/vnd.github+json",
-  authorization,
-  "user-agent": "zpkg-accounts",
-});
-
 async function githubProfile(token) {
   const profile = await githubJson("https://api.github.com/user", { headers: githubHeaders(`Bearer ${token}`) });
   return isAccount(profile) ? profile : null;
 }
-
-const isAccount = (value) => Number.isSafeInteger(value?.id) && typeof value.login === "string";
 
 /** The organizations this person is an owner of, or null when GitHub does not say. */
 async function githubOrgsOwned(token) {
@@ -279,21 +312,11 @@ async function githubOrgsOwned(token) {
  * never use it again, so nobody else should be able to. It is no error if this fails.
  */
 async function giveBack(env, token, what) {
-  const { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = env;
-  await githubJson(`https://api.github.com/applications/${id}/${what}`, {
+  await githubJson(`https://api.github.com/applications/${env.GITHUB_CLIENT_ID}/${what}`, {
     method: "DELETE",
-    headers: githubHeaders(`Basic ${btoa(`${id}:${secret}`)}`),
+    headers: asOurApp(env),
     body: JSON.stringify({ access_token: token }),
   });
-}
-
-async function githubJson(url, init) {
-  try {
-    const response = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(8000) });
-    return response.ok ? await response.json() : null;
-  } catch {
-    return null;
-  }
 }
 
 async function logout({ request, env }) {

@@ -15,6 +15,14 @@ CALLBACK_URL = "https://auth.zpkg.net/callback"
 # The GitHub OAuth app's public id. Sign-in answers 503 while this is empty.
 GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
 
+# Handing an organization to somebody else is off until zed tells people about a
+# new owner. "true" switches on the pages and the schedule below.
+TRANSFERS_ENABLED = "false"
+
+# Completes transfers whose waiting time is over.
+[triggers]
+crons = ["41 * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "zpkg-registry"

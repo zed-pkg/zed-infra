@@ -28,6 +28,8 @@ let memberships = [];
 const givenBack = [];
 /** What each `/owner/repo` says in its verification file. */
 const controlFiles = new Map();
+/** GitHub accounts that can be looked up by name. */
+const people = new Map();
 /** Runs once, while an upload waits for the repository check. */
 let duringUpload = null;
 
@@ -74,6 +76,11 @@ before(async () => {
         const from = (Number(url.searchParams.get("page")) - 1) * 100;
         return Response.json(memberships.slice(from, from + 100));
       }
+      if (url.hostname === "api.github.com" && url.pathname.startsWith("/users/")) {
+        assert.equal(request.headers.get("authorization"), `Basic ${btoa("id:secret")}`);
+        const found = people.get(url.pathname.slice("/users/".length));
+        return Response.json(found ?? {}, { status: found ? 200 : 404 });
+      }
       const what = url.href.match(/^https:\/\/api\.github\.com\/applications\/id\/(token|grant)$/)?.[1];
       if (what && request.method === "DELETE") {
         assert.equal(request.headers.get("authorization"), `Basic ${btoa("id:secret")}`);
@@ -106,7 +113,14 @@ before(async () => {
           name: "accounts",
           modules: modules("accounts/src/index.js"),
           serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
-          bindings: { PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret" },
+          bindings: { PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret", TRANSFERS_ENABLED: "true" },
+        },
+        {
+          ...shared,
+          name: "accounts-as-deployed",
+          modules: modules("accounts/src/index.js"),
+          serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
+          bindings: { PUBLIC_URL: SITE },
         },
         {
           ...shared,
@@ -170,7 +184,7 @@ async function signIn(id, login, to = "") {
     headers: { cookie: cookieFrom(started, "__Host-zpkg_login") },
   });
   assert.equal(finished.status, 303);
-  assert.equal(finished.headers.get("location"), /^\?to=(github-)?orgs$/.test(to) ? "/orgs" : "/");
+  assert.equal(finished.headers.get("location"), ({ "?to=orgs": "/orgs", "?to=github-orgs": "/orgs", "?to=transfers": "/transfers" })[to] ?? "/");
   return cookieFrom(finished, "__Host-zpkg_session");
 }
 
@@ -956,4 +970,90 @@ test("an upload is not stored when the org changes hands meanwhile", async () =>
   assert.deepEqual(await status(publish(token, "slow-sam", "net.http", "1.0.1")), [403, "not_an_org_member"]);
   assert.equal((await call("registry", `${REGISTRY}/v1/packages/slow-sam/net.http/versions/1.0.1`)).status, 404);
   assert.equal((await publish(token, "slow-sam", "net.http", "1.0.2")).status, 201, "the next upload uses the new id");
+});
+
+test("an org is handed to another person on the website", async () => {
+  const get = async (path, cookie) => (await call("app", `${SITE}${path}`, { headers: { cookie } })).text();
+  const age = (login) =>
+    db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = (SELECT id FROM users WHERE login = ?)").bind(login).run();
+  const seller = await signIn(880, "seller");
+  assert.equal((await claim(await tokenFor(seller), "seller")).status, 201);
+  assert.equal((await publish(await tokenFor(seller), "seller", "net.http")).status, 201);
+  assert.match(await get("/orgs/seller", seller), /transfers\/new\?org=seller/);
+  people.set("buyer", { id: 881, login: "buyer", type: "User" });
+  people.set("some-org", { id: 882, login: "some-org", type: "Organization" });
+
+  const text = async (path, cookie, fields) => {
+    const response = await post(path, cookie, fields);
+    return [response.status, response.headers.get("location") ?? (await response.text())];
+  };
+  assert.match((await text("/transfers/check", seller, { org: "seller", login: "some-org" }))[1], /Nobody was found/);
+  const stranger = await signIn(883, "stranger");
+  assert.equal((await text("/transfers/check", stranger, { org: "seller", login: "buyer" }))[0], 403);
+  assert.equal((await text("/transfers", stranger, { org: "seller", login: "buyer", id: "881" }))[0], 409);
+  const [, checked] = await text("/transfers/check", seller, { org: "seller", login: "buyer" });
+  assert.match(checked, /GitHub id 881/);
+  assert.match(checked, /net\.http/);
+  assert.match((await text("/transfers", seller, { org: "seller", login: "buyer", id: "999" }))[1], /Nobody was found/, "the name moved meanwhile");
+  await age("seller");
+  assert.equal((await text("/transfers", seller, { org: "seller", login: "buyer", id: "881" }))[0], 403, "an old session is not enough");
+
+  const again = await signIn(880, "seller");
+  const [started, path] = await text("/transfers", again, { org: "seller", login: "buyer", id: "881" });
+  assert.equal(started, 303);
+  assert.match(path, /^\/transfers\/[0-9a-f-]{36}$/);
+  const id = path.split("/").at(-1);
+  assert.match(await get("/", again), /is offered to/);
+  assert.match(await get(path, stranger), /meant for somebody else/);
+
+  // The buyer signs in here for the first time, and proves the name after the account moved to them.
+  const buyer = await signIn(881, "buyer", "?to=transfers");
+  await tokenFor(buyer, { name: "buyer <laptop>" });
+  assert.match(await get("/", buyer), /seller wants to hand/);
+  assert.doesNotMatch(await get(path, buyer), /action="\/transfers\/approve"/);
+  assert.match((await text("/transfers/approve", buyer, { id }))[1], /First show that the name is yours/);
+  await proveLogin("buyer", "seller");
+  const offer = await get(path, buyer);
+  assert.match(offer, /action="\/transfers\/approve"/);
+  assert.match(offer, /buyer &#60;laptop&#62;/);
+  await age("buyer");
+  assert.equal((await text("/transfers/approve", buyer, { id }))[0], 403);
+  await db.prepare("UPDATE sessions SET created_at = created_at + 601 WHERE user_id = (SELECT id FROM users WHERE login = 'buyer')").run();
+  assert.equal((await text("/transfers/approve", buyer, { id }))[0], 303);
+
+  const schedule = async () =>
+    assert.equal((await (await mf.getWorker("accounts")).scheduled({ scheduledTime: new Date(), cron: "41 * * * *" })).outcome, "ok");
+  await schedule();
+  assert.match(await get("/orgs/seller", again), /Hand this organization/, "still the seller's");
+  await db.prepare("UPDATE org_transfers SET finish_at = unixepoch() WHERE id = ?").bind(id).run();
+  await schedule();
+  assert.match(await get("/orgs/seller", again), /Not found/);
+  assert.match(await get("/orgs/seller", buyer), /took over the organization/);
+  assert.match(await get("/", again), /went from seller to/, "the old owner is told");
+  assert.deepEqual(await status(publish(await tokenFor(again), "seller", "net.http", "1.0.1")), [403, "not_an_org_member"]);
+  assert.equal((await publish(await tokenFor(buyer), "seller", "net.http", "1.0.1")).status, 201);
+});
+
+test("either person can stop a transfer from an old session", async () => {
+  const owner = await signIn(890, "keeper");
+  assert.equal((await claim(await tokenFor(owner), "keeper")).status, 201);
+  people.set("taker", { id: 891, login: "taker", type: "User" });
+  const { headers } = await post("/transfers", owner, { org: "keeper", login: "taker", id: "891" });
+  const id = headers.get("location").split("/").at(-1);
+  const taker = await signIn(891, "taker");
+  await db.prepare("UPDATE sessions SET created_at = 1").run();
+  assert.equal((await post("/transfers/end", taker, { id })).status, 303);
+  assert.equal((await post("/transfers/end", owner, { id })).status, 409);
+  assert.match(await (await call("app", `${SITE}/transfers`, { headers: { cookie: owner } })).text(), /the other person declined/);
+});
+
+test("without the switch there are no transfers", async () => {
+  const cookie = await signIn(895, "early");
+  assert.equal((await claim(await tokenFor(cookie), "early")).status, 201);
+  const get = (path) => call("accounts-as-deployed", `${SITE}${path}`, { headers: { cookie } });
+  assert.equal((await get("/transfers")).status, 404);
+  assert.equal((await get("/transfers/new?org=early")).status, 404);
+  const org = await get("/orgs/early");
+  assert.equal(org.status, 200);
+  assert.doesNotMatch(await org.text(), /transfers/);
 });
