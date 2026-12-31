@@ -22,3 +22,5 @@ export default {
     });
   },
 };
+
+export { site } from "./site.js";

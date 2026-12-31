@@ -6,7 +6,7 @@ workers_dev = false
 
 # Originless organization-login entry point. Cloudflare owns this Custom
 # Domain's DNS and certificate; the Worker performs only bounded redirects to
-# auth.zpkg.net and never proxies a caller-controlled origin or return URL.
+# app.zpkg.net and never proxies a caller-controlled origin or return URL.
 
 [observability]
 enabled = true

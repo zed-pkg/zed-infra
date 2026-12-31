@@ -171,7 +171,7 @@ export async function refuseWrite(principal, env, org, scope) {
 export function refuseScope(scope) {
   return {
     status: 403,
-    body: { error: "token_scope", detail: `this token may not ${scope}; create one that may at https://auth.zpkg.net` },
+    body: { error: "token_scope", detail: `this token may not ${scope}; create one that may at https://app.zpkg.net/tokens` },
   };
 }
 
@@ -823,14 +823,17 @@ async function mirrorToGhcr({ env, route, bytes, digest }) {
  */
 export async function handleEdgeYank(request, env, route) {
   const principal = await authenticate(request, env);
+  // Refuses before it reads the body, and `setYanked` checks again.
   const refusal = await refuseWrite(principal, env, route.org, "yank");
   if (refusal) return refusal;
-  let yanked;
-  try {
-    ({ yanked } = await request.json());
-  } catch {
-    // Falls through to the refusal below.
-  }
+  const body = await request.json().catch(() => null);
+  return setYanked(principal, env, route, body?.yanked);
+}
+
+/** Withdraw or restore a version for someone who may write to its org. */
+export async function setYanked(principal, env, route, yanked) {
+  const refusal = await refuseWrite(principal, env, route.org, "yank");
+  if (refusal) return refusal;
   if (typeof yanked !== "boolean") {
     return { status: 400, body: { error: "invalid_yank", detail: "expected { \"yanked\": true | false }" } };
   }
