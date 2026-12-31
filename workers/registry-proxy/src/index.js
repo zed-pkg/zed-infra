@@ -372,8 +372,8 @@ async function nativePublicFallback(route, env) {
     return problem(404, "not_found", "no such public package");
   }
   if (statusMeansPrivateOrMissing(response.status) || !response.ok) return null;
-  // RubyGems lists every version once for each platform.
-  const limit = host.id === "rubygems" ? MAX_LONG_LISTING_BYTES : undefined;
+  // RubyGems and PyPI describe every file of every version, one per platform.
+  const limit = ["pypi", "rubygems"].includes(host.id) ? MAX_LONG_LISTING_BYTES : undefined;
   let body = await readBoundedJson(response, limit);
   if (!body && host.id === "npm" && route.kind === "get_package") {
     // npm keeps the readme of every version in the full answer. The short one
