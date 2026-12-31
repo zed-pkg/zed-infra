@@ -220,6 +220,20 @@ test("npm artifact fallback is anonymous, bounded, and uses the exact canonical 
   ]);
 });
 
+test("the name of another registry reaches neither R2 nor GitHub", async () => {
+  globalThis.fetch = async (input) => assert.fail(`asked ${input.url || input}`);
+  for (const path of [
+    "/metadata/terraform/tool/index.json",
+    "/metadata/conda-forge/tool/versions/1.0.0.json",
+    "/packages/conda/tool/1.0.0/tool-1.0.0.tar.gz",
+    "/packages/docker/tool/1.0.0/tool-1.0.0.tar.gz",
+  ]) {
+    const { response, store } = await call(path, { objects: { [path.slice(1)]: "{}" } });
+    assert.equal(response.status, 404, path);
+    assert.deepEqual(store.reads, [], path);
+  }
+});
+
 test("native redirects are checked before the next request", async () => {
   const seen = [];
   globalThis.fetch = async (input) => {

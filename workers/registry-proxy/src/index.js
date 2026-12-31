@@ -25,7 +25,7 @@ import {
   toPackageMetadata,
   toVersionMetadata,
 } from "../../shared/native-public.js";
-import { nativeRegistryFromOrg } from "../../shared/native-registry-catalog.js";
+import { isOtherRegistryName } from "../../shared/native-registry-catalog.js";
 import { edgeIsBackend, handleEdgeBackend, publishResponse } from "./edge-backend.js";
 import { NonPublicObjectError } from "../../shared/public-visibility.js";
 
@@ -261,7 +261,7 @@ async function edgeHealth(env) {
 
 async function r2PublishedFallback(route, env) {
   // `npm/x` is the package on npm, whatever this bucket holds.
-  if (!env.ARTIFACTS || nativeRegistryFromOrg(route.org)) return null;
+  if (!env.ARTIFACTS || isOtherRegistryName(route.org)) return null;
   if (route.kind === "get_version") {
     const metadata = await r2VersionMetadata(env, route);
     if (metadata) return jsonResponse(metadata, 200, { source: "edge-r2" });

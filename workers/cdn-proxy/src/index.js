@@ -10,6 +10,7 @@ import {
   nativeTarballUrls,
   publicNativeHostFromOrg,
 } from "../../shared/native-public.js";
+import { isOtherRegistryName } from "../../shared/native-registry-catalog.js";
 import { requirePublicObject, NonPublicObjectError } from "../../shared/public-visibility.js";
 
 const ARTIFACT_KEY = /^artifacts\/[0-9a-f]{64}\.(tar\.gz|zip)$/;
@@ -63,7 +64,12 @@ export default {
     // bucket is private and may eventually contain private coordinate aliases;
     // `/packages/*` and `/github/*` therefore require independent public proof
     // and never become a general R2 read oracle.
-    if (ARTIFACT_KEY.test(parsed.key) || METADATA_KEY.test(parsed.key)) {
+    // Packages of another registry come only from that registry.
+    const metadata = METADATA_KEY.test(parsed.key);
+    if (metadata && isOtherRegistryName(parsed.key.split("/")[1])) {
+      return problem(404, "not_found", "no such public object");
+    }
+    if (ARTIFACT_KEY.test(parsed.key) || metadata) {
       const object = await getR2(env, parsed.key, request);
       if (object) return object;
     }
@@ -173,7 +179,7 @@ async function getGithubPublic(parsed, request, env) {
     return sanitizePublicReleaseFeed(response, request.method);
   }
   if (parsed.kind === "cdn_package_object") {
-    if (publicNativeHostFromOrg(parsed.org)) return null;
+    if (isOtherRegistryName(parsed.org)) return null;
   } else if (parsed.kind !== "cdn_github_object") {
     return null;
   }
