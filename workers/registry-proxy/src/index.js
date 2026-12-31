@@ -53,9 +53,12 @@ export default {
     const decision = classifyRegistryRequest(request.method, url.pathname);
 
     // The state-machine decision precedes every network call. An unknown path
-    // can therefore never become a confused-deputy request to api.zpkg.net.
+    // can therefore never become a confused-deputy request to the origin.
     if (decision.action === REGISTRY_ACTION.DENY_ROUTE) {
-      return problem(404, "not_registry_route", "use api.zpkg.net for non-registry APIs");
+      if (url.pathname === "/" && request.method === "GET" && request.headers.get("accept")?.includes("text/html")) {
+        return forPeople();
+      }
+      return problem(404, "not_registry_route", "this address answers only the registry's own routes");
     }
     if (decision.action === REGISTRY_ACTION.DENY_METHOD) {
       return problem(405, "method_not_allowed", "method is not valid for this registry route", {
@@ -635,6 +638,26 @@ function problem(status, code, message, extraHeaders = {}) {
     source: "edge",
     headers: { ...extraHeaders, ...corsHeaders([]) },
   });
+}
+
+/** Someone opened the machines' address in a browser. */
+function forPeople() {
+  return new Response(
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>zpkg registry</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}</style>
+<h1>zpkg registry</h1><p>Tools such as <code>zed</code> use this address to install and publish packages.
+To manage your packages in a browser, open <a href="https://app.zpkg.net/">app.zpkg.net</a>.</p></html>`,
+    {
+      headers: {
+        "cache-control": "no-store",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "content-type": "text/html; charset=utf-8",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-zed-edge": "registry",
+      },
+    },
+  );
 }
 
 function corsHeaders(allow) {

@@ -7,12 +7,12 @@ cannot: GitHub and *public* native registries as a read-only backup when
 
 | Worker | Hostname | Role |
 | --- | --- | --- |
-| `api-proxy` | `api.zpkg.net` | Full stateful API pass-through. Authentication, authorization, and writes remain origin-owned. Transport and Cloudflare origin failures become typed, cache-disabled 503s; this hostname never substitutes GitHub content for the API. |
+| `api-proxy` | `api.zpkg.net` | The registry's routes, handed to `registry-proxy` over a service binding. Every other path is a 404. |
 | `registry-proxy` | `registry.zpkg.net` | A total `(method, path) -> action` state machine exposes only the current machine-registry routes from `zed-api-server.rs`; `/v1/account/*`, auth, admin, and unknown paths fail before origin I/O. On an origin outage, package/version reads may use public R2 metadata or anonymously proven public npm, crates.io, or GitHub data. Writes stay origin-only except for the explicitly enabled operator public-publication path below. |
 | `cdn-proxy` | `cdn.zpkg.net` | A zone Worker Route is the hostname's public byte boundary. Its private R2 binding exposes only content-addressed artifacts and signed metadata. Coordinate paths never read R2; they require an anonymously successful npm/crates.io or GitHub Release read. |
-| `web-proxy` | `web.zpkg.net` | Alias of `user.zpkg.net`. |
-| `app-proxy` | `app.zpkg.net` | Alias of `user.zpkg.net`; origin failures plus exact `/`, `/login`, and `/signup` origin 404s become a cache-disabled maintenance response while the app routes are unavailable. |
-| `user-proxy` | `user.zpkg.net` | Origin proxy for `zed-web-server.rs` on k8s. |
+| `web-proxy` | `web.zpkg.net` | Redirects to `app.zpkg.net`. |
+| `app-proxy` | `app.zpkg.net` | Redirects to `auth.zpkg.net` until the website for managing packages is here. |
+| `user-proxy` | `user.zpkg.net` | Redirects to `app.zpkg.net`. |
 | `accounts` | `auth.zpkg.net` | Sign in with GitHub; create and revoke registry tokens. Shares the `zpkg-registry` D1 database with `registry-proxy` and has no access to R2. |
 | `org-proxy` | `org.zpkg.net` | Originless Custom Domain for organization login. `/zed-pkg`, `/orgs/zed-pkg`, and `/login?org=zed-pkg` redirect only to `https://auth.zpkg.net/`. Unknown paths and untrusted redirect input fail before I/O. |
 

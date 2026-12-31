@@ -4,15 +4,12 @@ compatibility_date = "2026-09-07"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 
-# Full stateful API route. The Worker does not implement or fall back any API
-# operation; it preserves the k8s origin as the sole auth and write authority
-# and only normalizes origin outages into a typed, cache-disabled 503.
+# The registry's routes, answered by the registry Worker. Everything else is
+# a 404.
 
-[vars]
-# The old API server is off, so every request gets the typed 503 and none is
-# forwarded. Remove this only when that server is back at the DNS target.
-ORIGIN_OFF = "true"
-ORIGIN_TIMEOUT_MS = "8000"
+[[services]]
+binding = "REGISTRY"
+service = "zpkg-registry-proxy"
 
 [observability]
 enabled = true

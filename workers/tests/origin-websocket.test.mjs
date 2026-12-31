@@ -13,8 +13,8 @@ const syntheticHeaders = { origin: "https://app.zpkg.net", cookie: "synthetic=se
 
 // Actual TCP client -> workerd -> actual TCP origin. No deployed bindings,
 // credentials, remote hosts, database, or browser are involved.
-for (const kind of ["api", "app", "user", "web"]) {
-  test(`${kind} Worker preserves real WebSocket framing and origin decisions`, { timeout: 20_000 }, async (t) => {
+{
+  test(`an origin proxy preserves real WebSocket framing and origin decisions`, { timeout: 20_000 }, async (t) => {
     const sockets = new Set();
     const observed = [];
     const server = createServer((_request, response) => {
@@ -56,8 +56,8 @@ for (const kind of ["api", "app", "user", "web"]) {
     // exported converter for the documented scriptPath-style options.
     mf = new Miniflare(convertV4MiniflareOptions({
       workers: [{
-        name: `zpkg-${kind}-proxy`,
-        modules: crawlModules(`${kind}-proxy/src/index.js`).map((path) => ({ type: "ESModule", path: `${root}${path}` })),
+        name: "origin-proxy",
+        modules: crawlModules("tests/origin-proxy-worker.mjs").map((path) => ({ type: "ESModule", path: `${root}${path}` })),
         modulesRoot: root,
         compatibilityDate: "2026-08-28",
         compatibilityFlags: ["nodejs_compat"],
@@ -107,7 +107,7 @@ for (const kind of ["api", "app", "user", "web"]) {
       ["/stall", syntheticHeaders, 503],
     ]) {
       const start = Date.now();
-      const response = await mf.dispatchFetch(`https://${kind}.zpkg.net${path}`, {
+      const response = await mf.dispatchFetch(`https://api.zpkg.net${path}`, {
         headers: { ...headers, upgrade: "websocket" }, redirect: "manual",
       });
       assert.equal(response.status, expected, path);

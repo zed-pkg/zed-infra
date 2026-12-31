@@ -1,43 +1,25 @@
 # zpkg.net public hostnames
 
-| Hostname | Process on the cluster | What it serves |
-| --- | --- | --- |
-| `user.zpkg.net` | `zed-web-server.rs` | Signed-in / per-user UI |
-| `api.zpkg.net` | `zed-api-server.rs` | Full API (auth, org claim, registry, graphs, …); edge-normalized 503 on origin outage, with no content fallback. |
-| `registry.zpkg.net` | same `zed-api-server.rs` | Only the explicit machine-registry method/path table. Account/auth/admin routes are rejected even when they are compatibility routes below `/v1`. |
-| `cdn.zpkg.net` | none (Worker + private R2) | Public content-addressed bytes and signed metadata; anonymously public npm/crates.io/GitHub coordinate fallback. |
-| `auth.zpkg.net` | none (`accounts` Worker) | GitHub sign-in and registry tokens. |
-| `org.zpkg.net` | none (`org-proxy` Worker) | Bounded organization-login redirects to `auth.zpkg.net`; Cloudflare Custom Domain owns DNS and TLS. |
+Cloudflare is the only backend. No server runs behind any of these names.
 
-`web.zpkg.net` and `app.zpkg.net` are aliases of `user.zpkg.net` so existing bookmarks and certs keep working.
+| Hostname | Worker | What it serves |
+| --- | --- | --- |
+| `app.zpkg.net` | `app-proxy` | The one website where people manage packages. Until it is here, a redirect to `auth.zpkg.net`. |
+| `web.zpkg.net`, `user.zpkg.net` | `web-proxy`, `user-proxy` | Redirects to `app.zpkg.net`. `user.zpkg.net/pre-interest` stays with `public-intake`. |
+| `auth.zpkg.net` | `accounts` | GitHub sign-in and registry tokens. |
+| `org.zpkg.net` | `org-proxy` | Organization login: redirects to `auth.zpkg.net`. `org.zpkg.net/quote` belongs to `public-intake`. |
+| `registry.zpkg.net` | `registry-proxy` | For machines: only the registry's own routes. A browser that opens `/` gets a link to `app.zpkg.net`. |
+| `api.zpkg.net` | `api-proxy` | The same routes as `registry.zpkg.net`, handed to `registry-proxy` over a service binding. Every other path is a 404. |
+| `cdn.zpkg.net` | `cdn-proxy` | Public files by their hash, signed metadata, and files of other public registries. |
+
+The redirects are temporary (302), because browsers remember permanent ones,
+and they never pass on a path or a query. An old link can carry a return
+address or a sign-in code.
 
 Organization login accepts `/ORG`, `/orgs/ORG`, or `/login?org=ORG` and sends
 the browser to `https://auth.zpkg.net/`, which lists all of a person's orgs.
-Only a bounded lowercase slug is accepted; caller-controlled origins and return
-URLs are never forwarded.
+Only a bounded lowercase slug is accepted.
 
-DNS for the cluster hosts lives in `terraform/cloudflare`. Ingress lives in
-`k8s/overlays/k8s-cluster/ingress.yaml`. `api-proxy` and `registry-proxy` are
-edge routes in front of their API hostnames; `cdn-proxy` is an exact Worker
-Route on the existing proxied CDN record and never forwards accepted artifact
-paths to that DNS origin. The API also enforces the registry Host boundary so
-a direct-origin request cannot bypass the edge state machine. `org-proxy` is
-an originless Custom Domain and therefore has no Terraform DNS row.
-
-## Promotion order
-
-1. Merge `zed-api-server.rs` PR #46 and publish an immutable API image digest.
-2. Promote that digest with authentication/rate limiting enabled, then prove
-   `api.zpkg.net` and direct `Host: registry.zpkg.net` behavior at the origin.
-3. Deploy `api-proxy` so full-API origin failures are typed and fail closed.
-4. Deploy `registry-proxy`; only then rely on public fallback behavior.
-5. Deploy `cdn-proxy`, which attaches the exact `cdn.zpkg.net/*` zone route.
-6. Deploy `org-proxy`; its Custom Domain creates `org.zpkg.net` DNS and TLS.
-7. Prove `zed-web-server.rs` at the underlying DNS origin, then deploy the
-   `user`, `web`, and `app` route Workers. They fetch the original URL so the
-   public Host reaches the correct Kubernetes Ingress rule.
-
-Do not skip step 1: removing the registry Worker is a normal edge rollback,
-and the API Host guard must keep that rollback from widening the hostname.
-Rollback never makes an R2 bucket public; `zpkg-cdn.alexander-d-mills.workers.dev`
-remains the zone-independent CDN address.
+A merge to `main` that changes `workers/` deploys every Worker. To take a
+Worker back to its previous version, use `wrangler rollback`. No step makes an
+R2 bucket public.

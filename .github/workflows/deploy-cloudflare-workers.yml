@@ -129,49 +129,23 @@ jobs:
           node scripts/sync-worker-secrets.mjs zpkg-registry-proxy
           node scripts/sync-worker-secrets.mjs zpkg-accounts
 
-      - name: Verify the app route no longer leaks the origin placeholder
+      - name: Verify that app, web and user send people on
         run: |
           set -euo pipefail
-          headers="${RUNNER_TEMP}/app-zpkg-net.headers"
-          body="${RUNNER_TEMP}/app-zpkg-net.html"
-
-          timeout --foreground 15s getent ahosts app.zpkg.net >/dev/null || {
-            echo "app.zpkg.net did not resolve within 15 seconds" >&2
-            exit 1
+          check() {
+            local headers="${RUNNER_TEMP}/$1.headers"
+            curl -sS --connect-timeout 5 --max-time 30 \
+              --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 90 \
+              -D "${headers}" -o /dev/null "https://$1/login?next=https://example.com"
+            tr -d '\r' < "${headers}" | grep -qi "^x-zed-edge: $1\$"
+            tr -d '\r' < "${headers}" | grep -qix "location: $2"
+            echo "$1 sends people to $2"
           }
+          check app.zpkg.net https://auth.zpkg.net/
+          check web.zpkg.net https://app.zpkg.net/
+          check user.zpkg.net https://app.zpkg.net/
 
-          status="$(
-            timeout --foreground 120s \
-              curl -sS --connect-timeout 5 --max-time 30 \
-                --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 90 \
-                -H 'Accept: text/html' \
-                -D "${headers}" \
-                -o "${body}" \
-                -w '%{http_code}' \
-                https://app.zpkg.net/
-          )" || {
-            code=$?
-            echo "app.zpkg.net smoke request failed or exceeded the 120-second process deadline (exit ${code})" >&2
-            exit "${code}"
-          }
-
-          case "${status}" in
-            200|301|302|303|307|308)
-              echo "app.zpkg.net origin is serving HTTP ${status}"
-              ;;
-            503)
-              grep -qi '^retry-after: 7200' "${headers}"
-              grep -qi 'come back in about two hours' "${body}"
-              echo "app.zpkg.net is serving the reviewed maintenance fallback"
-              ;;
-            *)
-              echo "app.zpkg.net returned unexpected HTTP ${status}" >&2
-              exit 1
-              ;;
-          esac
-          grep -qi '^x-zed-edge: app.zpkg.net' "${headers}"
-
-      - name: Verify typed API outages and bounded organization login
+      - name: Verify the registry routes on api.zpkg.net and bounded organization login
         run: |
           set -euo pipefail
 
@@ -199,19 +173,10 @@ jobs:
             exit "${code}"
           }
           grep -qi '^x-zed-edge: api.zpkg.net' "${api_headers}"
-          case "${api_status}" in
-            200)
-              echo "api.zpkg.net origin is healthy behind the Worker"
-              ;;
-            503)
-              jq -e '.ok == false and .host == "api.zpkg.net"' "${api_body}" >/dev/null
-              echo "api.zpkg.net is serving the reviewed typed outage response"
-              ;;
-            *)
-              echo "api.zpkg.net returned unexpected HTTP ${api_status}" >&2
-              exit 1
-              ;;
-          esac
+          test "${api_status}" = 200
+          jq -e '.ok == true' "${api_body}" >/dev/null
+          test "$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' https://api.zpkg.net/v1/account/me)" = 404
+          echo "api.zpkg.net answers the registry routes and nothing else"
 
           org_headers="${RUNNER_TEMP}/org-zpkg-net.headers"
           org_status="$(

@@ -5,103 +5,88 @@ import { afterEach, test } from "node:test";
 import worker from "./index.js";
 
 const realFetch = globalThis.fetch;
-
 afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-test("api origin 52x becomes a typed cache-disabled 503", async () => {
-  globalThis.fetch = async () =>
-    new Response("cloudflare origin failure", {
-      status: 502,
-      headers: { "content-type": "text/html" },
-    });
+function registry(reply) {
+  const seen = [];
+  return { seen, REGISTRY: { fetch: async (request) => (seen.push(request), reply()) } };
+}
 
+test("registry routes reach the registry Worker with their token, body and address", async () => {
+  globalThis.fetch = async () => assert.fail("nothing may leave our Workers");
+  const env = registry(() => Response.json({ ok: true }, { status: 201, headers: { "x-zed-edge": "registry", etag: '"a"' } }));
   const response = await worker.fetch(
-    new Request("https://api.zpkg.net/healthz", {
-      headers: { accept: "application/json" },
+    new Request("https://api.zpkg.net/v1/packages/acme/net.http/versions/1.0.0?x=1", {
+      method: "PUT",
+      headers: { authorization: "Bearer opaque", "cf-connecting-ip": "192.0.2.7" },
+      body: "bytes",
     }),
-    { ORIGIN_TIMEOUT_MS: "100" },
+    env,
   );
-
-  assert.equal(response.status, 503);
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
+  const [request] = env.seen;
+  assert.equal(request.url, "https://registry.zpkg.net/v1/packages/acme/net.http/versions/1.0.0?x=1");
+  assert.equal(request.method, "PUT");
+  assert.equal(request.headers.get("authorization"), "Bearer opaque");
+  assert.equal(request.headers.get("cf-connecting-ip"), "192.0.2.7");
+  assert.equal(await request.text(), "bytes");
+  assert.equal(response.status, 201);
   assert.equal(response.headers.get("x-zed-edge"), "api.zpkg.net");
-  assert.deepEqual(await response.json(), {
-    ok: false,
-    host: "api.zpkg.net",
-    origin_status: 502,
-    message:
-      "api.zpkg.net origin is down. Please try again shortly. GitHub Pages (zpkg.net) and GitHub Releases remain available.",
-  });
+  assert.equal(response.headers.get("etag"), '"a"');
 });
 
-test("api keeps the origin authoritative when it responds", async () => {
-  globalThis.fetch = async (request) => {
-    assert.equal(request.url, "https://api.zpkg.net/v1/account/me");
-    assert.equal(request.headers.get("authorization"), "Bearer opaque");
-    return new Response(JSON.stringify({ id: "user-1" }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  };
-
-  const response = await worker.fetch(
-    new Request("https://api.zpkg.net/v1/account/me", {
-      headers: { authorization: "Bearer opaque" },
-    }),
-    { ORIGIN_TIMEOUT_MS: "100" },
-  );
-
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get("x-zed-edge"), "api.zpkg.net");
-  assert.deepEqual(await response.json(), { id: "user-1" });
-});
-
-test("api Wrangler config is an origin-backed route with no workers.dev alias", async () => {
-  const config = await readFile(
-    new URL("../wrangler.toml", import.meta.url),
-    "utf8",
-  );
-  assert.match(config, /workers_dev = false/);
-  assert.match(config, /pattern = "api\.zpkg\.net\/\*"/);
-  assert.match(config, /zone_name = "zpkg\.net"/);
-  assert.doesNotMatch(config, /custom_domain = true/);
-  assert.match(config, /redact_query_string = true/);
-});
-
-test("an api origin that is switched off gets no request at all", async () => {
-  globalThis.fetch = async () => assert.fail("nothing may be forwarded");
-  for (const init of [
-    { headers: { authorization: "Bearer opaque" } },
-    { method: "POST", body: "{}" },
-    { headers: { upgrade: "websocket", connection: "Upgrade" } },
-  ]) {
-    const response = await worker.fetch(new Request("https://api.zpkg.net/v1/account/me", init), { ORIGIN_OFF: "true" });
-    assert.equal(response.status, 503);
-    assert.equal((await response.json()).origin_status, 0);
+test("every other path is a 404 and reaches nothing", async () => {
+  globalThis.fetch = async () => assert.fail("nothing may leave our Workers");
+  const env = registry(() => assert.fail("not a registry route"));
+  for (const path of ["/", "/v1/account/me", "/v1/session/bootstrap", "/auth/sign-in", "/v1/packages/%2e%2e/x"]) {
+    const response = await worker.fetch(
+      new Request(`https://api.zpkg.net${path}`, { headers: { authorization: "Bearer opaque" } }),
+      env,
+    );
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal((await response.json()).error, "not_registry_route");
   }
 });
 
-test("no Worker forwards to the old servers while they are off", async () => {
+test("a registry Worker that fails is a 503, not a crash", async () => {
+  const env = { REGISTRY: { fetch: async () => { throw new Error("down"); } } };
+  const response = await worker.fetch(new Request("https://api.zpkg.net/healthz"), env);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("retry-after"), "30");
+});
+
+test("app, web and user only redirect, without the path, query or cookies", async () => {
+  globalThis.fetch = async () => assert.fail("nothing may be forwarded");
+  for (const [name, location] of [
+    ["app", "https://auth.zpkg.net/"],
+    ["web", "https://app.zpkg.net/"],
+    ["user", "https://app.zpkg.net/"],
+  ]) {
+    const { default: proxy } = await import(`../../${name}-proxy/src/index.js`);
+    for (const path of ["/", "/auth/sign-in?next=https://evil.test&code=secret", "//evil.test"]) {
+      const response = await proxy.fetch(
+        new Request(`https://${name}.zpkg.net${path}`, { headers: { cookie: "session=opaque" } }),
+      );
+      assert.equal(response.status, 302, name);
+      assert.equal(response.headers.get("location"), location);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(response.headers.get("x-zed-edge"), `${name}.zpkg.net`);
+    }
+    const posted = await proxy.fetch(new Request(`https://${name}.zpkg.net/`, { method: "POST", body: "token=x" }));
+    assert.equal(posted.status, 405, name);
+  }
+});
+
+test("no Worker is set up to forward to a server", async () => {
   const config = (name) => readFile(new URL(`../../${name}/wrangler.toml`, import.meta.url), "utf8");
   for (const name of ["api-proxy", "web-proxy", "app-proxy", "user-proxy"]) {
-    assert.match(await config(name), /^ORIGIN_OFF = "true"$/m, name);
+    assert.doesNotMatch(await config(name), /ORIGIN/, name);
+    assert.match(await config(name), /workers_dev = false/);
   }
+  assert.match(await config("api-proxy"), /service = "zpkg-registry-proxy"/);
   assert.match(await config("registry-proxy"), /^ORIGIN_URL = ""$/m);
   assert.match(await config("public-intake"), /^API_ORIGIN = ""$/m);
-});
-
-test("web, app and user answer for themselves while their server is off", async () => {
-  globalThis.fetch = async () => assert.fail("nothing may be forwarded");
-  for (const name of ["web", "app", "user"]) {
-    const { default: proxy } = await import(`../../${name}-proxy/src/index.js`);
-    const response = await proxy.fetch(
-      new Request(`https://${name}.zpkg.net/auth/sign-in`, { headers: { cookie: "session=opaque", accept: "text/html" } }),
-      { ORIGIN_OFF: "true" },
-    );
-    assert.equal(response.status, 503, name);
-    assert.equal(response.headers.get("x-zed-edge"), `${name}.zpkg.net`);
-  }
 });

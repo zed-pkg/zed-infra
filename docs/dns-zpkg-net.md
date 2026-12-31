@@ -18,10 +18,11 @@ deliberately stay dashboard-managed.
 | Hostname | Serves | Backed by |
 | --- | --- | --- |
 | `zpkg.net` (+ `www`) | Marketing site | GitHub Pages (`zed-pkg/zed-pkg.github.io`) |
-| `user.zpkg.net` | Signed-in web UI | Worker `user-proxy` |
-| `api.zpkg.net` | Full JSON API | Worker `api-proxy` |
+| `user.zpkg.net` | Redirect to `app.zpkg.net` | Worker `user-proxy` |
+| `api.zpkg.net` | The registry's routes, for clients that use this name | Worker `api-proxy`, which hands them to `registry-proxy` |
 | `registry.zpkg.net` | Registry slice only | Worker `registry-proxy`: packages from its own database, and those of 13 other public registries from there. A GitHub repository never answers for a package. |
-| `web.zpkg.net` / `app.zpkg.net` | Aliases of `user.zpkg.net` | Workers |
+| `web.zpkg.net` | Redirect to `app.zpkg.net` | Worker `web-proxy` |
+| `app.zpkg.net` | The one website for managing packages. Until it is here, a redirect to `auth.zpkg.net` | Worker `app-proxy` |
 | `auth.zpkg.net` | Accounts and tokens | Custom Domain of the `accounts` Worker, which makes its DNS and TLS. |
 | `cdn.zpkg.net` | Public artifacts | Exact `cdn.zpkg.net/*` Worker Route for `zpkg-cdn`, with a private `zed-pkg-artifacts` binding. **Not** an R2 custom domain or k8s origin. |
 | `org.zpkg.net` | Organization login | Originless `zpkg-org-proxy` Custom Domain. Cloudflare creates DNS and TLS; redirects go only to `https://auth.zpkg.net/`. |
