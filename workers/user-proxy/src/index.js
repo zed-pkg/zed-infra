@@ -1,3 +1,3 @@
-import { createOriginProxy } from "../../shared/origin-proxy.js";
+import { createHostRedirect } from "../../shared/host-redirect.js";
 
-export default createOriginProxy({ label: "user.zpkg.net" });
+export default createHostRedirect({ label: "user.zpkg.net", location: "https://app.zpkg.net/" });
