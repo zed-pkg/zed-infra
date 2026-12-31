@@ -2,29 +2,66 @@ const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,191}$/;
 const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.!_+~-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 
-export const CPAN_METADATA_BASE = "https://fastapi.metacpan.org/v1/download_url";
+export const CPAN_METADATA_BASE = "https://fastapi.metacpan.org/v1/release";
 export const CRAN_METADATA_BASE = "https://cran.r-project.org/web/packages";
 
 export function cpanMetadataUrl(name, version = null) {
   if (!safeSimple(name) || (version !== null && !safeVersion(version))) {
     return null;
   }
-  const url = new URL(`${CPAN_METADATA_BASE}/${encodeURIComponent(name)}`);
-  if (version !== null) {
-    url.searchParams.set("version", version);
+  if (version === null) {
+    return `${CPAN_METADATA_BASE}/${encodeURIComponent(name)}`;
   }
+  const url = new URL(`${CPAN_METADATA_BASE}/_search`);
+  url.searchParams.set(
+    "q",
+    `distribution:"${name}" AND version:"${version}" AND authorized:true AND provides:"${mainModule(name)}"`,
+  );
+  url.searchParams.set("size", "2");
+  url.searchParams.set(
+    "_source",
+    "authorized,checksum_sha256,date,distribution,download_url,name,provides,stat,version",
+  );
   return url.toString();
 }
 
-export function cpanDownload(body, name, requestedVersion) {
-  if (!body || typeof body !== "object" || !safeSimple(name) || !safeVersion(requestedVersion)) {
+/** The module a distribution is named after: `Try::Tiny` for `Try-Tiny`. */
+function mainModule(distribution) {
+  return distribution.replaceAll("-", "::");
+}
+
+/**
+ * The release in an answer: the latest one of a distribution, or the only one
+ * in a search. It must be authorized and provide the module it is named after.
+ * MetaCPAN lists there only what the uploader may release.
+ */
+export function cpanRelease(body) {
+  if (!body || typeof body !== "object") {
     return null;
   }
-  if (body.version !== requestedVersion || !SHA256.test(body.checksum_sha256 || "")) {
+  const rows = body.hits
+    ? (Array.isArray(body.hits.hits) ? body.hits.hits : []).map((hit) => hit?._source)
+    : [body];
+  const releases = rows.filter(
+    (row) =>
+      row?.authorized === true &&
+      typeof row.distribution === "string" &&
+      Array.isArray(row.provides) &&
+      row.provides.includes(mainModule(row.distribution)),
+  );
+  return releases.length === 1 ? releases[0] : null;
+}
+
+export function cpanDownload(answer, name, requestedVersion) {
+  const body = cpanRelease(answer);
+  if (!body || !safeSimple(name) || !safeVersion(requestedVersion)) {
+    return null;
+  }
+  if (body.distribution !== name || body.version !== requestedVersion || !SHA256.test(body.checksum_sha256 || "")) {
     return null;
   }
   const expectedRelease = `${name}-${requestedVersion}`;
-  if (body.release !== expectedRelease || typeof body.download_url !== "string") {
+  if (body.name !== expectedRelease || typeof body.download_url !== "string") {
     return null;
   }
   let url;
@@ -46,7 +83,7 @@ export function cpanDownload(body, name, requestedVersion) {
   ) {
     return null;
   }
-  const size = Number(body.size ?? body.stat?.size ?? 0);
+  const size = Number(body.stat?.size ?? 0);
   if (!Number.isSafeInteger(size) || size <= 0) {
     return null;
   }
@@ -59,8 +96,9 @@ export function cpanDownload(body, name, requestedVersion) {
   };
 }
 
-export function cpanVersions(body) {
-  if (!body || typeof body !== "object" || !safeVersion(body.version)) {
+export function cpanVersions(answer) {
+  const body = cpanRelease(answer);
+  if (!body || !safeVersion(body.version)) {
     return [];
   }
   return [body.version];
@@ -74,7 +112,8 @@ export function cranMetadataUrl(name) {
 }
 
 export function isCranDescriptionResponse(response, contentType) {
-  if (!/^text\/plain(?:\s*;|$)/i.test(contentType || "")) {
+  // CRAN sends this file without a type.
+  if (contentType && !/^text\/plain(?:\s*;|$)/i.test(contentType)) {
     return false;
   }
   if (typeof response?.url !== "string" || !response.url) {

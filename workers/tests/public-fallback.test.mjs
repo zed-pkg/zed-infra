@@ -71,7 +71,10 @@ const megabyte = new Uint8Array(1024 * 1024).fill(7);
 function moduleArchive(t, body) {
   const name = `z1_${Buffer.from("hashicorp/consul/aws").toString("base64url")}`;
   return get(t, `/v1/packages/terraform/${name}/versions/0.1.0`, (request) => {
-    const { hostname } = new URL(request.url);
+    const { hostname, pathname } = new URL(request.url);
+    if (pathname === "/v1/modules/hashicorp/consul/aws") {
+      return Response.json({ namespace: "hashicorp", name: "consul", provider: "aws" });
+    }
     if (hostname === "registry.terraform.io") {
       return new Response(null, {
         status: 204,

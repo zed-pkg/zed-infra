@@ -358,7 +358,7 @@ export function isAllowedNativeDownloadUrl(host, rawUrl, name, version) {
     }
     const slug = compat.slice("@jsr/".length);
     const expected = new RegExp(
-      `^/~/[0-9]+/@jsr/${escapeRegExp(slug)}/${escapeRegExp(version)}\\.tgz$`,
+      `^(?:/~/[0-9]+/@jsr/${escapeRegExp(slug)}/|/@jsr/${escapeRegExp(slug)}/-/${escapeRegExp(slug)}-)${escapeRegExp(version)}\\.tgz$`,
     );
     return expected.test(decodedPath);
   }
@@ -398,14 +398,34 @@ export function isPrivateOrUnpublished(host, body) {
   }
 }
 
+/** The body, or null as soon as it is longer than allowed. */
+export async function readBounded(response, maxBytes) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength;
+    if (size > maxBytes) {
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes;
+}
+
 export async function readBoundedJson(response, maxBytes = MAX_NATIVE_METADATA_BYTES) {
   const contentType = response.headers.get("content-type") || "";
   const declared = Number(response.headers.get("content-length") || 0);
   if (declared > maxBytes) {
     return null;
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > maxBytes) {
+  const bytes = await readBounded(response, maxBytes);
+  if (!bytes) {
     return null;
   }
 
@@ -651,8 +671,22 @@ export function toPackageMetadata(host, org, name, body) {
     latest: nativeLatestVersion(host, body, versions),
     tags: [],
     versions,
+    // Go versions start with a `v`, which is not semver to zed.
+    ...(host.id === "go-proxy" ? { version_scheme: "opaque" } : {}),
     native_host: host.id,
   };
+}
+
+/**
+ * Whether the answer is about the package under exactly this name.
+ *
+ * crates.io answers for `serde-json` with `serde_json`. The registry must have
+ * one name for one package, so only the owner's spelling counts.
+ */
+export function answersForExactName(host, name, body) {
+  if (host.id !== "crates-io") return true;
+  const coordinate = nativeCoordinate(host, name);
+  return (body.version?.crate ?? body.crate?.id) === coordinate;
 }
 
 export function toVersionMetadata(host, org, name, version, body, download) {
