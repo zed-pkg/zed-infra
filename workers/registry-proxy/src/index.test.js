@@ -171,6 +171,25 @@ test("a copy at the edge answers in an outage, and never after the registry says
   }
 });
 
+test("a copy at the edge never answers for a package of another registry", async () => {
+  const ARTIFACTS = {
+    get: async () => assert.fail("read the bucket"),
+    head: async () => assert.fail("read the bucket"),
+    list: async () => assert.fail("read the bucket"),
+  };
+  globalThis.fetch = async () => new Response("{}", { status: 503 });
+  for (const org of ["npm", "terraform", "cran", "conda-forge", "conda_forge"]) {
+    for (const REGISTRY_BACKEND of [undefined, "edge"]) {
+      const response = await worker.fetch(request(`/v1/packages/${org}/data.table/versions/1.0.0`), {
+        ORIGIN_URL: "",
+        REGISTRY_BACKEND,
+        ARTIFACTS,
+      });
+      assert.notEqual(response.status, 200, org);
+    }
+  }
+});
+
 test("while the Workers are the backend, a file by hash comes from the CDN alone", async () => {
   const sha256 = "a".repeat(64);
   globalThis.fetch = async (input) => assert.fail(`asked ${input.url || input}`);
