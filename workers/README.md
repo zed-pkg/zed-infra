@@ -14,7 +14,7 @@ cannot: GitHub and *public* native registries as a read-only backup when
 | `app-proxy` | `app.zpkg.net` | Alias of `user.zpkg.net`; origin failures plus exact `/`, `/login`, and `/signup` origin 404s become a cache-disabled maintenance response while the app routes are unavailable. |
 | `user-proxy` | `user.zpkg.net` | Origin proxy for `zed-web-server.rs` on k8s. |
 | `accounts` | `auth.zpkg.net` | Sign in with GitHub; create and revoke registry tokens. Shares the `zpkg-registry` D1 database with `registry-proxy` and has no access to R2. |
-| `org-proxy` | `org.zpkg.net` | Originless Custom Domain for organization login. `/zed-pkg`, `/orgs/zed-pkg`, and `/login?org=zed-pkg` redirect only to the fixed app sign-in origin with a validated local return path. Unknown paths and untrusted redirect input fail before I/O. |
+| `org-proxy` | `org.zpkg.net` | Originless Custom Domain for organization login. `/zed-pkg`, `/orgs/zed-pkg`, and `/login?org=zed-pkg` redirect only to `https://auth.zpkg.net/`. Unknown paths and untrusted redirect input fail before I/O. |
 
 `cdn.zpkg.net` uses its existing proxied DNS record plus the exact
 `cdn.zpkg.net/*` Worker Route declared in `cdn-proxy/wrangler.toml`. The R2

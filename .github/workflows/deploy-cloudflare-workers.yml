@@ -229,7 +229,7 @@ jobs:
           }
           test "${org_status}" = 302
           grep -qi '^x-zed-edge: org.zpkg.net' "${org_headers}"
-          grep -q '^location: https://app.zpkg.net/auth/sign-in?return_to=%2Forgs%2Fzed-pkg-test' "${org_headers}"
+          tr -d '\r' < "${org_headers}" | grep -qx 'location: https://auth.zpkg.net/'
           echo "org.zpkg.net is serving the bounded organization-login redirect"
 
       - name: Verify public registry metadata and CDN bytes through the edge
