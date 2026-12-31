@@ -135,7 +135,14 @@ async function signIn(id, login) {
   return cookieFrom(finished, "__Host-zpkg_session");
 }
 
-const post = (path, cookie, fields = {}, origin = AUTH) => {
+/** The Origin that a browser sends with a form on our own page. */
+async function formOrigin(cookie) {
+  const policy = (await call("accounts", `${AUTH}/`, { headers: { cookie } })).headers.get("referrer-policy");
+  return policy === "no-referrer" ? "null" : AUTH;
+}
+
+const post = async (path, cookie, fields = {}, origin) => {
+  origin ??= await formOrigin(cookie);
   const body = new URLSearchParams(
     Object.entries(fields).flatMap(([name, value]) => [value].flat().map((one) => [name, one])),
   ).toString();
