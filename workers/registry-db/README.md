@@ -18,7 +18,9 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 ## Orgs
 
-An org goes to the first person who claims it and shows as unverified. `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts and top-level domains. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
+The org `foo` belongs to github.com/foo. Signing in with that account is the proof, and it is good for an hour; `account_proofs` holds it. `orgs.verified_by` keeps the account's permanent id. A person who renames or deletes the account later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
+
+ `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts, and top-level domains (`shared/top-level-domains.js`), because `@com.acme.http` would read as a package of acme.com's owner. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
 
 To give a reserved name, or an org with older packages, to a person who has signed in, an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
 
@@ -48,7 +50,7 @@ aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<a
 
 ## Backups
 
-`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions` and `account_proofs`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
 
 To restore, create a new database, apply the migrations, and then:
 

@@ -8,9 +8,12 @@
 
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { collisionKey, isLevel, splitPackageSegment } from "./package-segment.js";
+import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
 export const SESSION_SECONDS = 14 * 24 * 3600;
+/** How long after signing in a person may claim with that proof. */
+export const PROOF_SECONDS = 3600;
 export const MAX_TOKEN_DAYS = 365;
 export const MAX_ACTIVE_TOKENS = 50;
 export const MAX_ORGS_PER_USER = 10;
@@ -21,22 +24,22 @@ export const TOKEN_SCOPES = ["upload", "yank", "claim"];
 
 /**
  * Names that would read as ours, as a toolchain library, as a package manager,
- * as a well-known host, or as a top-level domain. Every two-letter
- * name is reserved too, because each could be a country's domain. The names
- * of other registries are in `isOtherRegistryName`.
+ * or as a well-known host. Every two-letter name is reserved too, because each
+ * could be a country's domain. The names of other registries are in
+ * `isOtherRegistryName`, and domain endings in `TOP_LEVEL_DOMAINS`.
  */
 const RESERVED_ORGS = new Set([
   "admin", "alloc", "api", "atto", "atto-lang", "attolang", "cargo", "core", "crates", "crates-io",
   "go", "maven", "npm", "nuget", "official", "ores", "pip", "pypi", "root", "rubygems", "std",
   "support", "system", "zed", "zed-pkg", "zpkg", "zpkg-net",
   "bitbucket", "cloudflare", "codeberg", "docker", "github", "gitlab", "google", "sourceforge",
-  "app", "arpa", "biz", "cloud", "com", "dev", "edu", "gov", "info", "int", "localhost", "mil",
-  "mobi", "name", "net", "online", "org", "pro", "site", "tech", "www", "xyz",
+  "localhost", "www",
 ]);
 
 function isReservedOrg(key) {
   const name = key.replace(/-+/g, "-").replace(/-$/, "");
-  return name.length <= 2 || RESERVED_ORGS.has(name) || isOtherRegistryName(name);
+  return name.length <= 2 || RESERVED_ORGS.has(name) || isOtherRegistryName(name)
+    || TOP_LEVEL_DOMAINS.has(name) || key.startsWith("xn--");
 }
 
 export const unixNow = () => Math.floor(Date.now() / 1000);
@@ -89,6 +92,14 @@ export async function signIn(db, { provider, subject, login }, now = unixNow()) 
   }
   if (user.disabled_at !== null) return null;
   await db.batch([
+    db.prepare("DELETE FROM account_proofs WHERE expires_at <= ?").bind(now),
+    // Only the name from this sign-in counts, so a renamed account loses the old one.
+    db
+      .prepare(
+        `INSERT INTO account_proofs (user_id, provider, subject, account, expires_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO UPDATE SET account = excluded.account, expires_at = excluded.expires_at`,
+      )
+      .bind(user.id, provider, subject, login.toLowerCase(), now + PROOF_SECONDS),
     db.prepare("UPDATE users SET login = ? WHERE id = ?").bind(login, user.id),
     db
       .prepare("UPDATE identities SET login = ? WHERE provider = ? AND subject = ?")
@@ -197,8 +208,21 @@ export async function orgId(db, org) {
   return (await db.prepare("SELECT id FROM orgs WHERE slug = ?").bind(org).first())?.id ?? null;
 }
 
+/** The accounts this person has just proved, as `{ provider, account }`. */
+export async function freshProofs(db, userId, now = unixNow()) {
+  const { results } = await db
+    .prepare("SELECT provider, account FROM account_proofs WHERE user_id = ? AND expires_at > ? ORDER BY account")
+    .bind(userId, now)
+    .all();
+  return results;
+}
+
 /**
- * Claim an org: first come, first served.
+ * Claim an org. `foo` belongs to github.com/foo, so it takes a fresh proof of
+ * that account. `foo_bar` belongs to github.com/foo-bar, because GitHub names
+ * have no `_`. The org stays with its owner when the GitHub account is
+ * renamed or deleted later: whoever has the name next must not get the
+ * packages. `verified_by` keeps the account's permanent id.
  *
  * `hasPackages(org)` reports packages that predate accounts. Such an org has a
  * real owner whom D1 does not know, so a stranger must not be able to take it.
@@ -218,11 +242,18 @@ export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
     return { error: "org_taken", slug: existing.slug };
   }
   if (await hasPackages(org)) return { error: "org_has_packages" };
+  // Checked again by the insert, which has the last word.
+  const mine = await freshProofs(db, userId, now);
+  if (!mine.some(({ provider, account }) => provider === "github" && account === key)) {
+    return { error: "org_unproven" };
+  }
   const [inserted] = await db.batch([
     db
       .prepare(
-        `INSERT INTO orgs (slug, collision_key, created_by, created_at, id)
-         SELECT ?1, ?2, ?3, ?4, ?6 WHERE (SELECT count(*) FROM orgs WHERE created_by = ?3) < ?5
+        `INSERT INTO orgs (slug, collision_key, created_by, created_at, id, verified_by)
+         SELECT ?1, ?2, ?3, ?4, ?6, provider || ':' || subject FROM account_proofs
+         WHERE user_id = ?3 AND provider = 'github' AND account = ?2 AND expires_at > ?4
+           AND (SELECT count(*) FROM orgs WHERE created_by = ?3) < ?5
          ON CONFLICT DO NOTHING`,
       )
       .bind(org, key, userId, now, MAX_ORGS_PER_USER, crypto.randomUUID()),

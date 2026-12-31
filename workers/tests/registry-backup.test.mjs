@@ -62,11 +62,11 @@ async function runSchedule(time) {
   assert.equal(outcome, "ok");
 }
 
-test("every table is copied, apart from sessions", async () => {
+test("every table is copied, apart from sessions and proofs", async () => {
   const { results } = await db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf_%' ESCAPE '\\'")
     .all();
-  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "sessions"].sort());
+  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "sessions"].sort());
 });
 
 test("a backup restores into an empty database", async () => {

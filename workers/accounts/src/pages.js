@@ -101,23 +101,31 @@ export function packagePage(user, found) {
   );
 }
 
-export function orgsPage(user, orgs) {
+export function orgsPage(user, orgs, proofs) {
   const rows = orgs.map(
     ({ org, role, verified_by: proof }) =>
-      `<tr><td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td>${escape(role)}</td><td>${proofText(proof)}</td></tr>`,
+      `<tr><td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
   );
   return page(
     "Your organizations",
     `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
      <h2>Claim an organization</h2>
      <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.
-       The first person to claim a name gets it. Names of other package registries and a few of our own are reserved.</p>
-     <form method="post" action="/orgs">
-       <label>Name <input name="org" required maxlength="64" autocapitalize="none" placeholder="acme"></label>
-       <button>Claim</button></form>`,
+       The name <code>acme</code> belongs to the GitHub account <code>github.com/acme</code>, and nobody else can claim it.
+       Names of other package registries, domain endings and a few of our own are reserved.</p>
+     ${
+       proofs.length
+         ? `<p>You have proved these accounts:</p>${proofs.map(claimForm).join("")}`
+         : `<p>To claim a name, first show again that the account is yours.</p>
+            <p><a class="button" href="/login?to=orgs">Connect GitHub</a></p>`
+     }`,
     { user },
   );
 }
+
+const claimForm = ({ account }) =>
+  `<form method="post" action="/orgs">${hidden({ org: account })}
+     <button>Claim @${escape(account)}</button> <span class="note">github.com/${escape(account)}</span></form>`;
 
 export function orgPage(user, org) {
   const members = org.members.map(({ login, role }) => `<tr><td>${escape(login)}</td><td>${escape(role)}</td></tr>`);
@@ -127,7 +135,7 @@ export function orgPage(user, org) {
   );
   return page(
     `@${org.slug}`,
-    `<p>Ownership: ${proofText(org.verified_by)}</p>
+    `<p>Ownership: ${proofText(org.verified_by, org.slug)}</p>
      <h2>Publish from a GitHub repository</h2>
      <p>To show that a repository belongs to this organization, add this line to its file
        <code>${escape(CONTROL_FILE)}</code>:</p><pre>${escape(controlLine(org.id))}</pre>
@@ -191,7 +199,14 @@ export function packageHref(org, name) {
   return `/packages/${encodeURIComponent(org)}/${encodeURIComponent(name)}`;
 }
 
-const proofText = (proof) => (proof ? `verified by ${escape(proof)}` : "not verified");
+function proofText(proof, org) {
+  if (!proof) return "not verified";
+  if (proof === "operator") return "given by the registry operator";
+  const [provider, id] = proof.split(":");
+  if (provider !== "github") return `verified by ${escape(proof)}`;
+  // The name it had when the org was claimed. The number never changes.
+  return `proved with github.com/${escape(org.replaceAll("_", "-"))} (GitHub id ${escape(id)})`;
+}
 const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
 const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} kB` : `${(bytes / 1e6).toFixed(1)} MB`);
 

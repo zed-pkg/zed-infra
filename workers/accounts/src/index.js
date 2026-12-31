@@ -15,6 +15,7 @@ import {
   createSession,
   createToken,
   endSession,
+  freshProofs,
   orgOfUser,
   packageOfUser,
   PACKAGES_PER_PAGE,
@@ -130,7 +131,11 @@ async function yank({ request, env, user }) {
 }
 
 async function orgs({ env, user }) {
-  return orgsPage(user, (await accountOverview(env.DB, user.id)).orgs);
+  const [{ orgs: held }, proofs] = await Promise.all([
+    accountOverview(env.DB, user.id),
+    freshProofs(env.DB, user.id),
+  ]);
+  return orgsPage(user, held, proofs);
 }
 
 async function oneOrg({ env, user, params }) {
@@ -158,7 +163,7 @@ function notYours(user) {
   return problem("Not found", "It does not exist, or it belongs to an organization that you are not in.", "/", user, 404);
 }
 
-async function login({ env }) {
+async function login({ env, url }) {
   if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
     return page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
   }
@@ -172,11 +177,11 @@ async function login({ env }) {
     code_challenge: hexToBase64Url(await sha256Text(verifier)),
     code_challenge_method: "S256",
   }).toString();
-  return redirect(target.href, [cookie(LOGIN_COOKIE, `${state}.${verifier}`, LOGIN_SECONDS)]);
+  return redirect(target.href, [cookie(LOGIN_COOKIE, `${state}.${verifier}.${url.searchParams.get("to") === "orgs" ? "orgs" : ""}`, LOGIN_SECONDS)]);
 }
 
 async function callback({ request, env, url }) {
-  const [state, verifier] = (readCookie(request, LOGIN_COOKIE) ?? "").split(".");
+  const [state, verifier, next] = (readCookie(request, LOGIN_COOKIE) ?? "").split(".");
   const code = url.searchParams.get("code");
   const clear = cookie(LOGIN_COOKIE, "", 0);
   if (!state || !verifier || !code || url.searchParams.get("state") !== state) {
@@ -189,7 +194,7 @@ async function callback({ request, env, url }) {
   const userId = await signIn(env.DB, { provider: "github", subject: String(profile.id), login: profile.login });
   if (!userId) return page("This account is disabled", "<p>Contact the registry operator.</p>", { status: 403, cookies: [clear] });
   const session = await createSession(env.DB, userId);
-  return redirect("/", [clear, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
+  return redirect(next === "orgs" ? "/orgs" : "/", [clear, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
 }
 
 async function githubProfile(env, code, verifier) {

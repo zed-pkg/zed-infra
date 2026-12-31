@@ -140,9 +140,9 @@ const cookieFrom = (response, name) =>
     .find((value) => value.startsWith(`${name}=`))
     ?.split(";")[0];
 
-async function signIn(id, login) {
+async function signIn(id, login, to = "") {
   profile = { id, login };
-  const started = await call("app", `${SITE}/login`);
+  const started = await call("app", `${SITE}/login${to}`);
   const github = new URL(started.headers.get("location")).searchParams;
   assert.equal(github.get("redirect_uri"), `${AUTH}/callback`);
   const returned = await call("accounts", `${AUTH}/callback?code=good&state=${github.get("state")}&next=https://evil.test`);
@@ -151,6 +151,7 @@ async function signIn(id, login) {
     headers: { cookie: cookieFrom(started, "__Host-zpkg_login") },
   });
   assert.equal(finished.status, 303);
+  assert.equal(finished.headers.get("location"), to === "?to=orgs" ? "/orgs" : "/");
   return cookieFrom(finished, "__Host-zpkg_session");
 }
 
@@ -184,7 +185,24 @@ async function tokenFor(cookie, fields = {}) {
   return (await response.text()).match(/zpkg_[\w-]+/)?.[0];
 }
 
-const claim = (token, slug) =>
+/** As if the person had just signed in with the GitHub account that `slug` belongs to. */
+const prove = (where, value, slug) =>
+  db
+    .prepare(
+      `INSERT OR REPLACE INTO account_proofs (user_id, provider, subject, account, expires_at)
+       SELECT u.id, 'github', 'for-' || ?2, ?2, unixepoch() + 60 FROM users u WHERE u.id = (${where})`,
+    )
+    .bind(value, slug.replaceAll("_", "-"))
+    .run();
+const proveLogin = (login, slug) => prove("SELECT id FROM users WHERE login = ?1", login, slug);
+
+async function claim(token, slug) {
+  const hash = createHash("sha256").update(token).digest("hex");
+  await prove("SELECT user_id FROM tokens WHERE token_sha256 = ?1", hash, slug);
+  return claimOnly(token, slug);
+}
+
+const claimOnly = (token, slug) =>
   call("registry", `${REGISTRY}/v1/orgs`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}` },
@@ -353,7 +371,7 @@ test("an operator gives a reserved name to a person who has signed in", async ()
   const entries = async () => (await db.prepare("SELECT actor, action FROM audit_log WHERE org = 'ores'").all()).results;
   assert.deepEqual(await entries(), [{ actor: "operator:op", action: "org.give" }]);
   const page = await view("/orgs/ores", await signIn(77, "gail"));
-  assert.match(page.html, /Ownership: verified by operator/);
+  assert.match(page.html, /Ownership: given by the registry operator/);
 
   // A second gift changes nothing, for the same person or another one.
   assert.match(await why("ores", "78"), /already has members/);
@@ -407,6 +425,56 @@ test("an org with another registry's name can neither publish nor be listed", as
   ]);
   assert.deepEqual((await search()).items, []);
   assert.ok(!(await changes()).includes("terraform"));
+});
+
+test("only the GitHub account of the same name can claim an org, soon after signing in", async () => {
+  const row = (slug) => db.prepare("SELECT slug, verified_by FROM orgs WHERE slug = ?").bind(slug).first();
+  const cookie = await signIn(500, "Pat-Doe");
+  const token = await tokenFor(cookie);
+  for (const slug of ["somebody", "pat", "pat-doe-co", "patdoe"]) {
+    assert.deepEqual(await status(claimOnly(token, slug)), [403, "org_unproven"], slug);
+    assert.equal(await row(slug), null);
+  }
+  const refused = await post("/orgs", cookie, { org: "somebody" });
+  assert.equal(refused.status, 403);
+  assert.match(await refused.text(), /only the GitHub account of the same name/);
+
+  await db.prepare("UPDATE account_proofs SET expires_at = unixepoch() WHERE subject = '500'").run();
+  assert.deepEqual(await status(claimOnly(token, "pat-doe")), [403, "org_unproven"]);
+  assert.match((await view("/orgs", cookie)).html, /Connect GitHub/);
+
+  // Another person's proof is no help.
+  const other = await tokenFor(await signIn(501, "quinn"));
+  await signIn(500, "Pat-Doe", "?to=orgs");
+  await signIn(500, "Pat-Doe", "?to=//evil.test");
+  assert.deepEqual(await status(claimOnly(other, "pat-doe")), [403, "org_unproven"]);
+
+  assert.equal((await claimOnly(token, "pat_doe")).status, 201);
+  assert.deepEqual(await row("pat_doe"), { slug: "pat_doe", verified_by: "github:500" });
+  assert.match((await view("/orgs/pat_doe", cookie)).html, /proved with github\.com\/pat-doe \(GitHub id 500\)/);
+});
+
+test("a name that changed hands at GitHub does not take the org along", async () => {
+  const first = await tokenFor(await signIn(510, "handle"));
+  assert.equal((await claimOnly(first, "handle")).status, 201);
+  // Someone else has the name now, and the first person has another.
+  const second = await tokenFor(await signIn(511, "handle"));
+  assert.deepEqual(await status(claimOnly(second, "handle")), [409, "org_taken"]);
+  await signIn(510, "renamed");
+  assert.equal((await claimOnly(first, "handle")).status, 200, "still the owner");
+
+  // Before a claim, a rename gives up the old name at once.
+  const third = await tokenFor(await signIn(512, "early-name"));
+  await signIn(512, "later-name");
+  assert.deepEqual(await status(claimOnly(third, "early-name")), [403, "org_unproven"]);
+});
+
+test("a domain ending cannot be claimed, even with the GitHub account", async () => {
+  const token = await tokenFor(await signIn(520, "museum"));
+  for (const slug of ["museum", "photography", "xn--p1ai", "xn--anything", "co_op", "com"]) {
+    const expected = slug === "co_op" ? 201 : 409;
+    assert.equal((await claim(token, slug)).status, expected, slug);
+  }
 });
 
 test("a race for one org has one winner", async () => {
@@ -573,6 +641,8 @@ const view = async (path, cookie) => {
 test("a person claims an org, and withdraws and restores a version on the website", async () => {
   const ann = await signIn(9001, "site-ann");
   assert.match((await view("/", ann)).html, /None yet/);
+  await proveLogin("site-ann", "site-acme");
+  assert.match((await view("/orgs", ann)).html, /Claim @site-acme<\/button>/);
   const claimed = await post("/orgs", ann, { org: "@site-acme" });
   assert.equal(claimed.headers.get("location"), "/orgs/site-acme");
   const token = await tokenFor(ann);
@@ -633,6 +703,7 @@ test("the website needs a session, and refuses another site's form for every cha
 test("the registry refuses a switched-off account even when the website asks", async () => {
   const site = (await mf.getWorker("asks-registry")).fetch;
   const eve = await db.prepare("SELECT id FROM users WHERE login = 'site-eve'").first();
+  await proveLogin("site-eve", "eve-late");
   const ask = async (userId) =>
     (await site("https://registry.zpkg.net/claim", { method: "POST", body: JSON.stringify({ userId, org: "eve-late" }) })).status;
   await db.prepare("UPDATE users SET disabled_at = 1 WHERE id = ?").bind(eve.id).run();
