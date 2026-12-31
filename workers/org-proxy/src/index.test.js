@@ -8,17 +8,17 @@ function request(path, init = {}) {
   return new Request(`https://org.zpkg.net${path}`, init);
 }
 
-test("root and generic login enter the app sign-in flow", async () => {
+test("root and generic login go to the sign-in page", async () => {
   for (const path of ["/", "/login", "/login?ignored=https://evil.test"]) {
     const response = await worker.fetch(request(path));
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get("location"), "https://app.zpkg.net/auth/sign-in");
+    assert.equal(response.headers.get("location"), "https://auth.zpkg.net/");
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("x-zed-edge"), "org.zpkg.net");
   }
 });
 
-test("short, canonical, and query routes select an organization", async () => {
+test("short, canonical, and query routes of an organization go there too", async () => {
   for (const path of [
     "/zed-pkg",
     "/zed-pkg/login",
@@ -30,7 +30,7 @@ test("short, canonical, and query routes select an organization", async () => {
     assert.equal(response.status, 302);
     assert.equal(
       response.headers.get("location"),
-      "https://app.zpkg.net/auth/sign-in?return_to=%2Forgs%2Fzed-pkg",
+      "https://auth.zpkg.net/",
     );
   }
 });

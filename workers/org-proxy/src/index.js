@@ -1,5 +1,5 @@
 const ORG_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-const APP_ORIGIN = "https://app.zpkg.net";
+const SIGN_IN = "https://auth.zpkg.net/";
 
 export default {
   async fetch(request) {
@@ -10,16 +10,13 @@ export default {
     }
 
     const url = new URL(request.url);
-    const org = organizationFrom(url);
-    if (org === false) {
+    if (organizationFrom(url) === false) {
       return problem(request.method, 404, "not_org_login_route");
     }
 
-    const target = new URL("/auth/sign-in", APP_ORIGIN);
-    if (org) target.searchParams.set("return_to", `/orgs/${org}`);
-
     const headers = securityHeaders();
-    headers.set("location", target.toString());
+    // One page lists all of a person's orgs, so the org is not passed on.
+    headers.set("location", SIGN_IN);
     return new Response(null, { status: 302, headers });
   },
 };

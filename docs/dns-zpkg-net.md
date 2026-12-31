@@ -24,7 +24,7 @@ deliberately stay dashboard-managed.
 | `registry.zpkg.net` | Registry slice only | Same API process; Worker transition table and API Host guard allow only current machine-registry method/path pairs. On origin outage, npm and crates.io coordinates are answered from their public registries; a GitHub repository never answers for a package. |
 | `web.zpkg.net` / `app.zpkg.net` | Aliases of `user.zpkg.net` | Same `zed-web-server` Service |
 | `cdn.zpkg.net` | Public artifacts | Exact `cdn.zpkg.net/*` Worker Route for `zpkg-cdn`, with a private `zed-pkg-artifacts` binding. **Not** an R2 custom domain or k8s origin. |
-| `org.zpkg.net` | Organization login | Originless `zpkg-org-proxy` Custom Domain. Cloudflare creates DNS and TLS; redirects are confined to the fixed app sign-in origin and validated local org paths. |
+| `org.zpkg.net` | Organization login | Originless `zpkg-org-proxy` Custom Domain. Cloudflare creates DNS and TLS; redirects go only to `https://auth.zpkg.net/`. |
 | `api./registry./web.<cloud>.zpkg.net` | Per-cloud canary/debug | `k8s/overlays/{aws,hetzner}` in the app repos |
 | `origin-hetzner.zpkg.net`, `origin-aws.zpkg.net` | Origin A records, never proxied | Cluster edge nodes (ORESoftware/k8s-cluster) |
 
