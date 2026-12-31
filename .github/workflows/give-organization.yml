@@ -1,0 +1,72 @@
+name: give an organization to a person
+
+# For names that nobody can claim: reserved ones, and organizations whose
+# packages are older than accounts. Run it once to see what it would write,
+# then again with "write".
+
+on:
+  workflow_dispatch:
+    inputs:
+      org:
+        description: Organization, such as zed-pkg
+        required: true
+        type: string
+      github_login:
+        description: GitHub name of the person, who has signed in on app.zpkg.net
+        required: true
+        type: string
+      github_id:
+        description: The person's permanent number, `id` at https://api.github.com/users/<name>
+        required: true
+        type: string
+      write:
+        description: Write it. Otherwise only show what would be written
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: give-organization
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  give:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require an administrator of this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${ACTOR}/permission" --jq .permission)"
+          test "${role}" = admin || {
+            echo "${ACTOR} is not an administrator of this repository" >&2
+            exit 1
+          }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v6.0.0
+        with:
+          node-version: "24.19.0"
+      - run: npm ci --ignore-scripts --prefix workers
+      - name: Show or write
+        working-directory: workers
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_DEPLOY_TOKEN }}
+          ORG: ${{ inputs.org }}
+          GITHUB_LOGIN: ${{ inputs.github_login }}
+          GITHUB_PERSON_ID: ${{ inputs.github_id }}
+          WRITE: ${{ inputs.write }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [ "${WRITE}" = true ]; then options+=(--write); fi
+          node scripts/give-org.mjs "${ORG}" "${GITHUB_LOGIN}" "${GITHUB_PERSON_ID}" "${options[@]}"

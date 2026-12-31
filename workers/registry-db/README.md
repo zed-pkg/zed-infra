@@ -18,7 +18,9 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 ## Orgs
 
-An org goes to the first person who claims it and shows as unverified. `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts and top-level domains. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator adds its owner by hand.
+An org goes to the first person who claims it and shows as unverified. `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts and top-level domains. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
+
+To give a reserved name, or an org with older packages, to a person who has signed in, an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
 
 ## Publishing
 
