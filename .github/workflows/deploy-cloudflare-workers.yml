@@ -16,7 +16,30 @@ permissions:
   contents: read
 
 jobs:
+  # Runs no step that has a secret. The deploy starts from a fresh checkout, so
+  # nothing a test package changes here can reach it.
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v6.0.0
+        with:
+          node-version: "24.19.0"
+
+      - name: Install and audit the locked Worker test runtime
+        run: |
+          npm ci --ignore-scripts --prefix workers
+          npm audit --audit-level=low --prefix workers
+
+      - name: Prove edge contracts before deployment
+        run: npm test --prefix workers
+
   deploy:
+    needs: test
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -45,13 +68,9 @@ jobs:
             exit 1
           }
 
-      - name: Install and audit the locked Worker test runtime
-        run: |
-          npm ci --ignore-scripts --prefix workers
-          npm audit --audit-level=low --prefix workers
-
-      - name: Prove edge contracts before deployment
-        run: npm test --prefix workers
+      # Without install scripts and without what only the tests need.
+      - name: Install the locked wrangler
+        run: npm ci --omit=dev --ignore-scripts --prefix workers
 
       # Migrations only add, so the Workers still running keep working.
       - name: Apply the registry database migrations
@@ -59,7 +78,7 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_DEPLOY_TOKEN }}
-        run: npx --yes wrangler@4.129.1 d1 migrations apply zpkg-registry --remote --config registry-proxy/wrangler.toml
+        run: node_modules/.bin/wrangler d1 migrations apply zpkg-registry --remote --config registry-proxy/wrangler.toml
 
       - name: Read, lease, and deploy every canonical Worker
         working-directory: workers
@@ -96,7 +115,7 @@ jobs:
                 --create-missing
             fi
 
-            npx --yes wrangler@4.129.1 deploy \
+            node_modules/.bin/wrangler deploy \
               --env="" \
               --config "${config}/wrangler.toml" || deploy_status=$?
             node scripts/cf-lease.mjs release \

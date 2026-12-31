@@ -39,7 +39,7 @@ node workers/scripts/cf-lease.mjs snapshot --worker zpkg-cdn
 # Lock, then and only then wrangler. Release even if deploy fails.
 node workers/scripts/cf-lease.mjs acquire --worker zpkg-cdn \
   --if-match 2026-08-29T19:10:25.251597Z
-npx --yes wrangler@4.129.1 deploy --env="" \
+workers/node_modules/.bin/wrangler deploy --env="" \
   --config workers/cdn-proxy/wrangler.toml
 node workers/scripts/cf-lease.mjs release --worker zpkg-cdn
 ```
