@@ -201,6 +201,11 @@ export async function hasMembers(db, org) {
   return (await db.prepare("SELECT 1 FROM org_members WHERE org = ? LIMIT 1").bind(org).first()) !== null;
 }
 
+/** SQL that counts towards MAX_ORGS_PER_USER. Names the operator gave do not. `user` is SQL too. */
+export const orgsHeldBy = (user) =>
+  `(SELECT count(*) FROM org_members held JOIN orgs o ON o.slug = held.org
+    WHERE held.user_id = ${user} AND held.role = 'owner' AND o.verified_by IS NOT 'operator')`;
+
 /** Whether this token may change packages in `org`. */
 export async function mayWrite(db, principal, org) {
   if (principal.tokenOrg !== null && principal.tokenOrg !== org) return false;
@@ -244,6 +249,16 @@ export async function freshProofs(db, userId, now = unixNow()) {
 }
 
 /**
+ * SQL for the fresh proof that `user` controls the account an org name belongs
+ * to, as `proof` in the form of `orgs.verified_by`. No row means no proof. The
+ * arguments are SQL; `key` is the org's collision key. Claims and transfers
+ * both decide by this.
+ */
+export const provenBy = (user, key, now) =>
+  `SELECT provider || ':' || subject AS proof FROM account_proofs
+   WHERE user_id = ${user} AND provider = 'github' AND account = ${key} AND expires_at > ${now} LIMIT 1`;
+
+/**
  * Claim an org. `foo` belongs to github.com/foo, so it takes a fresh proof of
  * that account, or of being an owner of that GitHub organization. `foo_bar`
  * belongs to github.com/foo-bar, because only GitHub accounts that a company
@@ -271,17 +286,14 @@ export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
   }
   if (await hasPackages(org)) return { error: "org_has_packages" };
   // Checked again by the insert, which has the last word.
-  const mine = await freshProofs(db, userId, now);
-  if (!mine.some(({ provider, account }) => provider === "github" && account === key)) {
-    return { error: "org_unproven" };
-  }
+  const proven = await db.prepare(provenBy("?1", "?2", "?3")).bind(userId, key, now).first();
+  if (!proven) return { error: "org_unproven" };
   const [inserted] = await db.batch([
     db
       .prepare(
         `INSERT INTO orgs (slug, collision_key, created_by, created_at, id, verified_by)
-         SELECT ?1, ?2, ?3, ?4, ?6, provider || ':' || subject FROM account_proofs
-         WHERE user_id = ?3 AND provider = 'github' AND account = ?2 AND expires_at > ?4
-           AND (SELECT count(*) FROM orgs WHERE created_by = ?3) < ?5
+         SELECT ?1, ?2, ?3, ?4, ?6, proof FROM (${provenBy("?3", "?2", "?4")})
+         WHERE ${orgsHeldBy("?3")} < ?5
          ON CONFLICT DO NOTHING`,
       )
       .bind(org, key, userId, now, MAX_ORGS_PER_USER, crypto.randomUUID()),

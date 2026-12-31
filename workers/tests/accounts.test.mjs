@@ -28,6 +28,8 @@ let memberships = [];
 const givenBack = [];
 /** What each `/owner/repo` says in its verification file. */
 const controlFiles = new Map();
+/** Runs once, while an upload waits for the repository check. */
+let duringUpload = null;
 
 const modules = (entry) =>
   crawlModules(entry).map((path) => ({ type: "ESModule", path: `${root}${path}` }));
@@ -61,6 +63,9 @@ before(async () => {
       if (url.hostname === "api.github.com" && url.pathname.startsWith("/repos/")) {
         const [, , owner, repo, contents] = url.pathname.split("/");
         if (!contents) return Response.json({ id: 77, owner: { id: owner.length } });
+        const meanwhile = duringUpload;
+        duringUpload = null;
+        await meanwhile?.();
         const file = controlFiles.get(`/${owner}/${repo}`);
         return new Response(file ?? "404", { status: file ? 200 : 404 });
       }
@@ -941,4 +946,14 @@ test("installs keep working when the database is gone", async () => {
   } finally {
     await db.prepare("ALTER TABLE tokens_gone RENAME TO tokens").run();
   }
+});
+
+test("an upload is not stored when the org changes hands meanwhile", async () => {
+  const token = await tokenFor(await signIn(870, "slow-sam"));
+  assert.equal((await claim(token, "slow-sam")).status, 201);
+  assert.equal((await publish(token, "slow-sam", "net.http")).status, 201);
+  duringUpload = () => db.prepare("UPDATE orgs SET id = 'next-holder' WHERE slug = 'slow-sam'").run();
+  assert.deepEqual(await status(publish(token, "slow-sam", "net.http", "1.0.1")), [403, "not_an_org_member"]);
+  assert.equal((await call("registry", `${REGISTRY}/v1/packages/slow-sam/net.http/versions/1.0.1`)).status, 404);
+  assert.equal((await publish(token, "slow-sam", "net.http", "1.0.2")).status, 201, "the next upload uses the new id");
 });

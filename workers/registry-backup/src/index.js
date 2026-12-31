@@ -6,7 +6,7 @@
  * parent. `sessions` and
  * `account_proofs` are left out: people can sign in again.
  */
-export const TABLES = ["versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identities", "users"];
+export const TABLES = ["org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identities", "users"];
 
 const FORMAT = 1;
 const PAGE = 500;

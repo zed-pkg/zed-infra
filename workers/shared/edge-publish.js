@@ -40,6 +40,7 @@ import { manifestProblem } from "./artifact-manifest.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
+import { stillMayPublish } from "./org-transfers.js";
 import { hasMembers, mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
@@ -744,6 +745,13 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
       cacheControl: "public, max-age=31536000, immutable",
     },
   });
+
+  if (env.DB && !principal.operator && !(await stillMayPublish(env.DB, principal, route.org, record.orgId))) {
+    return {
+      status: 403,
+      body: { error: "not_an_org_member", detail: `${route.org} changed hands, or this token was revoked, during the upload` },
+    };
+  }
 
   // The claim. `If-None-Match: *` makes this one create-if-absent operation in
   // R2, so exactly one of any number of concurrent publishes establishes the

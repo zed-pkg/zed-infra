@@ -24,6 +24,12 @@ The org `foo` belongs to github.com/foo. Signing in with that account is the pro
 
 To give a reserved name, or an org with older packages, to a person who has signed in, an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
 
+### Transfers
+
+`shared/org-transfers.js` hands an org to somebody else. An owner names an account, and that person has five days to prove the org's name and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+
+No page or schedule uses it yet. Whoever adds them must ask for a sign-in from the last few minutes first, and tell every owner.
+
 ## Publishing
 
 A publisher must control the GitHub repository that the manifest names. The repository, or its owner's `.github` repository, holds `.well-known/zpkg-verify.txt` with the line `zpkg-verify=<org id>`. A refused publish prints the exact line. A repository that was renamed must be declared by its current name. Other Git hosts are not checked yet, and are recorded as `unchecked_host`. A manifest without a repository is refused.
