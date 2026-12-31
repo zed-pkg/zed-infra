@@ -25,6 +25,9 @@ export function createOriginProxy({
           { status: 400, headers: { "cache-control": "no-store", "x-zed-edge": label } },
         );
       }
+      // Nothing may leave for an origin that is switched off: whatever answers
+      // at its old address is not ours.
+      if (env.ORIGIN_OFF === "true") return unavailable(label, 0, request, retryAfter);
       const headers = new Headers(request.headers);
       for (const name of HOP_BY_HOP) headers.delete(name);
       if (mode === "websocket") {

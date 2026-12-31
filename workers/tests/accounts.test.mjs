@@ -78,7 +78,7 @@ before(async () => {
           modules: modules("registry-proxy/src/index.js"),
           r2Buckets: { ARTIFACTS: "artifacts" },
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
-          bindings: { EDGE_PUBLISH_ENABLED: "true", EDGE_PUBLISH_TOKEN: OPERATOR, REGISTRY_BACKEND: "edge", ORIGIN_URL: "https://api.zpkg.net" },
+          bindings: { EDGE_PUBLISH_ENABLED: "true", EDGE_PUBLISH_TOKEN: OPERATOR, REGISTRY_BACKEND: "edge", ORIGIN_URL: "" },
         },
         {
           ...shared,

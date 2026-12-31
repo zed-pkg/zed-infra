@@ -17,7 +17,8 @@ workers_dev = false
 # Cloudflare error pages.
 
 [vars]
-ORIGIN_URL = "https://api.zpkg.net"
+# Empty while the old API server is off, so nothing is forwarded to it.
+ORIGIN_URL = ""
 # Where published artifacts are advertised for download. The CDN Worker serves
 # this bucket's content-addressed objects, so an install never depends on the
 # registry host being reachable.
