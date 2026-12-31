@@ -382,6 +382,14 @@ async function nativePublicFallback(route, env) {
     if (short.ok) body = await readBoundedJson(short, MAX_LONG_LISTING_BYTES);
     if (short.ok && !body) body = await namesOfNpmVersions(coordinate, ask);
   }
+  if (body && host.id === "go-proxy" && route.kind === "get_package") {
+    // The list has no order, and Go passes over versions from before modules.
+    const latest = await ask(metadataUrl.replace(/@v\/list$/, "@latest"));
+    if (latest.ok) body.latest = (await readBoundedJson(latest))?.Version;
+    else if (latest.status !== 404) return null;
+    // Without tags, the list is empty and the latest commit has a version.
+    if (!body.versions.length && body.latest) body.versions = [body.latest];
+  }
   if (!body || isPrivateOrUnpublished(host, body)) return null;
   if (!(await isOwnersSpelling(host, route, body, ask))) {
     return problem(404, "not_found", "the package has another spelling in its registry");
@@ -467,7 +475,7 @@ async function isOwnersSpelling(host, { name, version }, body, ask) {
 }
 
 async function isGoModule(host, name, version, body, ask) {
-  const checked = version ?? versionsFromNativeBody(host, body, name)[0];
+  const checked = version ?? toPackageMetadata(host, host.id, name, body).latest;
   const [archive] = nativeTarballUrls(host, name, checked);
   if (!archive) return false;
   const response = await ask(archive.replace(/\.zip$/, ".mod"), "text/plain");
