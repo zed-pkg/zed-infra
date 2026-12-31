@@ -349,6 +349,8 @@ async function tryOrigin(request, env) {
   }
 }
 
+const NUGET_AUTOCOMPLETE_HOSTS = ["azuresearch-usnc.nuget.org", "azuresearch-ussc.nuget.org"];
+
 async function nativePublicFallback(route, env) {
   const host = publicNativeHostFromOrg(route.org);
   if (!host) return null;
@@ -392,6 +394,13 @@ async function nativePublicFallback(route, env) {
     else if (latest.status !== 404) return null;
     // Without tags, the list is empty and the latest commit has a version.
     if (!body.versions.length && body.latest) body.versions = [body.latest];
+  }
+  if (body && host.id === "nuget") {
+    const known =
+      route.kind === "get_package"
+        ? await addListedVersions(coordinate, body, ask)
+        : await addListing(coordinate, route.version, body, ask);
+    if (!known) return null;
   }
   if (!body || isPrivateOrUnpublished(host, body)) return null;
   if (!(await isOwnersSpelling(host, route, body, ask))) {
@@ -440,6 +449,35 @@ async function namesOfNpmVersions(coordinate, ask) {
     "dist-tags": tags,
     versions: Object.fromEntries(listing.versions.map((version) => [version, {}])),
   };
+}
+
+/**
+ * Owners unlist a NuGet version that they withdraw, and the list of files still
+ * has it. NuGet's autocomplete answers with the listed versions only.
+ */
+async function addListedVersions(coordinate, body, ask) {
+  const query = `id=${encodeURIComponent(coordinate)}&prerelease=true&semVerLevel=2.0.0`;
+  for (const host of NUGET_AUTOCOMPLETE_HOSTS) {
+    const response = await ask(`https://${host}/autocomplete?${query}`).catch(() => null);
+    const listed = response?.ok ? (await readBoundedJson(response))?.data : null;
+    if (Array.isArray(listed)) {
+      body.listed = listed.map((version) => String(version).split("+")[0].toLowerCase());
+      return true;
+    }
+  }
+  return false;
+}
+
+async function addListing(coordinate, version, body, ask) {
+  const response = await ask(
+    `https://api.nuget.org/v3/registration5-gz-semver2/${encodeURIComponent(coordinate)}/${encodeURIComponent(version.toLowerCase())}.json`,
+  );
+  const listing = response.ok ? await readBoundedJson(response) : null;
+  if (typeof listing?.listed !== "boolean") return false;
+  body.yanked = !listing.listed;
+  // An unlisted version has the year 1900 here.
+  if (listing.listed) body.time = { [version]: listing.published };
+  return true;
 }
 
 /** One request to another registry, or to its copy if it turns us away. */

@@ -154,6 +154,10 @@ test("a Go module is found only under the name in its go.mod", async () => {
     ...page(`github.com/acme/untagged/@v/${untagged}.mod`, "module github.com/acme/untagged\n"),
     ...page("github.com/!acme/kit/@v/v1.0.0.mod", "// a comment\nmodule github.com/Acme/kit // note\n\ngo 1.22\n"),
     ...page("github.com/acme/kit/@v/list", "v1.0.0\n"),
+    // Go's proxy is behind here.
+    ...page("github.com/acme/before/@v/list", "v2.3.8+incompatible\nv3.3.27+incompatible\nv3.4.0-rc.1+incompatible\n"),
+    ...latest("github.com/acme/before", "v2.3.8+incompatible"),
+    ...page("github.com/acme/before/@v/v3.3.27+incompatible.mod", "module github.com/acme/before\n"),
     ...page("github.com/acme/kit/@v/v1.0.0.mod", "module github.com/Acme/kit\n"),
     ...page("github.com/acme/old/@v/list", "v1.0.0\n"),
     ...page("github.com/acme/old/@v/v1.0.0.mod", 'module "example.com/new"\n'),
@@ -164,6 +168,7 @@ test("a Go module is found only under the name in its go.mod", async () => {
   assert.equal(found.body.version_scheme, "opaque");
   assert.equal(found.body.latest, "v1.0.0");
   assert.equal((await get("go-proxy", "github.com/acme/kit")).status, 404);
+  assert.equal((await get("go-proxy", "github.com/acme/before")).body.latest, "v3.3.27+incompatible");
   assert.deepEqual((await get("go-proxy", "github.com/acme/untagged")).body.versions, [untagged]);
   // A module that moved still lists the versions from before.
   assert.equal((await get("go-proxy", "github.com/acme/old")).status, 200);
@@ -176,7 +181,11 @@ test("the latest version is the registry's newest stable one, not its last uploa
       crate: { id: "kit", name: "kit", newest_version: "0.1.1", max_version: "0.3.0-rc.1", max_stable_version: "0.2.0" },
       versions: ["0.1.1", "0.3.0-rc.1", "0.2.0"].map((num) => ({ num, yanked: false })),
     },
-    "https://api.nuget.org/v3-flatcontainer/kit/index.json": { versions: ["1.0.0", "1.0.0.1", "2.0.0-dev-01"] },
+    "https://api.nuget.org/v3-flatcontainer/kit/index.json": {
+      versions: ["1.0.0", "1.0.0.1", "1.0.0.2", "2.0.0-dev-01"],
+    },
+    [nugetListed("usnc")]: () => new Response(null, { status: 503 }),
+    [nugetListed("ussc")]: { data: ["1.0.0", "1.0.0.1", "2.0.0-dev-01"] },
     "https://clojars.org/api/artifacts/acme/kit": {
       group_name: "acme",
       jar_name: "kit",
@@ -191,6 +200,39 @@ test("the latest version is the registry's newest stable one, not its last uploa
   ]) {
     assert.equal((await get(registry, name)).body.latest, latest, registry);
   }
+});
+
+const nugetListed = (region) =>
+  `https://azuresearch-${region}.nuget.org/autocomplete?id=kit&prerelease=true&semVerLevel=2.0.0`;
+
+test("a NuGet version that its owner unlisted is marked as yanked", async () => {
+  const listing = (listed, published) => ({ listed, published });
+  const root = "https://api.nuget.org/v3/registration5-gz-semver2/kit";
+  serve({
+    "https://api.nuget.org/v3-flatcontainer/kit/index.json": { versions: ["1.0.0", "1.0.1", "1.0.2"] },
+    [`${root}/1.0.0.json`]: listing(true, "2024-06-01T06:21:26.693+00:00"),
+    [`${root}/1.0.1.json`]: listing(false, "1900-01-01T00:00:00+00:00"),
+    [`${root}/1.0.2.json`]: () => new Response(null, { status: 503 }),
+    ...Object.fromEntries(
+      ["1.0.0", "1.0.1"].map((version) => [
+        `https://api.nuget.org/v3-flatcontainer/kit/${version}/kit.${version}.nupkg`,
+        () => new Response("zip", { headers: { "content-length": "3" } }),
+      ]),
+    ),
+  });
+  const version = async (number) => {
+    const response = await worker.fetch(
+      new Request(`https://registry.zpkg.net/v1/packages/nuget/kit/versions/${number}`),
+      {},
+    );
+    return { status: response.status, body: await response.json() };
+  };
+  const listed = await version("1.0.0");
+  assert.equal(listed.body.yanked, false);
+  assert.equal(listed.body.published_at, "2024-06-01T06:21:26.693+00:00");
+  assert.equal((await version("1.0.1")).body.yanked, true);
+  // Not known, and that must not look like a good version.
+  assert.equal((await version("1.0.2")).status, 503);
 });
 
 const mavenList = (...versions) =>
