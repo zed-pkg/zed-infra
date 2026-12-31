@@ -127,6 +127,11 @@ export function encodeNativeCoordinate(value) {
   return `z1_${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")}`;
 }
 
+/** How a name is written in an address: encoded unless it is a plain slug. */
+export function nativeAddressName(coordinate) {
+  return /^(?!-)[a-z0-9-]+(?<!-)$/.test(coordinate) ? coordinate : encodeNativeCoordinate(coordinate);
+}
+
 export function decodeNativeCoordinate(value) {
   if (typeof value !== "string" || !/^z1_[A-Za-z0-9_-]{1,2048}$/.test(value)) {
     return null;

@@ -399,7 +399,7 @@ export function isPrivateOrUnpublished(host, body) {
 }
 
 /** The body, or null as soon as it is longer than allowed. */
-async function readBounded(response, maxBytes) {
+export async function readBounded(response, maxBytes) {
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body ?? []) {

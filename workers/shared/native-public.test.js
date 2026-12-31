@@ -92,7 +92,7 @@ test("production CPAN adapter requires exact trusted digest and size metadata", 
   const host = publicNativeHostFromOrg("cpan");
   const body = {
     version: "6.36",
-    authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.36",
+    authorized: true, distribution: "HTTP-Message", provides: ["HTTP::Message"], name: "HTTP-Message-6.36",
     checksum_sha256: "a".repeat(64),
     stat: { size: 12345 },
     download_url:
@@ -100,7 +100,7 @@ test("production CPAN adapter requires exact trusted digest and size metadata", 
   };
   assert.equal(
     nativeVersionMetadataUrl(host, "HTTP-Message", "6.36"),
-    "https://fastapi.metacpan.org/v1/release/_search?q=distribution%3A%22HTTP-Message%22+AND+version%3A%226.36%22&size=10",
+    "https://fastapi.metacpan.org/v1/release/_search?q=distribution%3A%22HTTP-Message%22+AND+version%3A%226.36%22+AND+authorized%3Atrue+AND+provides%3A%22HTTP%3A%3AMessage%22&size=2&_source=authorized%2Cchecksum_sha256%2Cdate%2Cdistribution%2Cdownload_url%2Cname%2Cprovides%2Cstat%2Cversion",
   );
   assert.equal(isPrivateOrUnpublished(host, body), false);
   assert.equal(isPrivateOrUnpublished(host, { ...body, authorized: false }), true);

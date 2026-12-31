@@ -103,15 +103,83 @@ test("npm's short answer is used when the full one is too long", async () => {
   assert.equal(asked[1], "application/vnd.npm.install-v1+json");
 });
 
-test("Go versions are not compared as semver", async () => {
-  serve({
-    "https://proxy.golang.org/github.com/acme/kit/@v/list": () => {
-      const response = new Response("v1.0.0\n", { headers: { "content-type": "text/plain" } });
-      Object.defineProperty(response, "url", {
-        value: "https://proxy.golang.org/github.com/acme/kit/@v/list",
-      });
-      return response;
+test("a name has one address", async () => {
+  const seen = serve({
+    "https://registry.npmjs.org/lodash": { versions: { "1.0.0": {} } },
+    "https://crates.io/api/v1/crates/serde_json": {
+      crate: { id: "serde_json" },
+      versions: [{ num: "1.0.0" }],
     },
   });
-  assert.equal((await get("go-proxy", "github.com/acme/kit")).body.version_scheme, "opaque");
+  const status = async (path) =>
+    (
+      await worker.fetch(new Request(`https://registry.zpkg.net/v1/packages/${path}`), {
+        ORIGIN_URL: "https://api.zpkg.net",
+      })
+    ).status;
+  assert.equal(await status("npm/lodash"), 200);
+  assert.equal(await status(`npm/${encodeNativeCoordinate("lodash")}`), 404);
+  const address = encodeNativeCoordinate("serde_json");
+  assert.equal(await status(`crates-io/${address}`), 200);
+  // The last letter has spare bits, so others decode to the same name.
+  assert.ok(address.endsWith("g"));
+  for (const letter of "hijk") {
+    assert.equal(await status(`crates-io/${address.slice(0, -1)}${letter}`), 404, letter);
+  }
+  assert.equal(seen.length, 2);
+});
+
+const goPage = (url, text) => () => {
+  const response = new Response(text, { headers: { "content-type": "text/plain" } });
+  Object.defineProperty(response, "url", { value: url });
+  return response;
+};
+
+test("a Go module is found only under the name in its go.mod", async () => {
+  const page = (path, text) => {
+    const url = `https://proxy.golang.org/${path}`;
+    return { [url]: goPage(url, text) };
+  };
+  serve({
+    ...page("github.com/!acme/kit/@v/list", "v1.0.0\n"),
+    ...page("github.com/!acme/kit/@v/v1.0.0.mod", "// a comment\nmodule github.com/Acme/kit // note\n\ngo 1.22\n"),
+    ...page("github.com/acme/kit/@v/list", "v1.0.0\n"),
+    ...page("github.com/acme/kit/@v/v1.0.0.mod", "module github.com/Acme/kit\n"),
+    ...page("github.com/acme/old/@v/list", "v1.0.0\n"),
+    ...page("github.com/acme/old/@v/v1.0.0.mod", 'module "example.com/new"\n'),
+  });
+  const found = await get("go-proxy", "github.com/Acme/kit");
+  assert.equal(found.status, 200);
+  // Go versions start with a `v`, which semver doesn't allow.
+  assert.equal(found.body.version_scheme, "opaque");
+  assert.equal((await get("go-proxy", "github.com/acme/kit")).status, 404);
+  // A module that moved still lists the versions from before.
+  assert.equal((await get("go-proxy", "github.com/acme/old")).status, 200);
+});
+
+test("the copy of Maven Central is asked only when Maven Central turns us away", async () => {
+  const jar = "org/acme/kit/1.0.0/kit-1.0.0.jar";
+  const copy = `https://maven-central.storage-download.googleapis.com/maven2/${jar}`;
+  for (const [status, asked] of [[404, false], [403, true], [429, true], [503, true]]) {
+    const seen = [];
+    globalThis.fetch = async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      seen.push(url);
+      if (url.startsWith("https://search.maven.org/")) {
+        return Response.json({
+          response: { docs: [{ g: "org.acme", a: "kit", v: "1.0.0", p: "jar" }] },
+        });
+      }
+      return new Response(null, { status: url === copy ? 404 : status });
+    };
+    const response = await worker.fetch(
+      new Request(
+        `https://registry.zpkg.net/v1/packages/maven/${encodeNativeCoordinate("org.acme:kit")}/versions/1.0.0`,
+      ),
+      {},
+    );
+    assert.equal(response.status, 503);
+    assert.ok(seen.includes(`https://repo1.maven.org/maven2/${jar}`));
+    assert.equal(seen.includes(copy), asked, String(status));
+  }
 });

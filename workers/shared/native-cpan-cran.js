@@ -13,26 +13,42 @@ export function cpanMetadataUrl(name, version = null) {
     return `${CPAN_METADATA_BASE}/${encodeURIComponent(name)}`;
   }
   const url = new URL(`${CPAN_METADATA_BASE}/_search`);
-  url.searchParams.set("q", `distribution:"${name}" AND version:"${version}"`);
-  url.searchParams.set("size", "10");
+  url.searchParams.set(
+    "q",
+    `distribution:"${name}" AND version:"${version}" AND authorized:true AND provides:"${mainModule(name)}"`,
+  );
+  url.searchParams.set("size", "2");
+  url.searchParams.set(
+    "_source",
+    "authorized,checksum_sha256,date,distribution,download_url,name,provides,stat,version",
+  );
   return url.toString();
+}
+
+/** The module a distribution is named after: `Try::Tiny` for `Try-Tiny`. */
+function mainModule(distribution) {
+  return distribution.replaceAll("-", "::");
 }
 
 /**
  * The release in an answer: the latest one of a distribution, or the only one
- * in a search. Anyone on CPAN may upload a release under any name, and
- * MetaCPAN marks the ones by a maintainer as authorized. Two of those under
- * one version are ambiguous, so neither is taken.
+ * in a search. It must be authorized and provide the module it is named after.
+ * MetaCPAN lists there only what the uploader may release.
  */
 export function cpanRelease(body) {
   if (!body || typeof body !== "object") {
     return null;
   }
-  if (!body.hits) {
-    return body.authorized === true ? body : null;
-  }
-  const hits = Array.isArray(body.hits.hits) ? body.hits.hits : [];
-  const releases = hits.map((hit) => hit?._source).filter((row) => row?.authorized === true);
+  const rows = body.hits
+    ? (Array.isArray(body.hits.hits) ? body.hits.hits : []).map((hit) => hit?._source)
+    : [body];
+  const releases = rows.filter(
+    (row) =>
+      row?.authorized === true &&
+      typeof row.distribution === "string" &&
+      Array.isArray(row.provides) &&
+      row.provides.includes(mainModule(row.distribution)),
+  );
   return releases.length === 1 ? releases[0] : null;
 }
 

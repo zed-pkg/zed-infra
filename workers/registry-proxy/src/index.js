@@ -21,6 +21,9 @@ import {
   nativePackageMetadataUrl,
   nativeVersionMetadataUrl,
   publicNativeHostFromOrg,
+  nativeTarballUrls,
+  versionsFromNativeBody,
+  readBounded,
   readBoundedJson,
   statusMeansPrivateOrMissing,
   toPackageMetadata,
@@ -29,6 +32,7 @@ import {
 import {
   decodeAndValidateNativeCoordinate,
   isOtherRegistryName,
+  nativeAddressName,
   nativeSpelling,
 } from "../../shared/native-registry-catalog.js";
 import { terraformModuleUrl } from "../../shared/native-terraform-module.js";
@@ -37,6 +41,7 @@ import { NonPublicObjectError } from "../../shared/public-visibility.js";
 
 
 const MAX_NATIVE_DIGEST_BYTES = 32 * 1024 * 1024;
+const MAX_GO_MOD_BYTES = 256 * 1024;
 const MAX_SHORT_NPM_BYTES = 4 * 1024 * 1024;
 const MAVEN_CENTRAL = "https://repo1.maven.org/maven2/";
 const MAVEN_CENTRAL_COPY = "https://maven-central.storage-download.googleapis.com/maven2/";
@@ -352,6 +357,9 @@ async function nativePublicFallback(route, env) {
   if (route.org !== host.id || spelled !== coordinate) {
     return problem(404, "not_found", `use the name ${host.id}/${spelled}`);
   }
+  if (route.name !== nativeAddressName(coordinate)) {
+    return problem(404, "not_found", `use the address ${host.id}/${nativeAddressName(coordinate)}`);
+  }
   const metadataUrl =
     route.kind === "get_package"
       ? nativePackageMetadataUrl(host, route.name)
@@ -377,7 +385,7 @@ async function nativePublicFallback(route, env) {
     if (short.ok) body = await readBoundedJson(short, MAX_SHORT_NPM_BYTES);
   }
   if (!body || isPrivateOrUnpublished(host, body)) return null;
-  if (!(await isOwnersSpelling(host, route.name, body, ask))) {
+  if (!(await isOwnersSpelling(host, route, body, ask))) {
     return problem(404, "not_found", "the package has another spelling in its registry");
   }
 
@@ -404,10 +412,11 @@ async function nativePublicFallback(route, env) {
 }
 
 /**
- * crates.io and Terraform answer for a name in several spellings and show the
- * owner's. Terraform does that only in the description of the module.
+ * crates.io, Terraform and Go answer for a name in several spellings. The
+ * owner's is in the answer, in the description of the module, or in `go.mod`.
  */
-async function isOwnersSpelling(host, name, body, ask) {
+async function isOwnersSpelling(host, { name, version }, body, ask) {
+  if (host.id === "go-proxy") return isGoModule(host, name, version, body, ask);
   if (host.id !== "terraform") return answersForExactName(host, name, body);
   const response = await ask(terraformModuleUrl(name));
   const module = response.ok ? await readBoundedJson(response) : null;
@@ -417,6 +426,21 @@ async function isOwnersSpelling(host, name, body, ask) {
     `${module.namespace}/${module.name}/${module.provider}` ===
     decodeAndValidateNativeCoordinate(host, name)
   );
+}
+
+async function isGoModule(host, name, version, body, ask) {
+  const checked = version ?? versionsFromNativeBody(host, body, name)[0];
+  const [archive] = nativeTarballUrls(host, name, checked);
+  if (!archive) return false;
+  const response = await ask(archive.replace(/\.zip$/, ".mod"), "text/plain");
+  const bytes = response.ok ? await readBounded(response, MAX_GO_MOD_BYTES) : null;
+  if (!bytes) throw new Error("the module's go.mod is unavailable");
+  const declared = /^[ \t]*module[ \t]+["`]?([^\s"`]+)/m.exec(new TextDecoder().decode(bytes))?.[1];
+  const coordinate = decodeAndValidateNativeCoordinate(host, name);
+  if (declared === coordinate) return true;
+  // After a move, the list still has the versions from before it. The ones
+  // from after it are refused one by one.
+  return version === undefined && declared?.toLowerCase() !== coordinate.toLowerCase();
 }
 
 async function completeNativeDownload(host, name, version, candidate, env) {
@@ -444,9 +468,10 @@ async function completeNativeDownload(host, name, version, candidate, env) {
       continue;
     }
     if (!response.ok) {
-      if (host.id !== "maven") return null;
-      // Maven Central turns some servers away. Google's copy of it has the same
-      // files, and the client still downloads from Maven Central.
+      const turnedAway = [403, 429].includes(response.status) || response.status >= 500;
+      if (host.id !== "maven" || !turnedAway) return null;
+      // Google's copy of Maven Central has the same files, and the client still
+      // downloads from Maven Central.
       response = await fetch(current.replace(MAVEN_CENTRAL, MAVEN_CENTRAL_COPY), {
         headers: nativeHeaders("application/octet-stream"),
         redirect: "manual",

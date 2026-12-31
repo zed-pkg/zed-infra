@@ -21,7 +21,7 @@ test("MetaCPAN metadata URLs stay on the canonical API endpoint", () => {
   );
   assert.equal(
     cpanMetadataUrl("HTTP-Message", "6.36"),
-    "https://fastapi.metacpan.org/v1/release/_search?q=distribution%3A%22HTTP-Message%22+AND+version%3A%226.36%22&size=10",
+    "https://fastapi.metacpan.org/v1/release/_search?q=distribution%3A%22HTTP-Message%22+AND+version%3A%226.36%22+AND+authorized%3Atrue+AND+provides%3A%22HTTP%3A%3AMessage%22&size=2&_source=authorized%2Cchecksum_sha256%2Cdate%2Cdistribution%2Cdownload_url%2Cname%2Cprovides%2Cstat%2Cversion",
   );
   assert.equal(cpanMetadataUrl("../escape"), null);
   assert.equal(cpanMetadataUrl("HTTP-Message", "../6.36"), null);
@@ -31,7 +31,7 @@ test("MetaCPAN download metadata binds distribution version checksum size and ar
   const candidate = cpanDownload(
     {
       version: "6.36",
-      authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.36",
+      authorized: true, distribution: "HTTP-Message", provides: ["HTTP::Message"], name: "HTTP-Message-6.36",
       checksum_sha256: "a".repeat(64),
       stat: { size: 12345 },
       download_url:
@@ -52,7 +52,7 @@ test("MetaCPAN download metadata binds distribution version checksum size and ar
   for (const body of [
     {
       version: "6.35",
-      authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.35",
+      authorized: true, distribution: "HTTP-Message", provides: ["HTTP::Message"], name: "HTTP-Message-6.35",
       checksum_sha256: "a".repeat(64),
       stat: { size: 12345 },
       download_url:
@@ -60,14 +60,14 @@ test("MetaCPAN download metadata binds distribution version checksum size and ar
     },
     {
       version: "6.36",
-      authorized: true, distribution: "Other", name: "Other-6.36",
+      authorized: true, distribution: "Other", provides: ["Other"], name: "Other-6.36",
       checksum_sha256: "a".repeat(64),
       stat: { size: 12345 },
       download_url: "https://cpan.metacpan.org/authors/id/O/OA/OALDERS/Other-6.36.tar.gz",
     },
     {
       version: "6.36",
-      authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.36",
+      authorized: true, distribution: "HTTP-Message", provides: ["HTTP::Message"], name: "HTTP-Message-6.36",
       checksum_sha256: "bad",
       stat: { size: 12345 },
       download_url:
@@ -75,7 +75,7 @@ test("MetaCPAN download metadata binds distribution version checksum size and ar
     },
     {
       version: "6.36",
-      authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.36",
+      authorized: true, distribution: "HTTP-Message", provides: ["HTTP::Message"], name: "HTTP-Message-6.36",
       checksum_sha256: "a".repeat(64),
       stat: { size: 0 },
       download_url:
@@ -83,14 +83,14 @@ test("MetaCPAN download metadata binds distribution version checksum size and ar
     },
     {
       version: "6.36",
-      authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.36",
+      authorized: true, distribution: "HTTP-Message", provides: ["HTTP::Message"], name: "HTTP-Message-6.36",
       checksum_sha256: "a".repeat(64),
       stat: { size: 12345 },
       download_url: "https://evil.test/HTTP-Message-6.36.tar.gz",
     },
     {
       version: "6.36",
-      authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.36",
+      authorized: true, distribution: "HTTP-Message", provides: ["HTTP::Message"], name: "HTTP-Message-6.36",
       checksum_sha256: "a".repeat(64),
       stat: { size: 12345 },
       download_url:
@@ -98,7 +98,7 @@ test("MetaCPAN download metadata binds distribution version checksum size and ar
     },
     {
       version: "6.36",
-      authorized: true, distribution: "HTTP-Message", name: "HTTP-Message-6.36",
+      authorized: true, distribution: "HTTP-Message", provides: ["HTTP::Message"], name: "HTTP-Message-6.36",
       checksum_sha256: "a".repeat(64),
       stat: { size: 12345 },
       download_url:
@@ -107,13 +107,20 @@ test("MetaCPAN download metadata binds distribution version checksum size and ar
   ]) {
     assert.equal(cpanDownload(body, "HTTP-Message", "6.36"), null);
   }
-  assert.deepEqual(cpanVersions({ version: "6.36", authorized: true }), ["6.36"]);
-  // Anyone may upload under any name. Only a maintainer's release counts.
-  assert.deepEqual(cpanVersions({ version: "6.36", authorized: false }), []);
-  const hit = (authorized) => ({ _source: { version: "6.36", authorized } });
-  const search = (...hits) => ({ hits: { hits } });
-  assert.deepEqual(cpanVersions(search(hit(false), hit(true))), ["6.36"]);
-  assert.deepEqual(cpanVersions(search(hit(true), hit(true))), []);
+  const row = {
+    version: "6.36",
+    distribution: "HTTP-Message",
+    authorized: true,
+    provides: ["HTTP::Headers", "HTTP::Message"],
+  };
+  assert.deepEqual(cpanVersions(row), ["6.36"]);
+  assert.deepEqual(cpanVersions({ ...row, authorized: false }), []);
+  assert.deepEqual(cpanVersions({ ...row, provides: ["HTTP::Headers"] }), []);
+  assert.deepEqual(cpanVersions({ ...row, provides: undefined }), []);
+  const search = (...rows) => ({ hits: { hits: rows.map((_source) => ({ _source })) } });
+  // A release that doesn't qualify doesn't get in the way of one that does.
+  assert.deepEqual(cpanVersions(search({ ...row, provides: [] }, row)), ["6.36"]);
+  assert.deepEqual(cpanVersions(search(row, row)), []);
   assert.deepEqual(cpanVersions(search()), []);
   assert.deepEqual(cpanVersions({ version: "../bad" }), []);
 });
