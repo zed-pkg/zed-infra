@@ -1,10 +1,26 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { afterEach, test } from "node:test";
 
 import { encodeNativeCoordinate } from "../../shared/native-registry-catalog.js";
 import worker from "./index.js";
 
 const realFetch = globalThis.fetch;
+
+// Workers have this class and Node does not. tests/public-fallback.test.mjs
+// runs the same path with the real one.
+crypto.DigestStream ??= class extends WritableStream {
+  constructor() {
+    const hash = createHash("sha256");
+    const { promise, resolve, reject } = Promise.withResolvers();
+    super({
+      write: (chunk) => void hash.update(chunk),
+      close: () => resolve(new Uint8Array(hash.digest()).buffer),
+      abort: reject,
+    });
+    this.digest = promise;
+  }
+};
 
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -204,9 +220,15 @@ test("an artifact that is empty, too large or cut short is not offered", async (
         controller.enqueue(megabyte);
       },
     });
+  const cutShort = () =>
+    new ReadableStream({
+      start: (controller) => controller.enqueue(megabyte),
+      pull: (controller) => controller.error(new Error("connection lost")),
+    });
   for (const [body, headers] of [
     [new Uint8Array(0), {}],
     [endless(), {}],
+    [cutShort(), {}],
     [new Uint8Array(10), { "content-length": "11" }],
     [new Uint8Array(10), { "content-length": String(64 * 1024 * 1024) }],
   ]) {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -62,4 +63,45 @@ test("a redirect from a public registry is refused, not followed", async (t) => 
   });
   assert.equal(response.status, 503);
   assert.ok(!seen.includes("evil.test"));
+});
+
+const commit = "e9ceb573687c3d28516c9e3714caca84db64a766";
+const megabyte = new Uint8Array(1024 * 1024).fill(7);
+
+function moduleArchive(t, body) {
+  const name = `z1_${Buffer.from("hashicorp/consul/aws").toString("base64url")}`;
+  return get(t, `/v1/packages/terraform/${name}/versions/0.1.0`, (request) => {
+    const { hostname } = new URL(request.url);
+    if (hostname === "registry.terraform.io") {
+      return new Response(null, {
+        status: 204,
+        headers: { "x-terraform-get": `git::https://github.com/hashicorp/terraform-aws-consul?ref=${commit}` },
+      });
+    }
+    return hostname === "codeload.github.com" ? new Response(body()) : new Response("down", { status: 503 });
+  });
+}
+
+function megabytes(count) {
+  let sent = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (sent === count) return controller.close();
+      sent += 1;
+      controller.enqueue(megabyte);
+    },
+  });
+}
+
+test("an archive without a length is counted and hashed", async (t) => {
+  const response = await moduleArchive(t, () => megabytes(3));
+  assert.equal(response.status, 200);
+  const { size, sha256 } = await response.json();
+  assert.equal(size, 3 * megabyte.length);
+  assert.equal(sha256, createHash("sha256").update(megabyte).update(megabyte).update(megabyte).digest("hex"));
+});
+
+test("an archive that is empty or too large is refused", async (t) => {
+  assert.equal((await moduleArchive(t, () => megabytes(0))).status, 503);
+  assert.equal((await moduleArchive(t, () => megabytes(33))).status, 503);
 });

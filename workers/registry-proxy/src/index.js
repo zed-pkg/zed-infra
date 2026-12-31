@@ -395,45 +395,54 @@ async function completeNativeDownload(host, name, version, candidate, env) {
       continue;
     }
     if (!response.ok) return null;
-    const bytes = await readBoundedBytes(response);
-    if (!bytes) return null;
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    const sha256 = [...new Uint8Array(digest)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
-    return { ...candidate, url: current, sha256, size: bytes.byteLength };
+    const hashed = await sizeAndDigest(response);
+    return hashed && { ...candidate, url: current, ...hashed };
   }
   return null;
 }
 
-/** The whole body, or null when it is empty, too large or cut short. */
-async function readBoundedBytes(response) {
-  // GitHub makes its archives on request and does not say how long they are.
+/** Size and SHA-256 of a body, or null when it is empty, too large or cut short. */
+async function sizeAndDigest(response) {
   const length = response.headers.get("content-length");
-  const declared = length === null ? null : Number(length);
-  if (declared !== null && !(Number.isSafeInteger(declared) && declared > 0 && declared <= MAX_NATIVE_DIGEST_BYTES)) {
-    await response.body?.cancel();
+  if (length === null) return streamedSizeAndDigest(response);
+  const declared = Number(length);
+  if (!Number.isSafeInteger(declared) || declared <= 0 || declared > MAX_NATIVE_DIGEST_BYTES) {
     return null;
   }
-  const chunks = [];
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength !== declared) return null;
+  return { size: declared, sha256: hex(await crypto.subtle.digest("SHA-256", bytes)) };
+}
+
+/**
+ * GitHub makes its archives on request and does not say how long they are.
+ * Hashing the chunks as they arrive keeps the file out of memory.
+ */
+async function streamedSizeAndDigest(response) {
+  const stream = new crypto.DigestStream("SHA-256");
+  // A stopped stream rejects its digest, which nobody reads then.
+  stream.digest.catch(() => {});
+  const writer = stream.getWriter();
   let size = 0;
   try {
     for await (const chunk of response.body ?? []) {
       size += chunk.byteLength;
-      if (size > MAX_NATIVE_DIGEST_BYTES) return null;
-      chunks.push(chunk);
+      if (size > MAX_NATIVE_DIGEST_BYTES) break;
+      await writer.write(chunk);
+    }
+    if (size > 0 && size <= MAX_NATIVE_DIGEST_BYTES) {
+      await writer.close();
+      return { size, sha256: hex(await stream.digest) };
     }
   } catch {
-    return null;
+    // Cut short: fall through to the refusal.
   }
-  if (size === 0 || (declared !== null && size !== declared)) return null;
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return bytes;
+  await writer.abort().catch(() => {});
+  return null;
+}
+
+function hex(digest) {
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function timeout(env, name, fallback) {
