@@ -17,6 +17,7 @@ import {
   validatePublishMeta,
   versionMetadataKey,
 } from "./edge-publish.js";
+import { archive } from "../tests/archive.mjs";
 
 const TOKEN = "edge-publish-token-value";
 const ROUTE = { org: "oresoftware", name: "k8s-telemetry-rs", version: "0.2.0" };
@@ -173,7 +174,7 @@ test("publishing is off unless an operator configured a secret and a bucket", as
 
   // An unconfigured edge keeps saying the origin is required, rather than
   // quietly accepting anonymous writes.
-  const bytes = new TextEncoder().encode("payload");
+  const bytes = archive("payload");
   const response = await handleEdgePublish(
     await publishRequest(bytes, await metaFor(bytes)),
     { ARTIFACTS: fakeBucket() },
@@ -184,7 +185,7 @@ test("publishing is off unless an operator configured a secret and a bucket", as
 });
 
 test("a wrong or missing token cannot publish", async () => {
-  const bytes = new TextEncoder().encode("payload");
+  const bytes = archive("payload");
   const meta = await metaFor(bytes);
   const env = enabledEnv();
 
@@ -197,7 +198,7 @@ test("a wrong or missing token cannot publish", async () => {
 });
 
 test("declared metadata must describe the bytes and the coordinates", async () => {
-  const bytes = new TextEncoder().encode("payload");
+  const bytes = archive("payload");
   const env = () => (enabledEnv());
 
   const mismatchedDigest = await metaFor(bytes, { sha256: "b".repeat(64) });
@@ -225,7 +226,7 @@ test("declared metadata must describe the bytes and the coordinates", async () =
 });
 
 test("a successful publish writes the artifact, the version and the index", async () => {
-  const bytes = new TextEncoder().encode("a real tarball would go here");
+  const bytes = archive("a real tarball would go here");
   const meta = await metaFor(bytes);
   const env = enabledEnv();
 
@@ -267,7 +268,7 @@ test("a successful publish writes the artifact, the version and the index", asyn
 });
 
 test("versions are immutable once published", async () => {
-  const first = new TextEncoder().encode("first bytes");
+  const first = archive("first bytes");
   const env = enabledEnv();
   const created = await handleEdgePublish(
     await publishRequest(first, await metaFor(first)),
@@ -278,7 +279,7 @@ test("versions are immutable once published", async () => {
 
   // Different bytes, same coordinates: a consumer that pinned the first digest
   // must never find the second in its place.
-  const second = new TextEncoder().encode("different bytes entirely");
+  const second = archive("different bytes entirely");
   const response = await handleEdgePublish(
     await publishRequest(second, await metaFor(second)),
     env,
@@ -329,7 +330,7 @@ test("publisher signatures and mirrors survive the round trip", () => {
 });
 
 test("a publish that does not declare its length is refused unread", async () => {
-  const bytes = new TextEncoder().encode("payload");
+  const bytes = archive("payload");
   const env = enabledEnv();
   const response = await handleEdgePublish(
     await publishRequest(bytes, await metaFor(bytes), TOKEN, { declareLength: false }),
@@ -361,7 +362,7 @@ test("metadata validation rejects the fields consumers depend on being sane", ()
 });
 
 test("the GitHub Packages mirror never decides whether a publish succeeds", async () => {
-  const bytes = new TextEncoder().encode("mirrored bytes");
+  const bytes = archive("mirrored bytes");
   const meta = await metaFor(bytes);
   const originalFetch = globalThis.fetch;
   const attempted = [];
@@ -388,7 +389,7 @@ test("the GitHub Packages mirror never decides whether a publish succeeds", asyn
 });
 
 test("no mirror is attempted when GitHub Packages is not configured", async () => {
-  const bytes = new TextEncoder().encode("unmirrored bytes");
+  const bytes = archive("unmirrored bytes");
   const originalFetch = globalThis.fetch;
   let called = 0;
   globalThis.fetch = async () => {
@@ -413,7 +414,7 @@ test("no mirror is attempted when GitHub Packages is not configured", async () =
 for (const visibility of ["private", "organization", "PUBLIC", "", null, false, {}, []]) {
   for (const location of ["metadata", "package"]) {
     test(`public-only publishing rejects ${location} visibility ${JSON.stringify(visibility)} before storage or mirror I/O`, async () => {
-      const bytes = new TextEncoder().encode("must remain private");
+      const bytes = archive("must remain private");
       const base = await metaFor(bytes);
       const meta = location === "metadata"
         ? { ...base, visibility }
@@ -433,7 +434,7 @@ for (const visibility of ["private", "organization", "PUBLIC", "", null, false, 
 }
 
 test("public publication marks artifact and metadata without changing the response contract", async () => {
-  const bytes = new TextEncoder().encode("public bytes");
+  const bytes = archive("public bytes");
   const meta = await metaFor(bytes, { visibility: "public" });
   const env = enabledEnv();
   const result = await handleEdgePublish(await publishRequest(bytes, meta), env, ROUTE);
@@ -485,7 +486,7 @@ async function requestFromForm(form, declaredLength) {
 
 for (const variant of ["duplicate-meta", "duplicate-artifact", "unknown-part"]) {
   test(`multipart admission rejects ${variant} without writes`, async () => {
-    const bytes = new TextEncoder().encode("multipart fixture");
+    const bytes = archive("multipart fixture");
     const meta = await metaFor(bytes);
     const form = new FormData();
     form.append("meta", JSON.stringify(meta));
@@ -516,7 +517,7 @@ for (const length of ["-1", "+1", "1.5", "1e3", "0x10", "01", "9007199254740992"
 }
 
 test("actual multipart byte count cannot exceed a small declared length", async () => {
-  const bytes = new TextEncoder().encode("untrusted length");
+  const bytes = archive("untrusted length");
   const request = await publishRequest(bytes, await metaFor(bytes));
   request.headers.set("content-length", "1");
   const env = enabledEnv();
@@ -526,7 +527,7 @@ test("actual multipart byte count cannot exceed a small declared length", async 
 });
 
 test("an over-declared multipart body cannot publish", async () => {
-  const bytes = new TextEncoder().encode("truncated transport");
+  const bytes = archive("truncated transport");
   const request = await publishRequest(bytes, await metaFor(bytes));
   request.headers.set("content-length", String(Number(request.headers.get("content-length")) + 1));
   const env = enabledEnv();
@@ -548,7 +549,7 @@ test("metadata limit counts UTF-8 bytes instead of UTF-16 code units", async () 
 });
 
 test("streaming overflow cancels the source before draining unbounded input", async () => {
-  const bytes = new TextEncoder().encode("stream fixture");
+  const bytes = archive("stream fixture");
   const original = await publishRequest(bytes, await metaFor(bytes));
   const encoded = new Uint8Array(await original.arrayBuffer());
   let pulls = 0;

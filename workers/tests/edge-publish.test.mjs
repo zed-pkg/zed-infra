@@ -1,3 +1,4 @@
+import { archive } from "./archive.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -126,7 +127,7 @@ test("concurrent publishes of one version have exactly one winner", { timeout: 6
   const { base } = await startRegistry(t);
   // Every racer carries different bytes, so a lost update would be visible as
   // a version document naming the wrong digest.
-  const racers = Array.from({ length: 12 }, (_, index) => Buffer.from(`racer-${index}-payload`));
+  const racers = Array.from({ length: 12 }, (_, index) => Buffer.from(archive(`racer-${index}-payload`)));
   const responses = await Promise.all(
     racers.map((bytes) => publish(base, { version: "1.0.0", bytes })),
   );
@@ -145,7 +146,7 @@ test("concurrent publishes of one version have exactly one winner", { timeout: 6
   assert.ok(racers.some((bytes) => sha256(bytes) === stored.sha256));
 
   // And it stays that way.
-  const late = await publish(base, { version: "1.0.0", bytes: Buffer.from("much later, different bytes") });
+  const late = await publish(base, { version: "1.0.0", bytes: archive("much later, different bytes") });
   assert.equal(late.status, 409);
   const after = await (await fetch(new URL("/v1/packages/oresoftware/pkg/versions/1.0.0", base))).json();
   assert.equal(after.sha256, winner.sha256);
@@ -155,7 +156,7 @@ test("concurrent publishes of different versions are all listed", { timeout: 60_
   const { base } = await startRegistry(t);
   const versions = Array.from({ length: 10 }, (_, index) => `2.${index}.0`);
   const responses = await Promise.all(
-    versions.map((version) => publish(base, { name: "listed", version, bytes: Buffer.from(`bytes-${version}`) })),
+    versions.map((version) => publish(base, { name: "listed", version, bytes: archive(`bytes-${version}`) })),
   );
   assert.deepEqual(responses.map((response) => response.status), versions.map(() => 201));
 
@@ -171,7 +172,7 @@ test("concurrent publishes of different versions are all listed", { timeout: 60_
 });
 
 test("the write path is closed unless both switches are on", { timeout: 60_000 }, async (t) => {
-  const bytes = Buffer.from("payload");
+  const bytes = Buffer.from(archive("payload"));
 
   const flagOff = await startRegistry(t, { EDGE_PUBLISH_ENABLED: "false" });
   let response = await publish(flagOff.base, { version: "1.0.0", bytes });
@@ -198,7 +199,7 @@ test("the write path is closed unless both switches are on", { timeout: 60_000 }
 
 test("a body that does not declare its length is refused before it is read", { timeout: 60_000 }, async (t) => {
   const { base } = await startRegistry(t);
-  const response = await publish(base, { version: "1.0.0", bytes: Buffer.from("payload"), omitLength: true });
+  const response = await publish(base, { version: "1.0.0", bytes: archive("payload"), omitLength: true });
   assert.equal(response.status, 411);
   const missing = await fetch(new URL("/v1/packages/oresoftware/pkg/versions/1.0.0", base));
   assert.notEqual(missing.status, 200, "nothing was stored");
@@ -206,7 +207,7 @@ test("a body that does not declare its length is refused before it is read", { t
 
 test("a published artifact is served with real range and validator semantics", { timeout: 60_000 }, async (t) => {
   const { base } = await startRegistry(t);
-  const bytes = Buffer.from("0123456789abcdefghijklmnopqrstuvwxyz");
+  const bytes = Buffer.from(archive("0123456789abcdefghijklmnopqrstuvwxyz"));
   assert.equal((await publish(base, { name: "ranged", version: "1.0.0", bytes })).status, 201);
   const artifact = new URL(`/v1/artifacts/${sha256(bytes)}`, base);
 
@@ -221,7 +222,7 @@ test("a published artifact is served with real range and validator semantics", {
   const partial = await fetch(artifact, { headers: { range: "bytes=10-19" } });
   assert.equal(partial.status, 206);
   assert.equal(partial.headers.get("content-range"), `bytes 10-19/${bytes.byteLength}`);
-  assert.equal(await partial.text(), "abcdefghij");
+  assert.deepEqual(Buffer.from(await partial.arrayBuffer()), bytes.subarray(10, 20));
 
   const notModified = await fetch(artifact, { headers: { "if-none-match": etag } });
   assert.equal(notModified.status, 304);
@@ -238,7 +239,7 @@ test("a published artifact is served with real range and validator semantics", {
 test("private edge publication writes no R2 objects in workerd", { timeout: 60_000 }, async (t) => {
   const { base, mf } = await startRegistry(t);
   const response = await publish(base, {
-    version: "1.0.0", bytes: Buffer.from("private runtime payload"), visibility: "private",
+    version: "1.0.0", bytes: archive("private runtime payload"), visibility: "private",
   });
   assert.equal(response.status, 422);
   assert.equal((await response.json()).error, "edge_publication_requires_public_visibility");
@@ -273,7 +274,7 @@ test("workerd public CDN refuses private R2 objects including conditional and ra
 test("workerd rejects duplicate metadata instead of selecting the public first part", { timeout: 60_000 }, async (t) => {
   const { base, mf } = await startRegistry(t);
   const response = await publish(base, {
-    version: "1.0.0", bytes: Buffer.from("ambiguous visibility"), duplicateMeta: true,
+    version: "1.0.0", bytes: archive("ambiguous visibility"), duplicateMeta: true,
   });
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error, "invalid_publish_body");

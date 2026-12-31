@@ -28,11 +28,15 @@
  * - The uploaded bytes are hashed here and must match the digest the client
  *   declared, which is what the origin does and what `zed publish` documents.
  *
+ * - The Atto manifest in the archive must have the name it is published by,
+ *   because the compilers read the name there.
+ *
  * Everything written lands under the same R2 keys the CDN Worker already
  * serves, so a package published this way is readable by the existing public
  * path with no further deployment.
  */
 
+import { manifestProblem } from "./artifact-manifest.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
 import { hasMembers, mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal } from "./registry-db.js";
@@ -663,6 +667,11 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
       body: { error: "artifact_size_mismatch", detail: "artifact does not match meta.size" },
     };
   }
+
+  const { project, name } = splitPackageSegment(route.name) ?? {};
+  const fullName = project ? `@${route.org}.${project}.${name}` : `${route.org}/${route.name}`;
+  const problem = await manifestProblem(bytes, fullName);
+  if (problem) return { status: 422, body: { error: "invalid_artifact", detail: problem } };
 
   const versionKey = versionMetadataKey(route.org, route.name, route.version);
   const objectKey = artifactKey(digest, meta.format);

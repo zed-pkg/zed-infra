@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { gzipSync, deflateRawSync } from "node:zlib";
+
+import { manifestProblem } from "./artifact-manifest.js";
+import { tarEntry, tarGz } from "../tests/archive.mjs";
+
+const FULL = "@evil.tools.fmt";
+const own = `[package]\nname = "${FULL}"\n`;
+const other = '[package]\nname = "@acme.net.http"\n';
+const FILE = "pkg/.atto.pkg.toml";
+
+async function refused(bytes, why, name = FULL) {
+  assert.match((await manifestProblem(bytes, name)) ?? "accepted", why);
+}
+
+const ANOTHER = /name of another package/;
+
+test("a package may carry its own name only", async () => {
+  assert.equal(await manifestProblem(tarGz(tarEntry("pkg/a.txt", "x")), FULL), null);
+  assert.equal(await manifestProblem(tarGz(tarEntry(FILE, own)), FULL), null);
+  await refused(tarGz(tarEntry(FILE, other)), ANOTHER);
+  await refused(tarGz(tarEntry(FILE, '[package]\nname = "fmt"\n')), ANOTHER);
+  // Older two-level packages have a plain name.
+  assert.equal(await manifestProblem(tarGz(tarEntry("pkg/.ores.pkg.toml", '[package]\nname = "fmt"\n')), "evil/fmt"), null);
+  await refused(tarGz(tarEntry("pkg/.ores.pkg.toml", other)), ANOTHER, "evil/fmt");
+  // Only the package root counts; examples below it are other packages.
+  assert.equal(await manifestProblem(tarGz(tarEntry("pkg/example/.atto.pkg.toml", other)), FULL), null);
+});
+
+test("every way to write the same name is found", async () => {
+  for (const text of [
+    'package.name = "@acme.net.http"',
+    '["package"]\n"name" = "@acme.net.http"',
+    '[package]\nname = "\\u0040acme.net.http"',
+    '[project]\nname = "@acme.net.http"',
+    'x = """\n[package]\nname = "@evil.tools.fmt"\n"""\n[package]\nname = "@acme.net.http"',
+  ]) await refused(tarGz(tarEntry(FILE, text)), ANOTHER);
+  await refused(tarGz(tarEntry(FILE, "[package")), /not valid TOML/);
+});
+
+test("every way to write the same path is found", async () => {
+  for (const path of ["pkg/./.atto.pkg.toml", "pkg//.atto.pkg.toml", "PKG/.Atto.Pkg.TOML", "pkg\\.atto.pkg.toml"]) {
+    await refused(tarGz(tarEntry(path, other)), ANOTHER);
+  }
+  // A second copy later in the archive, also after an empty block.
+  await refused(tarGz(tarEntry(FILE, own), tarEntry(FILE, other)), ANOTHER);
+  await refused(tarGz(tarEntry(FILE, own), Buffer.alloc(512), tarEntry(FILE, other)), ANOTHER);
+  // Long names, in the GNU and the pax form, and the POSIX prefix.
+  await refused(tarGz(tarEntry("long", `${FILE}\0`, { type: "L" }), tarEntry("pkg/a.txt", other)), ANOTHER);
+  await refused(tarGz(tarEntry("pax", `27 path=${FILE}\n`, { type: "x" }), tarEntry("pkg/a.txt", other)), ANOTHER);
+  const prefix = (header) => header.write("pkg", 345);
+  await refused(tarGz(tarEntry(".atto.pkg.toml", other, { change: prefix })), ANOTHER);
+});
+
+test("an archive that can be read in two ways is refused", async () => {
+  for (const type of ["1", "2", "g", "S", "7"]) await refused(tarGz(tarEntry(FILE, own, { type })), /something other/);
+  await refused(tarGz(tarEntry("pax", "12 size=999\n", { type: "x" }), tarEntry(FILE, own)), /unclear/);
+  await refused(tarGz(tarEntry(FILE, own, { change: (header) => header.write("99", 263) })), /unclear/);
+  await refused(tarGz(tarEntry(FILE, own, { change: (header) => header.writeUInt8(0x80, 124) })), /clear size/);
+  await refused(new Uint8Array(gzipSync(tarEntry(FILE, own).subarray(0, 600))), /cut off/);
+  await refused(new Uint8Array([1]), /cannot be read/);
+  // An installer stops after the first gzip part.
+  const twice = Buffer.concat([tarGz(tarEntry(FILE, other)), tarGz(tarEntry("pkg/a.txt"))]);
+  await refused(new Uint8Array(twice), /./);
+});
+
+function zip(path, text, { extra = 0, method = 8, comment = "" } = {}) {
+  const name = Buffer.from(path);
+  const data = method === 8 ? deflateRawSync(text) : Buffer.from(text);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(method, 10);
+  central.writeUInt32LE(data.length, 20);
+  central.writeUInt16LE(name.length, 28);
+  central.writeUInt16LE(extra, 30);
+  const start = 30 + name.length + data.length;
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(46 + name.length + extra, 12);
+  end.writeUInt32LE(start, 16);
+  end.writeUInt16LE(comment.length, 20);
+  return new Uint8Array(Buffer.concat([local, name, data, central, name, Buffer.alloc(extra), end, Buffer.from(comment)]));
+}
+
+test("zip archives are checked too", async () => {
+  for (const method of [0, 8]) {
+    assert.equal(await manifestProblem(zip(FILE, own, { method }), FULL), null);
+    await refused(zip(FILE, other, { method }), ANOTHER);
+  }
+  await refused(zip("pkg/a.txt", own, { extra: 9 }), /plain zip/);
+  await refused(zip("pkg/a.txt", own, { comment: "hello" }), /plain zip/);
+});
