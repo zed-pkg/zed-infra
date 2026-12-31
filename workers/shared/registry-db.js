@@ -328,6 +328,19 @@ export async function recordVersion(db, { org, name, version }, metadata, record
   ]);
 }
 
+export async function wasRemoved(db, { org, name, version }) {
+  const row = await db
+    .prepare("SELECT removed_at FROM versions WHERE org = ? AND name = ? AND version = ?")
+    .bind(org, name, version)
+    .first();
+  return row !== null && row.removed_at !== null;
+}
+
+/** False for an account that is switched off or does not exist. */
+export async function isActiveUser(db, userId) {
+  return (await db.prepare("SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL").bind(userId).first()) !== null;
+}
+
 export async function recordYank(db, principal, { org, name, version }, yanked, now = unixNow()) {
   await db.batch([
     db
