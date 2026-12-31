@@ -8,7 +8,7 @@
 
 ## Repository role
 
-This repository owns Zed infrastructure and deployment wiring: Terraform, Kubernetes, GitOps/app-of-apps configuration, environments, image/chart references, observability, and operational runbooks.
+This repository owns Zed infrastructure and deployment wiring: Cloudflare Workers, D1, R2, Terraform, environments, observability, and operational runbooks. Cloudflare is the only backend. `examples/self-hosting` is an example that no job and no deployment uses.
 
 ## Working rules
 

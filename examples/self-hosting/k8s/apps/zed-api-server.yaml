@@ -1,14 +1,15 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: zed-web-server
+  name: zed-api-server
   namespace: argocd
 spec:
   project: default
   source:
-    repoURL: https://github.com/zed-pkg/zed-infra.git
+    repoURL: https://git.example.com/your-org/zed-infra.git
     targetRevision: main
-    path: k8s/manifests/zed-web-server/overlays/prod
+    # Change overlays/prod -> overlays/dev for a dev cluster.
+    path: examples/self-hosting/k8s/manifests/zed-api-server/overlays/prod
   destination:
     server: https://kubernetes.default.svc
     namespace: zed

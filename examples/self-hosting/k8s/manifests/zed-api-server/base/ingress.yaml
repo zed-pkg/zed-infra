@@ -7,10 +7,10 @@ metadata:
 spec:
   ingressClassName: nginx
   tls:
-    - hosts: [api.zpkg.net, registry.zpkg.net]
+    - hosts: [api.zpkg.example.com, registry.zpkg.example.com]
       secretName: zed-api-server-tls
   rules:
-    - host: api.zpkg.net
+    - host: api.zpkg.example.com
       http:
         paths:
           - path: /
@@ -20,7 +20,7 @@ spec:
                 name: zed-api-server
                 port:
                   number: 80
-    - host: registry.zpkg.net
+    - host: registry.zpkg.example.com
       http:
         paths:
           # zed-api-server.rs applies its exact registry Host state machine;

@@ -22,7 +22,7 @@ jobs:
       - name: Validate modules
         run: |
           set -euo pipefail
-          for module in terraform/cloudflare terraform/aws; do
+          for module in terraform/cloudflare; do
             echo "== $module =="
             terraform -chdir="$module" init -backend=false -input=false >/dev/null
             terraform -chdir="$module" validate
@@ -53,20 +53,6 @@ jobs:
       - name: Reject edge drift from the current machine-registry OpenAPI
         run: node workers/check-api-contract.mjs .contract/zed-api-server.rs/openapi/zed.openapi.json
 
-  kustomize-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Build overlays
-        run: |
-          set -euo pipefail
-          for overlay in k8s/manifests/*/overlays/*; do
-            echo "== $overlay =="
-            kubectl kustomize "$overlay" >/dev/null
-          done
-
   # yaml-lint below proves the files *parse*; it cannot see an invalid
   # expression. A job-level `env:` referencing ${{ runner.* }} is valid YAML
   # but makes the whole workflow fail to start — no jobs, no logs, nothing to
@@ -95,7 +81,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Validate manifest and workflow YAML syntax
+      - name: Validate workflow YAML syntax
         run: |
           python3 - <<'PY'
           import glob
@@ -103,8 +89,7 @@ jobs:
           import yaml
 
           files = sorted(
-              glob.glob("k8s/**/*.yaml", recursive=True)
-              + glob.glob(".github/workflows/*.yml")
+              glob.glob(".github/workflows/*.yml")
               + glob.glob(".github/workflows/*.yaml")
           )
           bad = 0
@@ -118,21 +103,3 @@ jobs:
           print(f"validated {len(files)} YAML files")
           sys.exit(1 if bad else 0)
           PY
-
-  preflight-contract:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Test Zed cloud preflight failure and cleanup paths
-        run: bash scripts/test-zed-cloud-preflight.sh
-
-  image-resolver-contract:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Test immutable image label, digest, and token contracts
-        run: bash scripts/test-resolve-zed-images.sh

@@ -8,4 +8,4 @@ GCP support is planned but not yet implemented. The intended shape:
 - Workload Identity for the API server's bucket access.
 
 No resources are defined here yet. Use `terraform/cloudflare` (R2) or
-`terraform/aws` (S3) today.
+the S3 example in `examples/self-hosting/terraform/aws` today.
