@@ -31,7 +31,7 @@ import {
   signIn,
 } from "../../shared/registry-db.js";
 import { isLevel, isPackageCoordinate } from "../../shared/package-segment.js";
-import { finishTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
+import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { asOurApp, githubHeaders, githubJson, isAccount } from "./github.js";
 import {
   newTokenPage,
@@ -59,7 +59,7 @@ const SIGN_IN_TARGETS = { orgs: "/orgs", "github-orgs": "/orgs", transfers: "/tr
 const RECENT_SECONDS = 600;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-/** Handing over orgs is off unless this says so. Off also stops transfers that are under way. */
+/** Handing over orgs is off unless this says so. Off also holds transfers that are under way. */
 const transfersOn = (env) => env.TRANSFERS_ENABLED === "true";
 
 export default {
@@ -86,7 +86,8 @@ export default {
   },
 
   async scheduled(event, env) {
-    if (transfersOn(env)) console.log(`${await finishTransfers(env.DB)} orgs changed hands`);
+    if (!transfersOn(env)) return holdTransfers(env.DB);
+    console.log(`${await finishTransfers(env.DB)} orgs changed hands`);
   },
 };
 

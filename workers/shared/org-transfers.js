@@ -149,6 +149,17 @@ export async function finishTransfers(db, now = unixNow()) {
   return done;
 }
 
+/**
+ * For as long as transfers are switched off: nobody sees a notice or can stop
+ * one, so the week starts again. Safe to repeat.
+ */
+export async function holdTransfers(db, now = unixNow()) {
+  await db
+    .prepare("UPDATE org_transfers SET finish_at = ?1 WHERE ended_at IS NULL AND finish_at < ?1")
+    .bind(now + WAIT_SECONDS)
+    .run();
+}
+
 async function finish(db, id, now) {
   const newId = crypto.randomUUID();
   // The first statement decides, and is the only one to write `newId`. The
@@ -190,13 +201,14 @@ async function finish(db, id, now) {
  * Whether an upload may still be stored. It can take a while, and the org may
  * have changed hands since the token was first checked.
  */
-export async function stillMayPublish(db, { userId, tokenId }, org, orgId) {
+export async function stillMayPublish(db, { userId, tokenId }, org, orgId, now = unixNow()) {
   const row = await db
     .prepare(
       `SELECT 1 FROM orgs o JOIN org_members m ON m.org = o.slug JOIN tokens t ON t.user_id = m.user_id
-       WHERE o.slug = ? AND o.id = ? AND m.user_id = ? AND t.id = ? AND t.revoked_at IS NULL`,
+       WHERE o.slug = ?1 AND o.id = ?2 AND m.user_id = ?3 AND ${isActive("?3")}
+         AND t.id = ?4 AND t.revoked_at IS NULL AND t.expires_at > ?5`,
     )
-    .bind(org, orgId, userId, tokenId)
+    .bind(org, orgId, userId, tokenId, now)
     .first();
   return row !== null;
 }
@@ -212,32 +224,47 @@ export async function signedInWithin(db, secret, seconds, now = unixNow()) {
 }
 
 const DETAILS = `t.id, t.org, t.to_provider, t.to_login, t.started_at, t.expires_at, t.approved_at, t.finish_at, t.ended_at, t.outcome,
-  (SELECT login FROM users WHERE id = t.started_by) AS from_login, ${isReceiver("?1")} AS receiving`;
+  (SELECT login FROM users WHERE id = t.started_by) AS from_login, ${isReceiver("?1")} AS receiving,
+  (${STILL_OFFERED}) AS offered`;
 /** An owner sees the org's open transfer. The two people of a transfer see it afterwards too. */
 const MAY_SEE = `(${isReceiver("?1")} OR t.started_by = ?1 OR (t.ended_at IS NULL AND ${isOwner("?1", "t.org")}))`;
 /** An unanswered request is over at its deadline, even before the schedule closes it. */
 function present(row, now) {
   const receiving = row.receiving === 1;
   const late = row.outcome === null && row.approved_at === null && row.expires_at <= now;
-  return { ...row, receiving, ...(late && { outcome: "expired", ended_at: row.expires_at }) };
+  return { ...row, receiving, offered: row.offered === 1, ...(late && { outcome: "expired", ended_at: row.expires_at }) };
 }
 
-/** This person's transfers, the newest first. */
+/**
+ * An offer to this person that they have not taken up. Strangers can make
+ * these, so they must never push anything else off a page.
+ */
+const IS_OFFER = "(t.to_user IS NULL AND t.started_by <> ?1 AND NOT " + isOwner("?1", "t.org") + ")";
+
+/** This person's transfers: those of their own orgs first, then offers to them, the newest first. */
 export async function transfersOf(db, userId, now = unixNow()) {
   const { results } = await db
-    .prepare(`SELECT ${DETAILS} FROM org_transfers t WHERE ${MAY_SEE} ORDER BY t.started_at DESC, t.rowid DESC LIMIT 50`)
+    .prepare(
+      `SELECT ${DETAILS} FROM org_transfers t WHERE ${MAY_SEE}
+       ORDER BY ${IS_OFFER}, t.started_at DESC, t.rowid DESC LIMIT 50`,
+    )
     .bind(userId)
     .all();
   return results.map((row) => present(row, now));
 }
 
-const MAX_NOTICES = 5;
+const MAX_OFFER_NOTICES = 3;
 
-/** Those to tell this person about on every page. */
+/** Those to tell this person about on every page: all that concern an org of theirs, and a few offers. */
 export async function noticesFor(db, userId, now = unixNow()) {
-  return (await transfersOf(db, userId, now))
-    .filter(({ outcome, ended_at: ended }) => outcome === null || (outcome === "done" && ended > now - REST_SECONDS))
-    .slice(0, MAX_NOTICES);
+  const current = `((t.ended_at IS NULL AND (t.approved_at IS NOT NULL OR t.expires_at > ?2))
+    OR (t.outcome = 'done' AND t.ended_at > ?2 - ${REST_SECONDS}))`;
+  const some = (which, limit) =>
+    db
+      .prepare(`SELECT ${DETAILS} FROM org_transfers t WHERE ${MAY_SEE} AND ${current} AND ${which} ORDER BY t.started_at DESC ${limit}`)
+      .bind(userId, now);
+  const [own, offers] = await db.batch([some(`NOT ${IS_OFFER}`, ""), some(IS_OFFER, `LIMIT ${MAX_OFFER_NOTICES}`)]);
+  return [...own.results, ...offers.results].map((row) => present(row, now));
 }
 
 /** What an owner would hand over, or null for anybody else. */

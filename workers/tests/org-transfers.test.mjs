@@ -5,8 +5,8 @@ import test, { after, before, beforeEach } from "node:test";
 import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 
 import {
-  APPROVE_SECONDS, approveTransfer, endTransfer, finishTransfers, MAX_DAILY_STARTS, REST_SECONDS, startTransfer,
-  stillMayPublish, WAIT_SECONDS,
+  APPROVE_SECONDS, approveTransfer, endTransfer, finishTransfers, holdTransfers, MAX_DAILY_STARTS, noticesFor, REST_SECONDS, startTransfer,
+  stillMayPublish, transferFor, transfersOf, WAIT_SECONDS,
 } from "../shared/org-transfers.js";
 import { claimOrg, createToken, MAX_ORGS_PER_USER, mayWrite, memberRole, orgId, signIn, tokenPrincipal } from "../shared/registry-db.js";
 
@@ -33,6 +33,13 @@ const publishOne = (name) =>
 /** As if github.com/<name> now belongs to this person. */
 const prove = (person, name, now) =>
   run("INSERT OR REPLACE INTO account_proofs VALUES (?, 'github', ?, ?, ?)", person, `new-${name}`, name, now + 60);
+
+/** An org that exists and belongs to nobody in the test. */
+async function otherOrg(n) {
+  const slug = `other-${count}-${n}`;
+  await run("INSERT INTO orgs (slug, id, collision_key, created_at) VALUES (?1, ?1, ?1, 1)", slug);
+  return slug;
+}
 
 before(async () => {
   mf = new Miniflare(
@@ -79,7 +86,12 @@ test("both approve, a week passes, and everything moves at once", async () => {
   assert.deepEqual(await approveTransfer(db, bo, id, T0 + 10), { id, finishAt: T0 + 10 + WAIT_SECONDS });
   assert.equal(await finishTransfers(db, T0 + 9 + WAIT_SECONDS), 0);
   assert.equal(await memberRole(db, ana, org), "owner", "nothing changes before the last step");
-  assert.equal(await stillMayPublish(db, anaAll, org, before), true);
+  assert.equal(await stillMayPublish(db, anaAll, org, before, T0), true);
+
+  assert.equal(await stillMayPublish(db, anaAll, org, before, T0 + 90 * 86400), false, "an expired token");
+  await run("UPDATE users SET disabled_at = 1 WHERE id = ?", ana);
+  assert.equal(await stillMayPublish(db, anaAll, org, before, T0), false, "a disabled account");
+  await run("UPDATE users SET disabled_at = NULL WHERE id = ?", ana);
 
   assert.equal(await finishTransfers(db, T0 + 10 + WAIT_SECONDS), 1);
   assert.equal(await finishTransfers(db, T0 + 10 + WAIT_SECONDS), 0, "a repeated run does nothing");
@@ -89,7 +101,7 @@ test("both approve, a week passes, and everything moves at once", async () => {
   assert.equal(now.verified_by, `github:new-${org}`);
   assert.notEqual(now.id, before);
   assert.equal(now.created_by, null);
-  assert.equal(await stillMayPublish(db, anaAll, org, before), false);
+  assert.equal(await stillMayPublish(db, anaAll, org, before, T0), false);
   assert.deepEqual(await Promise.all([anaAll, boAll].map((token) => mayWrite(db, token, org))), [false, true]);
   const revoked = async ({ tokenId }) => (await first("SELECT revoked_at FROM tokens WHERE id = ?", tokenId)).revoked_at !== null;
   assert.deepEqual(await Promise.all([anaHere, cyHere, anaAll, boAll].map(revoked)), [true, true, false, false]);
@@ -177,6 +189,7 @@ test("a transfer that stopped being possible changes nothing", async () => {
   };
   let id = await approve();
   await run("UPDATE org_members SET role = 'publisher' WHERE org = ?", org);
+  assert.equal((await transferFor(db, bo, id, T0)).offered, false);
   assert.equal(await finishTransfers(db, T0 + WAIT_SECONDS), 0);
   assert.equal(await outcome(id), "void");
   await run("UPDATE org_members SET role = 'owner' WHERE org = ?", org);
@@ -203,4 +216,37 @@ test("the limit counts the orgs a person holds, and a transfer cannot pass it", 
   await approveTransfer(db, bo, id, T0);
   assert.equal(await outcome(id), "done");
   assert.equal((await claim(bo, `one-more-${count}`)).error, "too_many_orgs");
+});
+
+test("offers from strangers cannot push a transfer of your own org out of sight", async () => {
+  await publishOne(org);
+  const { id } = await start();
+  await prove(bo, org, T0);
+  await approveTransfer(db, bo, id, T0);
+  for (let n = 0; n < 60; n += 1) {
+    await run(
+      `INSERT INTO org_transfers (id, org, org_id, started_by, to_provider, to_subject, to_login, started_at, expires_at)
+       SELECT ?1, slug, id, ?2, 'github', ?3, 'x', ?4, ?5 FROM orgs WHERE slug = ?6`,
+      `spam-${count}-${n}`, bo, String(count * 100), T0 + n + 1, T0 + 999, await otherOrg(n),
+    );
+  }
+  const notices = await noticesFor(db, ana, T0 + 100);
+  assert.equal(notices[0].id, id);
+  assert.equal(notices.length, 4);
+  assert.equal((await transfersOf(db, ana, T0 + 100))[0].id, id);
+  assert.equal((await noticesFor(db, bo, T0 + 100)).some((row) => row.id === id), true, "the receiver sees it too");
+  assert.deepEqual((await noticesFor(db, ana, T0 + 1000)).map((row) => row.id), [id], "late offers are gone");
+});
+
+test("a transfer held by the switch gets a new week", async () => {
+  await publishOne(org);
+  const { id } = await start();
+  await prove(bo, org, T0);
+  await approveTransfer(db, bo, id, T0);
+  const back = T0 + WAIT_SECONDS + 5000;
+  await holdTransfers(db, back);
+  await finishTransfers(db, back + WAIT_SECONDS - 1);
+  assert.equal(await outcome(id), null);
+  await finishTransfers(db, back + WAIT_SECONDS);
+  assert.equal(await outcome(id), "done");
 });

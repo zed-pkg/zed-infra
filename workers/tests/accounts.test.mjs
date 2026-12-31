@@ -1032,6 +1032,10 @@ test("an org is handed to another person on the website", async () => {
   assert.match(await get("/", again), /went from seller to/, "the old owner is told");
   assert.deepEqual(await status(publish(await tokenFor(again), "seller", "net.http", "1.0.1")), [403, "not_an_org_member"]);
   assert.equal((await publish(await tokenFor(buyer), "seller", "net.http", "1.0.1")).status, 201);
+  const ownerOf = async (version) =>
+    (await (await call("registry", `${REGISTRY}/v1/packages/seller/net.http/versions/${version}`)).json()).owner_id;
+  const row = await db.prepare("SELECT org_id, new_org_id FROM org_transfers WHERE id = ?").bind(id).first();
+  assert.deepEqual([await ownerOf("1.0.0"), await ownerOf("1.0.1")], [row.org_id, row.new_org_id], "each version says who published it");
 });
 
 test("either person can stop a transfer from an old session", async () => {
@@ -1041,6 +1045,11 @@ test("either person can stop a transfer from an old session", async () => {
   const { headers } = await post("/transfers", owner, { org: "keeper", login: "taker", id: "891" });
   const id = headers.get("location").split("/").at(-1);
   const taker = await signIn(891, "taker");
+  const page = async () => (await call("app", `${SITE}/transfers/${id}`, { headers: { cookie: taker } })).text();
+  assert.doesNotMatch(await page(), /can no longer hand/);
+  await db.prepare("UPDATE org_members SET role = 'publisher' WHERE org = 'keeper'").run();
+  assert.match(await page(), /can no longer hand/);
+  await db.prepare("UPDATE org_members SET role = 'owner' WHERE org = 'keeper'").run();
   await db.prepare("UPDATE sessions SET created_at = 1").run();
   assert.equal((await post("/transfers/end", taker, { id })).status, 303);
   assert.equal((await post("/transfers/end", owner, { id })).status, 409);
@@ -1056,4 +1065,5 @@ test("without the switch there are no transfers", async () => {
   const org = await get("/orgs/early");
   assert.equal(org.status, 200);
   assert.doesNotMatch(await org.text(), /transfers/);
+  assert.equal((await (await mf.getWorker("accounts-as-deployed")).scheduled({ cron: "41 * * * *" })).outcome, "ok");
 });

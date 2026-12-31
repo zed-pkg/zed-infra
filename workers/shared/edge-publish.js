@@ -301,7 +301,7 @@ function packageLevels(segment) {
  * `checks` says what we looked at ourselves. The rest is the publisher's word:
  * nobody here compared the tag, commit or signatures with anything.
  */
-export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, repoCheck = "none" }) {
+export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, orgId, repoCheck = "none" }) {
   const extension = artifactExtension(meta.format);
   const metadata = {
     org: route.org,
@@ -316,6 +316,9 @@ export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, recei
     registry_received_at: receivedAt,
     yanked: false,
   };
+  // Changes when the org changes hands, so zed can ask before it moves a
+  // project to a version from somebody else.
+  if (orgId) metadata.owner_id = orgId;
   if (typeof meta.vcs_commit === "string" && meta.vcs_commit !== "") {
     metadata.vcs_commit = meta.vcs_commit;
   }
@@ -727,6 +730,7 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     size: bytes.byteLength,
     cdnBase,
     receivedAt,
+    orgId: record.orgId,
     repoCheck: record.repoCheck,
   });
 

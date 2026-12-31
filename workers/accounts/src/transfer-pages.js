@@ -75,12 +75,14 @@ export function confirmPage(user, offer, { id, login }) {
 export function transferPage(user, transfer, recent) {
   const { id, org } = transfer;
   const open = transfer.outcome === null;
-  const answer = open && transfer.receiving && transfer.approved_at === null;
+  const answer = open && transfer.offered && transfer.receiving && transfer.approved_at === null;
   return page(
     `Transfer of @${org}`,
     `<p>${summary(transfer)}.</p>
+     ${open && !transfer.offered
+      ? `<p>${escape(transfer.from_login)}, who started this, can no longer hand the organization on, so it cannot happen. Stop it to start another transfer.</p>` : ""}
      ${answer ? approval(transfer, recent) : ""}
-     ${open && !transfer.receiving && transfer.approved_at === null
+     ${open && transfer.offered && !transfer.receiving && transfer.approved_at === null
       ? "<p>Send the address of this page to the other person. They sign in with that GitHub account and approve here.</p>" : ""}
      ${open ? button("/transfers/end", { id }, answer ? "Decline" : "Stop this transfer") : ""}
      ${transfer.outcome === "done"
