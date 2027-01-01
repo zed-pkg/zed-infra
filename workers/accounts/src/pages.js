@@ -28,14 +28,15 @@ export function redirect(location, cookies = []) {
   return new Response(null, { status: 303, headers });
 }
 
-/** `title` is text, `body` is HTML. */
-export function page(title, body, { status = 200, cookies = [], user = null } = {}) {
+/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in. */
+export function page(title, body, { status = 200, cookies = [], user = null, open = false } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
   for (const value of cookies) headers.append("set-cookie", value);
+  const visitor = open ? '<nav><a href="/packages">All packages</a> <a href="/">Sign in</a></nav>' : "";
   const nav =
     user &&
     `<nav><a href="/">Packages</a> <a href="/orgs">Organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a>
-     <a href="/account">Account</a>
+     <a href="/account">Account</a> <a href="/packages">All packages</a>
      <form method="post" action="/logout"><button>Sign out ${escape(user.login)}</button></form></nav>`;
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -47,7 +48,7 @@ pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? ""}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}</html>`,
+</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}</html>`,
     { status, headers },
   );
 }
@@ -71,6 +72,7 @@ export function signInPage(providers, to) {
      <p class="buttons">${buttons.join(" ")}</p>
      <p class="note">It does not matter which one you choose: the same email address is the same account. We read only your name,
        your id there and your email address. We keep the address only as a hash, to recognize you.</p>`,
+    { open: true },
   );
 }
 
@@ -116,7 +118,7 @@ export function packagesPage(user, { items, more }, offset, pageSize) {
 }
 
 /** One page of packages, with links to the pages around it. `path` is the address of the list. */
-function packageList({ items, more }, path, offset, pageSize) {
+export function packageList({ items, more }, path, offset, pageSize) {
   const rows = items.map(
     (item) => `<tr><td><a href="${packageHref(item.org, item.name)}"><code>${escape(packageName(item.org, item.name))}</code></a>
       ${item.description ? `<br><span class="note">${escape(item.description)}</span>` : ""}</td>
@@ -129,6 +131,9 @@ function packageList({ items, more }, path, offset, pageSize) {
   return `${table(["Package", "Versions", "Last change"], rows)}<p>${pages.join(" · ")}</p>`;
 }
 
+export const repositoryLink = (url) =>
+  /^https:\/\//.test(url ?? "") ? `<p><a rel="noreferrer nofollow" href="${escape(url)}">${escape(url)}</a></p>` : "";
+
 export function packagePage(user, found) {
   const { org, name } = found;
   const rows = found.versions.map(
@@ -140,7 +145,7 @@ export function packagePage(user, found) {
   return page(
     packageName(org, name),
     `${found.description ? `<p>${escape(found.description)}</p>` : ""}
-     ${/^https:\/\//.test(found.repo_url ?? "") ? `<p><a rel="noreferrer nofollow" href="${escape(found.repo_url)}">${escape(found.repo_url)}</a></p>` : ""}
+     ${repositoryLink(found.repo_url)}
      <p>Organization <a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></p>
      ${table(["Version", "Published", "Size", "By", ""], rows)}
      <p class="note">Nobody can newly install a withdrawn version. Projects that already have it in their lockfile
@@ -291,7 +296,7 @@ const ACTIONS = {
 };
 
 /** `@org.project.name`, or `org/name` for an older two-level package. */
-function packageName(org, name) {
+export function packageName(org, name) {
   return name.includes(".") ? `@${org}.${name}` : `${org}/${name}`;
 }
 
@@ -314,7 +319,7 @@ function proofPart(proof, org) {
 }
 
 export const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
-const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} kB` : `${(bytes / 1e6).toFixed(1)} MB`);
+export const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} kB` : `${(bytes / 1e6).toFixed(1)} MB`);
 
 export function hidden(fields) {
   return Object.entries(fields)

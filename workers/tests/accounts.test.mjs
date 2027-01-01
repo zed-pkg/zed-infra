@@ -157,6 +157,7 @@ before(async () => {
           name: "accounts",
           modules: modules("accounts/src/index.js"),
           serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
+          ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: {
             PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true",
             ...Object.fromEntries(
@@ -1084,10 +1085,10 @@ test("a person publishes a file on the website", async () => {
 
 test("someone outside the org sees and changes nothing there", async () => {
   const eve = await signIn(9002, "site-eve");
-  for (const path of ["/orgs/site-acme", "/packages/site-acme/net.http", "/orgs/no-such-org"]) {
+  for (const [path, expected] of [["/orgs/site-acme", 200], ["/packages/site-acme/net.http", 200], ["/orgs/no-such-org", 404]]) {
     const { status: code, html } = await view(path, eve);
-    assert.equal(code, 404, path);
-    assert.doesNotMatch(html, /site-ann|zpkg-verify/);
+    assert.equal(code, expected, path);
+    assert.doesNotMatch(html, /site-ann|zpkg-verify|packages\/yank|<h2>Members/);
   }
   assert.doesNotMatch((await view("/", eve)).html, /site-acme/);
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes" };
@@ -1099,7 +1100,7 @@ test("someone outside the org sees and changes nothing there", async () => {
 
 test("the website needs a session, and refuses another site's form for every change", async () => {
   const ann = await signIn(9001, "site-ann");
-  for (const path of ["/orgs", "/orgs/site-acme", "/packages/site-acme/net.http", "/tokens", "/account", "/publish", "/domains", "/show?with=github"]) {
+  for (const path of ["/orgs", "/tokens", "/account", "/publish", "/domains", "/show?with=github"]) {
     const { status: code, headers } = await view(path);
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
@@ -1153,6 +1154,54 @@ test("text from a package or a name cannot become markup", async () => {
     assert.match(headers.get("content-security-policy"), /default-src 'none'/);
     assert.equal(headers.get("cache-control"), "no-store");
   }
+  for (const path of ["/packages", "/packages?q=%22%3E%3Cimg", "/orgs/site-acme", "/packages/site-acme/net.http"]) {
+    assert.doesNotMatch((await view(path)).html, /<img|javascript:/, path);
+  }
+});
+
+test("anybody can go from all packages to an org and its packages", async () => {
+  const pat = await signIn(9050, "open-pat");
+  await proveLogin("open-pat", "open-org");
+  await post("/orgs", pat, { org: "open-org" });
+  const hidden = await view("/orgs/open-org");
+  const missing = await view("/orgs/no-such-org");
+  assert.deepEqual([hidden.status, hidden.html], [404, missing.html], "a claimed name without packages is not given away");
+
+  const token = await tokenFor(pat);
+  for (const version of ["1.0.0", "1.1.0"]) assert.equal((await publish(token, "open-org", "net.http", version)).status, 201);
+  assert.equal((await publish(token, "open-org", "net.gone")).status, 201);
+  assert.equal((await post("/packages/yank", pat, { org: "open-org", name: "net.gone", version: "1.0.0", yanked: "yes" })).status, 303);
+
+  const all = await view("/packages?q=open-org");
+  assert.match(all.html, /href="\/orgs\/open-org"/);
+  assert.match(all.html, /href="\/packages\/open-org\/net\.http"/);
+  assert.match((await view("/packages?q=no-such-thing")).html, /Nothing matches/);
+
+  const org = await view("/orgs/open-org");
+  assert.equal(org.status, 200);
+  assert.match(org.html, /@open-org\.net\.http/);
+  assert.match(org.html, /This name is verified/);
+  assert.doesNotMatch(org.html, /net\.gone|open-pat|zpkg-verify|open-org\.org|for-open-org/);
+
+  const one = await view("/packages/open-org/net.http");
+  assert.match(one.html, /<code>1\.1\.0<\/code>/);
+  assert.match(one.html, /github\.com\/open-org\/x/);
+  assert.doesNotMatch(one.html, /open-pat|packages\/yank/);
+  assert.equal((await view("/packages/open-org/net.gone")).status, 404, "nothing of it can be installed");
+
+  await db.prepare("UPDATE versions SET removed_at = 1 WHERE org = 'open-org' AND version = '1.1.0'").run();
+  assert.doesNotMatch((await view("/packages/open-org/net.http")).html, /1\.1\.0/, "a version that was taken down");
+  await db.prepare("UPDATE versions SET removed_at = NULL WHERE org = 'open-org'").run();
+  assert.match((await view("/orgs/open-org", pat)).html, /<h2>Members/, "a member still sees everything");
+});
+
+test("one address cannot open the public pages without end", async () => {
+  const open = async (path) =>
+    (await call("app", `${SITE}${path}`, { headers: { "cf-connecting-ip": "2001:db8:9:9::1" } })).status;
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < 10_000) await new Promise((resolve) => setTimeout(resolve, left + 100));
+  for (let count = 1; count <= 60; count += 1) assert.equal(await open("/orgs/no-such-org"), 404);
+  for (const path of ["/packages", "/orgs/open-org", "/packages/open-org/net.http"]) assert.equal(await open(path), 429, path);
 });
 
 test("the older address only leads to the website", async () => {
@@ -1317,7 +1366,7 @@ test("an org is handed to another person on the website", async () => {
   assert.match(await get("/orgs/seller", again), /Hand this organization/, "still the seller's");
   await db.prepare("UPDATE org_transfers SET finish_at = unixepoch() WHERE id = ?").bind(id).run();
   await schedule();
-  assert.match(await get("/orgs/seller", again), /Not found/);
+  assert.doesNotMatch(await get("/orgs/seller", again), /<h2>Members|zpkg-verify/, "the seller sees what anybody sees");
   assert.match(await get("/orgs/seller", buyer), /took over the organization/);
   assert.match(await get("/", again), /went from seller to/, "the old owner is told");
   assert.deepEqual(await status(publish(await tokenFor(again), "seller", "net.http", "1.0.1")), [403, "not_an_org_member"]);

@@ -4,7 +4,7 @@ Cloudflare is the only backend. No server runs behind any of these names.
 
 | Hostname | Worker | What it serves |
 | --- | --- | --- |
-| `app.zpkg.net` | `app-proxy`, `accounts` | The one website where people manage packages, organizations and tokens. |
+| `app.zpkg.net` | `app-proxy`, `accounts` | The one website where people manage packages, organizations and tokens. Anybody can look at published packages there, and at the organizations they belong to. |
 | `web.zpkg.net`, `user.zpkg.net` | `web-proxy`, `user-proxy` | Redirects to `app.zpkg.net`. |
 | `auth.zpkg.net` | `accounts` | The older address of the website. It redirects there, and GitHub returns to it after a sign-in. |
 | `org.zpkg.net` | `org-proxy` | Organization login: redirects to `app.zpkg.net/orgs`. |

@@ -9,6 +9,8 @@
  *
  * This Worker cannot write packages. It asks the registry Worker, which
  * decides for itself whether the person may.
+ *
+ * Anybody can look at published packages and their orgs (public-pages.js).
  */
 
 import {
@@ -40,6 +42,7 @@ import {
   tokensPage,
 } from "./pages.js";
 import { providersFor } from "./providers.js";
+import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
 import { account, callback, connect, login, logout, show, welcome } from "./sign-in.js";
 import * as transfers from "./transfers.js";
@@ -94,7 +97,7 @@ function toSite(url, env) {
   return redirect(`${env.PUBLIC_URL}/`);
 }
 
-const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout };
+const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse };
 const SIGNED_IN = {
   "GET /orgs": orgs,
   "POST /orgs": claimOrg,
@@ -140,11 +143,11 @@ function findRoute(method, pathname) {
   const [, area, org, name, ...rest] = pathname.split("/");
   if (rest.length > 0) return null;
   if (area === "orgs" && name === undefined && isLevel(org)) {
-    return { handler: oneOrg, signedIn: true, params: { org } };
+    return { handler: oneOrg, signedIn: false, params: { org } };
   }
   if (area === "transfers" && name === undefined && UUID.test(org)) return transferRoute(transfers.show, { id: org });
   if (area === "packages" && isPackageCoordinate(org, name)) {
-    return { handler: onePackage, signedIn: true, params: { org, name } };
+    return { handler: onePackage, signedIn: false, params: { org, name } };
   }
   return null;
 }
@@ -161,9 +164,15 @@ function offsetOf(url) {
   return Number.isInteger(after) && after > 0 && after <= 100000 ? after : 0;
 }
 
-async function onePackage({ env, user, params }) {
-  const found = await packageOfUser(env.DB, user.id, params.org, params.name);
-  return found ? packagePage(user, found) : notYours(user);
+function browse(context) {
+  return open.browse({ ...context, offset: offsetOf(context.url) });
+}
+
+/** Members can change what they see here. Everybody else gets the public page. */
+async function onePackage(context) {
+  const { env, user, params } = context;
+  const found = user && (await packageOfUser(env.DB, user.id, params.org, params.name));
+  return found ? packagePage(user, found) : open.showPackage(context);
 }
 
 async function yank({ request, env, user }) {
@@ -184,10 +193,11 @@ async function orgs({ env, user }) {
   return orgsPage(user, held, proofs, providersFor(env, "owned"));
 }
 
-async function oneOrg({ env, url, user, params }) {
+async function oneOrg(context) {
+  const { env, url, user, params } = context;
   const offset = offsetOf(url);
-  const found = await orgOfUser(env.DB, user.id, params.org, offset);
-  if (!found) return notYours(user);
+  const found = user && (await orgOfUser(env.DB, user.id, params.org, offset));
+  if (!found) return open.showOrg({ ...context, offset });
   const canTransfer = transfersOn(env) && (await memberRole(env.DB, user.id, params.org)) === "owner";
   return orgPage(user, found, { canTransfer, offset, pageSize: PACKAGES_PER_PAGE });
 }

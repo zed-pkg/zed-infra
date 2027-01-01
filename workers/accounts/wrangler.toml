@@ -42,6 +42,13 @@ binding = "REGISTRY"
 service = "zpkg-registry-proxy"
 entrypoint = "site"
 
+# How often one address may open the public pages. The same budget as searching
+# at the registry, because the id is the same.
+[[ratelimits]]
+name = "READ_LIMIT"
+namespace_id = "7301"
+simple = { limit = 60, period = 60 }
+
 [observability]
 enabled = true
 head_sampling_rate = 1

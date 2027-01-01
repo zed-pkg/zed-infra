@@ -7,6 +7,7 @@ import { authenticate, handleEdgePublish, handleEdgeYank, refuseScope } from "..
 import { jsonResponse, parseRegistryPath } from "../../shared/github-fallback.js";
 import { publicNativeHostFromOrg } from "../../shared/native-public.js";
 import { collisionKey } from "../../shared/package-segment.js";
+import { overReadLimit } from "../../shared/read-limit.js";
 import { claimOrg, listChanges, searchPackages } from "../../shared/registry-db.js";
 
 const MAX_ORG_PAGES = 20;
@@ -133,17 +134,6 @@ async function changes(request, env, url) {
   const limit = boundedInteger(url.searchParams.get("limit"), 500, 1, 1000);
   const response = answer(200, await listChanges(env.DB, after, limit));
   return request.method === "HEAD" ? new Response(null, response) : response;
-}
-
-/**
- * These requests need no token and read the database, so each address gets a
- * budget. One household holds a whole /64 of IPv6 addresses.
- */
-async function overReadLimit(request, env) {
-  if (!env.READ_LIMIT) return false;
-  const address = request.headers.get("cf-connecting-ip") ?? "";
-  const key = address.includes(":") ? address.split("::")[0].split(":").slice(0, 4).join(":") : address;
-  return !(await env.READ_LIMIT.limit({ key })).success;
 }
 
 function tooManyReads() {

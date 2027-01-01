@@ -610,6 +610,41 @@ export async function packagesOfUser(db, userId, offset) {
   return onePage(results);
 }
 
+/** SQL for the versions of package `p` that can be newly installed. */
+const AVAILABLE = "FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL";
+
+/** What anybody may see of an org, or null while it has no package to install. */
+export async function publicOrg(db, org, offset = 0) {
+  if (isOtherRegistryName(org)) return null;
+  const [found, packages] = await db.batch([
+    db.prepare("SELECT slug, verified_by IS NOT NULL AS verified FROM orgs WHERE slug = ?").bind(org),
+    db
+      .prepare(
+        `SELECT p.org, p.name, p.description, p.updated_at, (SELECT count(*) ${AVAILABLE}) AS versions FROM packages p
+         WHERE p.org = ? AND EXISTS (SELECT 1 ${AVAILABLE}) ORDER BY p.updated_at DESC, p.name LIMIT ? OFFSET ?`,
+      )
+      .bind(org, PACKAGES_PER_PAGE + 1, offset),
+  ]);
+  if (found.results.length !== 1 || packages.results.length === 0) return null;
+  return { ...found.results[0], packages: onePage(packages.results) };
+}
+
+/** What anybody may see of a package with its last 200 versions, or null when none can be installed. */
+export async function publicPackage(db, org, name) {
+  if (isOtherRegistryName(org)) return null;
+  const [found, versions] = await db.batch([
+    db.prepare("SELECT description, repo_url FROM packages WHERE org = ? AND name = ?").bind(org, name),
+    db
+      .prepare(
+        `SELECT v.version, v.size, v.received_at FROM packages p JOIN versions v ON v.org = p.org AND v.name = p.name
+         WHERE p.org = ? AND p.name = ? AND v.yanked = 0 AND v.removed_at IS NULL
+         ORDER BY v.received_at DESC, v.rowid DESC LIMIT 200`,
+      )
+      .bind(org, name),
+  ]);
+  return versions.results.length ? { ...found.results[0], versions: versions.results } : null;
+}
+
 /** One package with its last 200 versions, or null unless this person belongs to its org. */
 export async function packageOfUser(db, userId, org, name) {
   const [found, versions] = await db.batch([

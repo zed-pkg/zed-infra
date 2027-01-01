@@ -76,7 +76,9 @@ A signature needs the publisher's private key, so only `zed publish` can make on
 
 One account may publish 200 versions and 1 GiB in 24 hours. The operator token has no limit. It works only in orgs that have no members.
 
-One address may search 60 times a minute (`READ_LIMIT` in `registry-proxy/wrangler.toml`).
+One address may search, or open the public pages of app.zpkg.net, 60 times a minute. `READ_LIMIT` in the `wrangler.toml` of `registry-proxy` and `accounts` is one budget, because both have the same `namespace_id`.
+
+The public pages show an org once it has a version that can be installed: its packages, and whether its name was proved. Before that it looks like a name that does not exist. Members, changes, publishers and the proofs themselves are shown only to members.
 
 Repository and mirror addresses must be `https` with a public host name, or `git@github.com:owner/repo`.
 
