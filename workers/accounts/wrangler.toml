@@ -19,7 +19,9 @@ CALLBACK_URL = "https://auth.zpkg.net/callback"
 GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
 GITLAB_CLIENT_ID = "8d943583c773b62b6bc9c416fc4aa4ad8db8baf8706447ee751922f733a1c5cf"
 GOOGLE_CLIENT_ID = "967871248172-tbh1bp5qdb0ts79e0rb6005mhib4m22j.apps.googleusercontent.com"
-ATLASSIAN_CLIENT_ID = "prN3RjcfmYayWxXOQbcHv9T9msfcC7wZ"
+# Off, because Atlassian ends the sign-in with "This app requires access to a
+# User identity site". Our app is "prN3RjcfmYayWxXOQbcHv9T9msfcC7wZ".
+ATLASSIAN_CLIENT_ID = ""
 BITBUCKET_CLIENT_ID = "X8HyT4G8QJbzmjSwyU9C7LWcnvASJKZg"
 HUGGINGFACE_CLIENT_ID = ""
 
@@ -45,6 +47,12 @@ database_name = "zpkg-registry"
 database_id = "481f00a2-dcfc-4ab7-8e4f-aabde85e116d"
 migrations_dir = "../registry-db/migrations"
 
+# The locks of the registry Worker (shared/org-lock.js).
+[[durable_objects.bindings]]
+name = "ORG_LOCK"
+class_name = "OrgLock"
+script_name = "zpkg-registry-proxy"
+
 # A named entry point that has no address of its own.
 [[services]]
 binding = "REGISTRY"
@@ -67,6 +75,12 @@ allowed_sender_addresses = ["codes@mail.zpkg.net"]
 name = "READ_LIMIT"
 namespace_id = "7301"
 simple = { limit = 60, period = 60 }
+
+# The lists of packages and orgs. Their search asks while people type.
+[[ratelimits]]
+name = "BROWSE_LIMIT"
+namespace_id = "7305"
+simple = { limit = 240, period = 60 }
 
 [observability]
 enabled = true

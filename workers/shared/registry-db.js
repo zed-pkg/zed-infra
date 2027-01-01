@@ -833,19 +833,21 @@ export async function listChanges(db, after, limit) {
   };
 }
 
-/** Packages with at least one version, newest first, optionally matching `query`. */
+/** Packages with at least one version, optionally matching `query`: first by their whole name, then by a part of it, then by their description. The newest come first in each. */
 export async function searchPackages(db, query, limit, offset = 0) {
   // Not LIKE: D1 refuses a pattern of more than 50 bytes, and a question is often longer.
   const wanted = query.replace(/^@/, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const named = "(instr(p.org || '/' || p.name, ?1) > 0 OR instr(p.org || '.' || p.name, ?1) > 0)";
   const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL)
-    AND (instr(p.org || '/' || p.name, ?1) > 0 OR instr(p.org || '.' || p.name, ?1) > 0 OR instr(lower(p.description), ?1) > 0)`;
+    AND (${named} OR instr(lower(p.description), ?1) > 0)`;
   const [items, total] = await db.batch([
     db
       .prepare(
         `SELECT p.org, p.name, p.description,
            (SELECT v.version FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0
               AND v.removed_at IS NULL ORDER BY v.received_at DESC, v.rowid DESC LIMIT 1) AS latest
-         FROM packages p WHERE ${where} ORDER BY p.updated_at DESC, p.org, p.name LIMIT ?2 OFFSET ?3`,
+         FROM packages p WHERE ${where}
+         ORDER BY ?1 IN (p.name, p.org || '/' || p.name, p.org || '.' || p.name) DESC, ${named} DESC, p.updated_at DESC, p.org, p.name LIMIT ?2 OFFSET ?3`,
       )
       .bind(wanted, limit, offset),
     db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(wanted),
@@ -930,11 +932,15 @@ export async function publicOrg(db, org, offset = 0) {
   return { ...found.results[0], packages: onePage(packages.results) };
 }
 
+/** SQL: 1 when package `p` has moved and a version can be installed under its new name. */
+export const MOVE_READY = `EXISTS (SELECT 1 FROM versions v
+  WHERE v.org = p.moved_to_org AND v.name = p.moved_to_name AND v.yanked = 0 AND v.removed_at IS NULL)`;
+
 /** What anybody may see of a package with its last 200 versions, or null when none can be installed. */
 export async function publicPackage(db, org, name) {
   if (isOtherRegistryName(org)) return null;
   const [found, versions] = await db.batch([
-    db.prepare("SELECT description, repo_url FROM packages WHERE org = ? AND name = ?").bind(org, name),
+    db.prepare(`SELECT p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready FROM packages p WHERE p.org = ? AND p.name = ?`).bind(org, name),
     db
       .prepare(
         `SELECT v.version, v.size, v.received_at FROM packages p JOIN versions v ON v.org = p.org AND v.name = p.name
@@ -960,7 +966,9 @@ export async function packageOfUser(db, userId, org, name) {
   const [found, versions] = await db.batch([
     db
       .prepare(
-        `SELECT p.org, p.name, p.description, p.repo_url FROM packages p JOIN org_members m ON m.org = p.org
+        `SELECT p.org, p.name, p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready, m.role,
+           (SELECT id FROM package_moves WHERE org = p.org AND name = p.name AND ended_at IS NULL) AS move_id
+         FROM packages p JOIN org_members m ON m.org = p.org
          WHERE m.user_id = ? AND p.org = ? AND p.name = ?`,
       )
       .bind(userId, org, name),

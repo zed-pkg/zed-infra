@@ -22,6 +22,8 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts`, `mcp` 
    | Bitbucket | a workspace's settings, OAuth consumers; "private consumer" | Account: Email and Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
    | Hugging Face (sign-in only, proves no org name) | huggingface.co/settings/applications/new | `openid`, `profile`, `email` | `ZPKG_HUGGINGFACE_CLIENT_SECRET` |
 
+   Atlassian is switched off: its page refuses the sign-in with "This app requires access to a User identity site", although the app is account-level and shared. Nobody has signed in with it. To try again, put the id back into `accounts/wrangler.toml`.
+
 5. Make the key that encrypts the secrets of authenticator apps with `openssl rand -base64 32`, and put it into the repository secret `ZPKG_TOTP_KEY`. Keep a copy in a password manager, because GitHub and Cloudflare never show it again. With another key no code is right any more, and nobody can sign in. The deploy stops if it is missing.
 6. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
@@ -110,9 +112,25 @@ There is an older way without a code, for a person who has signed in with GitHub
 
 ### Transfers
 
-`shared/org-transfers.js` hands an org to somebody else. An owner names an account, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+`shared/org-transfers.js` hands an org to somebody else. An owner names an account by its username, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+
+**Nothing happens halfway.** Each step is one D1 transaction that checks everything again. A version is also a file in R2, which no transaction covers, so there is a lock for each org too: the Durable Object `OrgLock` in the registry Worker (`shared/org-lock.js`). Publishing and withdrawing share it, and a handover takes it alone. A handover that cannot get it runs an hour later, and a publish gets 503 `org_busy`. A lock that nobody gives back ends after 30 seconds.
+
+Before you switch transfers on, `zed` has to warn people when a package they use comes from a new owner. It notes `owner_id` in the lockfile, but a release that compares it is still missing.
 
 The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. When orgs can have more than one owner, the co-owners need that notice after the transfer too.
+
+### Moving one package
+
+`shared/package-moves.js` gives a package another name, in the same org or in another one. The org is part of the name, and the name is in every archive, so the old versions cannot go along:
+
+- **The old name** keeps its versions, and they still install. It takes no new ones (409 `package_moved`), its page points to the new name, and the registry's listing says so in `moved_to`, such as `"@acme.net.http"`, once a version can be installed there. Withdrawing a version there still works.
+- **The new name** gets the next versions. It may be a package that exists already, but not one that has moved away itself.
+- **Nobody is moved without noticing.** A project gets code from the new org only after somebody writes the new name into it. So this does not wait for `TRANSFERS_ENABLED`, but `zed` does not show `moved_to` yet.
+
+Somebody who owns both orgs moves a package at once. Otherwise an owner of the new org has five days to approve, and then either side can stop it for seven days. An owner of the old org can open the old name again at any time. Starting and approving need a sign-in from the last 10 minutes, and one person can start five a day.
+
+The last step is one D1 transaction under the lock of the old org, as for a transfer. The accounts Worker runs it every hour for moves that are due. `packages.moved_to_org` and `moved_to_name` say where a package is now, and `package_moves` is the history. The listing is the one answer about a move that installers read, and it leaves `moved_to` out when D1 does not answer within half a second.
 
 ## Publishing
 
@@ -151,7 +169,7 @@ Publishing always takes an account. One account may publish:
 
 The numbers are in `shared/registry-db.js`, and each window ends now: "a day" is the last 24 hours. `uploads` counts a version before its file is stored, in the same statement that checks the limit, so parallel uploads cannot pass it. An upload that fails after that still counts; one that is refused, or a version that exists already, does not. The answer is 429 with `retry-after`. The limits are for the account and not for the org, so each member has their own. The operator token has no limit. It works only in orgs that have no members.
 
-One address may search, or open the public pages of app.zpkg.net, 60 times a minute. `READ_LIMIT` in the `wrangler.toml` of `registry-proxy` and `accounts` is one budget, because both have the same `namespace_id`.
+One address may search at the registry, or open the public pages of app.zpkg.net, 60 times a minute. The lists of packages and orgs have a budget of their own, 240 a minute (`BROWSE_LIMIT` in `accounts`), because their search asks while people type. `READ_LIMIT` in the `wrangler.toml` of `registry-proxy` and `accounts` is one budget, because both have the same `namespace_id`.
 
 Installing takes no account. One address may make 3,000 requests a minute to the registry and the CDN together (`INSTALL_LIMIT` in both `wrangler.toml` files), which is some 1,000 packages. It is this large because an office, a VPN or a CI service can share one address, and we cannot tell which addresses those are. For IPv6, a /64 counts as one address. Cloudflare counts in each of its locations separately and not exactly. If counting fails, installs go on.
 
@@ -195,6 +213,8 @@ To see what needs a look: `SELECT org, name, version, findings FROM version_scan
 ## Search by meaning
 
 The website, `/v1/search` at the registry and the MCP server find packages and orgs by what they do. Only `mcp` has the model and the index. The other two ask it through the entry point `finder`, which has no address. They get names back and look each up in D1, so a withdrawn version never appears. All of them together may ask 600 times a minute (`PUBLIC_LIMIT`). Above that, after 2.5 seconds, or when `mcp` is down, they show what matches the text.
+
+On the website the results follow what people type (`accounts/src/live-search.js`), and the meaning counts from three letters on. A search shows its best 100: a package with exactly this name, then names with the text in them, then descriptions, then what is similar. Without a search the list goes on when people scroll. Without the script, the form and a "More" link do the same.
 
 - **Packages:** `/packages` on the website and `/v1/search` list first what matches the text, in the order as before, and then what is near in meaning. In `/v1/search` those are only on the first page, and only as many as `limit` leaves room for.
 - **Orgs:** an org has no description of its own, so it is as near as its nearest package (`findOrgs` in `shared/catalogue-search.js`). There are no vectors of orgs. The website and the MCP server say which packages were the reason.

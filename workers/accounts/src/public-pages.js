@@ -7,24 +7,36 @@
 
 import { findOrgs, nearInMeaning, packagesAt } from "../../shared/catalogue-search.js";
 import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
-import { overReadLimit } from "../../shared/read-limit.js";
+import { overBrowseLimit, overReadLimit } from "../../shared/read-limit.js";
 import { filesHref } from "./package-files.js";
+import { SEARCH_SCRIPT } from "./live-search.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { scanSection } from "./scan-section.js";
+import { movedNote } from "./move-pages.js";
 import { day, escape, packageHref, packageList, page, problem, repositoryLink, size, table } from "./pages.js";
 
 const MAX_QUERY_LENGTH = 200;
 const MAX_SIMILAR = 20;
+/** A search shows its best results at once, and no more than these. */
+const MAX_FOUND = 100;
+/** One or two letters mean nothing yet, and people type them on the way to a word. */
+const MIN_MEANING_LENGTH = 3;
 
 const queryOf = (url) => (url.searchParams.get("q") ?? "").trim().slice(0, MAX_QUERY_LENGTH);
 
 const searchForm = (path, label, hint, query) =>
-  `<form method="get" action="${path}"><input type="search" name="q" size="32" aria-label="${label}" placeholder="${hint}" maxlength="${MAX_QUERY_LENGTH}" value="${escape(query)}"> <button>Search</button></form>`;
+  `<form id="search" method="get" action="${path}"><input type="search" name="q" size="32" aria-label="${label}" placeholder="${hint}" maxlength="${MAX_QUERY_LENGTH}" value="${escape(query)}"> <button>Search</button></form>
+   <p id="search-status" class="note" role="status" style="min-height:1.5em;margin:0"></p>`;
+
+/** What `live-search.js` replaces, and where it adds rows. */
+const results = (content, next) => `<div id="results">${content}${next ? `<p id="more"><a href="${next}">More</a></p>` : ""}</div>`;
+
+const meaningOf = (env, query) => (query.length < MIN_MEANING_LENGTH ? null : nearInMeaning(env, query));
 
 /** Runs `show` unless this address has asked too often. */
-export const limited = (show) => async (context) =>
-  (await overReadLimit(context.request, context.env))
+export const limited = (show, over = overReadLimit) => async (context) =>
+  (await over(context.request, context.env))
     ? problem("Too many requests", "Try again in a minute.", "/packages", context.user, 429)
     : show(context);
 
@@ -34,55 +46,53 @@ const notFound = (user) =>
 export const browse = limited(async ({ env, url, user, offset }) => {
   const query = queryOf(url);
   const [{ items, total }, near] = await Promise.all([
-    searchPackages(env.DB, query, PACKAGES_PER_PAGE, offset),
-    offset === 0 ? nearInMeaning(env, query) : null,
+    query ? searchPackages(env.DB, query, MAX_FOUND) : searchPackages(env.DB, "", PACKAGES_PER_PAGE, offset),
+    meaningOf(env, query),
   ]);
   const segmentOf = ({ project, name }) => (project ? `${project}.${name}` : name);
   const shown = new Set(items.map((item) => `${item.org}/${segmentOf(item)}`));
-  const similar = (await packagesAt(env.DB, near ?? [])).filter((item) => !shown.has(`${item.org}/${segmentOf(item)}`)).slice(0, MAX_SIMILAR);
+  const similar = (await packagesAt(env.DB, near ?? [])).filter((item) => !shown.has(`${item.org}/${segmentOf(item)}`)).slice(0, Math.min(MAX_SIMILAR, MAX_FOUND - items.length));
   const rowOf = ({ org, project, name, description, latest }) => {
     const segment = segmentOf({ project, name });
     return `<tr><td><a href="${packageHref(org, segment)}"><code>${escape(packageName(org, segment))}</code></a>${note(description)}</td>
       <td><a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></td><td><code>${escape(latest)}</code></td></tr>`;
   };
   const list = (found) => table(["Package", "Organization", "Latest"], found.map(rowOf));
-  const href = (after) => `/packages?${escape(new URLSearchParams({ ...(query && { q: query }), after }))}`;
-  const pages = [
-    offset > 0 && `<a href="${href(Math.max(0, offset - PACKAGES_PER_PAGE))}">Newer</a>`,
-    offset + PACKAGES_PER_PAGE < total && `<a href="${href(offset + PACKAGES_PER_PAGE)}">Older</a>`,
-  ].filter(Boolean);
+  const after = offset + PACKAGES_PER_PAGE;
   return page(
     "Packages",
     `${searchForm("/packages", "Search packages", "a name, or what it should do", query)}
-     ${items.length ? `${list(items)}<p>${pages.join(" · ")}</p>` : ""}
-     ${similar.length ? `<h2>Similar to your search</h2>${list(similar)}` : ""}
-     ${items.length + similar.length ? "" : `<p>${query ? "Nothing matches." : "Nothing has been published yet."}</p>`}`,
-    { user, open: true },
+     ${results(
+       `${items.length ? list(items) : ""}
+       ${query && total > MAX_FOUND ? `<p>These are the best ${MAX_FOUND}. Add a word to find others.</p>` : ""}
+       ${similar.length ? `<h2>Similar to your search</h2>${list(similar)}` : ""}
+       ${items.length + similar.length ? "" : `<p>${query ? "Nothing matches." : "Nothing has been published yet."}</p>`}`,
+       !query && after < total && `/packages?after=${after}`,
+     )}`,
+    { user, open: true, script: SEARCH_SCRIPT },
   );
-});
+}, overBrowseLimit);
 
 export const browseOrgs = limited(async ({ env, url, user, offset }) => {
   const query = queryOf(url);
   const { items, more } = query
-    ? { items: await findOrgs(env.DB, query, await nearInMeaning(env, query)), more: false }
+    ? { items: await findOrgs(env.DB, query, await meaningOf(env, query), MAX_FOUND), more: false }
     : await publicOrgs(env.DB, offset);
   const rows = items.map(
     ({ slug, verified, packages, updated_at: updated, near = [] }) =>
       `<tr><td><a href="/orgs/${escape(slug)}"><code>${escape(orgName(slug))}</code></a>${verified ? note("Verified name") : ""}${note(near.map((name) => packageName(slug, name)).join(", "))}</td>
       <td>${packages}</td><td>${day(updated)}</td></tr>`,
   );
-  const pages = [
-    !query && offset > 0 && `<a href="/organizations?after=${Math.max(0, offset - PACKAGES_PER_PAGE)}">Previous</a>`,
-    more && `<a href="/organizations?after=${offset + PACKAGES_PER_PAGE}">Next</a>`,
-  ].filter(Boolean);
   return page(
     "Organizations",
     `${searchForm("/organizations", "Search organizations", "a name, or what its packages do", query)}
-     ${rows.length ? table(["Organization", "Packages", "Updated"], rows) : `<p>${query ? "Nothing matches." : "No organization has published a package yet."}</p>`}
-     <p>${pages.join(" · ")}</p>`,
-    { user, open: true },
+     ${results(
+       rows.length ? table(["Organization", "Packages", "Updated"], rows) : `<p>${query ? "Nothing matches." : "No organization has published a package yet."}</p>`,
+       more && `/organizations?after=${offset + PACKAGES_PER_PAGE}`,
+     )}`,
+    { user, open: true, script: SEARCH_SCRIPT },
   );
-});
+}, overBrowseLimit);
 
 export const showOrg = limited(async ({ env, user, params, offset }) => {
   const org = await publicOrg(env.DB, params.org, offset);
@@ -104,7 +114,7 @@ export const showPackage = limited(async ({ env, user, params: { org, name } }) 
   const { version } = found.versions[0];
   return page(
     packageName(org, name),
-    `${found.description ? `<p>${escape(found.description)}</p>` : ""}${repositoryLink(found.repo_url)}
+    `${movedNote(found)}${found.description ? `<p>${escape(found.description)}</p>` : ""}${repositoryLink(found.repo_url)}
      <p>Organization <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></p>
      ${table(["Version", "Published", "Size"], rows)}
      ${scanSection(version, await scanOf(env.DB, { org, name, version }))}`,
