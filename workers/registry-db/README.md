@@ -336,3 +336,8 @@ A yanked version keeps its copy. To take a file down:
 ## Going back to the API server
 
 Import every version in R2 into the API server first. Its 404 is final, so a package it does not know disappears. Then set `REGISTRY_BACKEND` to `"origin"` and deploy.
+
+## Migration checks
+
+[Registry migration gate](convergence/README.md) covers D1 history replay,
+the PostgreSQL replica rehearsal, read-only drift checks and receipt verification.

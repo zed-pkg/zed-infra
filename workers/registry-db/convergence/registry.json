@@ -1,0 +1,37 @@
+{
+  "product": "zed-registry-v1",
+  "schema": "zed_mirror",
+  "tables": {
+    "packages": {
+      "key": ["org", "name"],
+      "min_rows": 1,
+      "exhaustive": true,
+      "columns": {
+        "org": "text", "name": "text", "collision_key": "text",
+        "description": "text", "repo_url": "text", "created_at": "integer",
+        "updated_at": "integer", "created_by": "text",
+        "moved_to_org": "text", "moved_to_name": "text",
+        "icon": "text", "hosts": "text"
+      }
+    },
+    "versions": {
+      "key": ["org", "name", "version"],
+      "min_rows": 1,
+      "exhaustive": true,
+      "columns": {
+        "org": "text", "name": "text", "version": "text",
+        "sha256": "text", "size": "integer", "org_id": "text",
+        "repo_check": "text", "repo_id": "integer", "published_by": "text",
+        "token_id": "text", "received_at": "integer", "yanked": "boolean",
+        "removed_at": "integer"
+      }
+    }
+  },
+  "invariants": [
+    {"rule":"nonnegative","table":"versions","column":"size"},
+    {"rule":"required","table":"versions","column":"sha256"},
+    {"rule":"required","table":"versions","column":"yanked"},
+    {"rule":"one_of","table":"versions","column":"repo_check",
+     "values":["proven","unchecked_host","none","operator"]}
+  ]
+}
