@@ -19,8 +19,8 @@ GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
 GITLAB_CLIENT_ID = "8d943583c773b62b6bc9c416fc4aa4ad8db8baf8706447ee751922f733a1c5cf"
 GOOGLE_CLIENT_ID = ""
 ATLASSIAN_CLIENT_ID = "JUrKjP948TnANmiUMGQjfiR2uuU5WZnR"
-# Only to show who owns a workspace, not to sign in.
 BITBUCKET_CLIENT_ID = "X8HyT4G8QJbzmjSwyU9C7LWcnvASJKZg"
+HUGGINGFACE_CLIENT_ID = ""
 
 # Who may make codes for reserved names at /codes: permanent ids, separated by
 # spaces. 2148448 is github.com/the1mills.

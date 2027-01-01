@@ -1,7 +1,9 @@
-/** The HTML of app.zpkg.net. No script runs on any page. */
+/** The HTML of app.zpkg.net. The only script is the one in last-sign-in.js. */
 
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey } from "../../shared/package-segment.js";
+import { icon } from "./icons.js";
+import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { notices } from "./transfer-pages.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { providerName } from "./providers.js";
@@ -11,7 +13,7 @@ const TOKEN_DAYS = [30, 90, 365];
 const SECURITY_HEADERS = {
   "cache-control": "no-store",
   "content-security-policy":
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    `default-src 'none'; script-src ${SCRIPT_HASH}; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
   // Not "no-referrer": with that, browsers send "Origin: null" with our own
   // forms, and the check in index.js refuses them.
   "referrer-policy": "same-origin",
@@ -47,9 +49,10 @@ nav{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin-bottom:2rem}n
 h1{overflow-wrap:anywhere}label{display:block;margin:.75rem 0}form{margin:.5rem 0}td form{margin:0}
 pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:1px solid;padding:.5rem 1rem}.wide{overflow-x:auto}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
-.buttons{display:flex;flex-wrap:wrap;gap:.5rem}
+.buttons{display:flex;flex-wrap:wrap;gap:.5rem}.providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
+.providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}.providers .used{border-width:2px;font-weight:600}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}</html>`,
+</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script></html>`,
     { status, headers },
   );
 }
@@ -64,15 +67,16 @@ export function signInPage(providers, to) {
     return page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
   }
   const buttons = providers.map(
-    ({ key, name }) => `<a class="button" href="/login?with=${key}${to && `&amp;to=${escape(to)}`}">Sign in with ${escape(name)}</a>`,
+    ({ key, name }) => `<li><a class="button" data-with="${key}" href="/login?with=${key}${to && `&amp;to=${escape(to)}`}">${icon(key)}Sign in with ${escape(name)}</a></li>`,
   );
   return page(
     "Sign in to zpkg",
     `<p>An account lets you claim an organization, publish packages and manage them here.
        Installing public packages needs no account.</p>
-     <p class="buttons">${buttons.join(" ")}</p>
+     ${LAST_SIGN_IN}<ul class="buttons providers">${buttons.join("")}</ul>
      <p class="note">It does not matter which one you choose: the same email address is the same account. We read only your name,
-       your id there and your email address. We keep the address only as a hash, to recognize you.</p>`,
+       your id there and your email address. We keep the address only as a hash, to recognize you.
+       This browser remembers your name and address, to show them here next time.</p>`,
     { open: true },
   );
 }

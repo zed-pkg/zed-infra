@@ -19,7 +19,8 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
    | GitLab | a group's Settings, Applications; "Confidential" | `openid`, `profile`, `email` | `ZPKG_GITLAB_CLIENT_SECRET` |
    | Google | Google Cloud console, OAuth client of type "Web application"; publish the consent screen | `openid`, `email`, `profile` | `ZPKG_GOOGLE_CLIENT_SECRET` |
    | Atlassian | developer.atlassian.com, OAuth 2.0 integration; switch on sharing under "Distribution", or only you can use it | User identity API, `read:me` | `ZPKG_ATLASSIAN_CLIENT_SECRET` |
-   | Bitbucket (shows workspaces, no sign-in) | a workspace's settings, OAuth consumers; "private consumer" | Account: Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
+   | Bitbucket | a workspace's settings, OAuth consumers; "private consumer" | Account: Email and Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
+   | Hugging Face (sign-in only, proves no org name) | huggingface.co/settings/applications/new | `openid`, `profile`, `email` | `ZPKG_HUGGINGFACE_CLIENT_SECRET` |
 
 5. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
@@ -27,7 +28,7 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 ## Accounts
 
-People sign in with GitHub, GitLab, Google or Atlassian. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
+People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
 A new sign-in joins the account that has the same email address, if the provider says it has verified the address. We keep only the address's SHA-256, which hides it from view but not from somebody who guesses. An unverified address never joins an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
 

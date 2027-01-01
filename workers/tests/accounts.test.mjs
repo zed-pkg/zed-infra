@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 
@@ -43,19 +44,23 @@ const TOKENS = {
   "https://oauth2.googleapis.com/token": "ya29",
   "https://auth.atlassian.com/oauth/token": "atl",
   "https://bitbucket.org/site/oauth2/access_token": "bb",
+  "https://huggingface.co/oauth/token": "hf",
 };
 const PROFILES = {
   "https://gitlab.com/oauth/userinfo": ["gitlab", "glpat"],
   "https://openidconnect.googleapis.com/v1/userinfo": ["google", "ya29"],
   "https://api.atlassian.com/me": ["atlassian", "atl"],
   "https://api.bitbucket.org/2.0/user/workspaces?pagelen=100&page=1": ["bitbucket", "bb"],
+  "https://api.bitbucket.org/2.0/user": ["bitbucketUser", "bb"],
+  "https://api.bitbucket.org/2.0/user/emails?pagelen=100": ["bitbucketEmails", "bb"],
+  "https://huggingface.co/oauth/userinfo": ["huggingface", "hf"],
 };
 
 async function otherServices(request, url) {
   if (TOKENS[url.href]) {
     const text = await request.text();
     const sent = url.hostname === "auth.atlassian.com" ? JSON.parse(text) : Object.fromEntries(new URLSearchParams(text));
-    const pkce = ["github.com", "gitlab.com", "oauth2.googleapis.com"].includes(url.hostname);
+    const pkce = ["github.com", "gitlab.com", "oauth2.googleapis.com", "huggingface.co"].includes(url.hostname);
     assert.equal(Boolean(sent.code_verifier), pkce, url.hostname);
     assert.equal(sent.redirect_uri, `${AUTH}/callback`);
     if (url.hostname === "bitbucket.org") assert.equal(request.headers.get("authorization"), `Basic ${btoa("id:secret")}`);
@@ -67,8 +72,8 @@ async function otherServices(request, url) {
     assert.equal(request.headers.get("authorization"), `Bearer ${token}`);
     return claims[name] ? Response.json(claims[name]) : new Response("{}", { status: 403 });
   }
-  if (url.href === "https://gitlab.com/oauth/revoke") {
-    givenBack.push(["gitlab", new URLSearchParams(await request.text()).get("token")]);
+  if (["https://gitlab.com/oauth/revoke", "https://huggingface.co/oauth/revoke"].includes(url.href)) {
+    givenBack.push([url.hostname.split(".")[0], new URLSearchParams(await request.text()).get("token")]);
     return Response.json({});
   }
   if (url.href.startsWith("https://gitlab.com/api/v4/groups/")) {
@@ -161,7 +166,7 @@ before(async () => {
           bindings: {
             PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true", OPERATORS: "github:999999 github:4600",
             ...Object.fromEntries(
-              ["GITHUB", "GITLAB", "GOOGLE", "ATLASSIAN", "BITBUCKET"].flatMap((one) => [[`${one}_CLIENT_ID`, "id"], [`${one}_CLIENT_SECRET`, "secret"]]),
+              ["GITHUB", "GITLAB", "GOOGLE", "ATLASSIAN", "BITBUCKET", "HUGGINGFACE"].flatMap((one) => [[`${one}_CLIENT_ID`, "id"], [`${one}_CLIENT_SECRET`, "secret"]]),
             ),
           },
         },
@@ -800,7 +805,6 @@ test("a GitLab group and a Bitbucket workspace count as an account too", async (
   const failed = await show("bitbucket", cookie);
   assert.equal(failed.status, 502);
   assert.match(failed.html, /Bitbucket did not show your accounts/);
-  assert.equal((await call("app", `${SITE}/login?with=bitbucket`)).headers.get("location"), null, "Bitbucket is no way to sign in");
 });
 
 test("the same verified address is one account, whichever service comes first", async () => {
@@ -823,6 +827,89 @@ test("the same verified address is one account, whichever service comes first", 
   claims.google = { ...claims.google, email: "new@x.test" };
   await signInWith("google");
   assert.equal(await userIds("g-560", "561", "562"), 1);
+});
+
+test("Bitbucket and Hugging Face are ways to sign in too", async () => {
+  const userOf = async (subject) => (await db.prepare("SELECT user_id FROM identities WHERE subject = ?").bind(subject).first())?.user_id;
+  await signIn(4610, "bea", { email: "bea@x.test" });
+  claims.bitbucketUser = { uuid: "{bb-4611}", display_name: "Bea" };
+  claims.bitbucketEmails = null;
+  assert.equal((await signInWith("bitbucket")).status, 502, "the app lacks the email permission");
+  claims.bitbucketEmails = { values: [
+    { email: "other@x.test", is_primary: false, is_confirmed: true },
+    { email: "bea@x.test", is_primary: true, is_confirmed: true },
+  ] };
+  assert.equal((await signInWith("bitbucket")).status, 303);
+  assert.equal(await userOf("bb-4611"), await userOf("4610"));
+  claims.bitbucketUser = { uuid: "{bb-4612}", display_name: "Mallory" };
+  claims.bitbucketEmails = { values: [{ email: "bea@x.test", is_primary: true, is_confirmed: false }] };
+  assert.equal((await signInWith("bitbucket")).status, 303);
+  assert.notEqual(await userOf("bb-4612"), await userOf("4610"), "an unconfirmed address joins nothing");
+
+  givenBack.length = 0;
+  claims.huggingface = { sub: "hf-4613", preferred_username: "bea-hf", email: "bea@x.test", email_verified: true };
+  const { cookie } = await signInWith("huggingface");
+  assert.deepEqual(givenBack, [["huggingface", "hf"]]);
+  assert.equal(await userOf("hf-4613"), await userOf("4610"));
+  assert.match((await view("/account", cookie)).html, /bea-hf \(Hugging Face\)/);
+  assert.doesNotMatch((await view("/orgs", cookie)).html, /Show my Hugging Face/, "it proves no org name");
+});
+
+test("the browser remembers who signed in last, and shows them above the buttons", async () => {
+  const storage = new Map();
+  const cookies = new Map();
+  /** Runs the page's script as a browser would, on the few elements it uses. */
+  const open = ({ html, headers }) => {
+    const [, script] = html.match(/<script>(.*?)<\/script>/s);
+    const hash = createHash("sha256").update(script).digest("base64");
+    assert.ok(headers.get("content-security-policy").includes(`script-src 'sha256-${hash}';`), "the browser would refuse it");
+    assert.equal(html.match(/<script/g).length, 1);
+    const element = () => ({ textContent: "", hidden: true, listeners: [], addEventListener(_, run) { this.listeners.push(run); } });
+    const byId = Object.fromEntries([...html.matchAll(/ id="([\w-]+)"/g)].map(([, id]) => [id, element()]));
+    const buttons = [...html.matchAll(/data-with="(\w+)"/g)].map(([, name]) => ({ dataset: { with: name }, classList: new Set() }));
+    for (const { classList } of buttons) classList.remove = classList.delete;
+    runInNewContext(script, {
+      decodeURIComponent,
+      localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
+      document: {
+        get cookie() { return [...cookies].map((pair) => pair.join("=")).join("; "); },
+        set cookie(text) {
+          assert.match(text, /^__Host-zpkg-who=; Path=\/; Max-Age=0; Secure/);
+          cookies.delete("__Host-zpkg-who");
+        },
+        getElementById: (id) => byId[id] ?? null,
+        querySelectorAll: () => buttons,
+      },
+    });
+    return { byId, used: buttons.filter(({ classList }) => classList.has("used")).map(({ dataset }) => dataset.with) };
+  };
+
+  const first = open(await view("/"));
+  assert.deepEqual([first.byId["last-sign-in"].hidden, first.used], [true, []], "nobody has signed in yet");
+
+  const evil = '"><img src=x>; ünï';
+  profile = { id: 4620, login: evil, email: "lou@x.test" };
+  const finished = await visit(await call("app", `${SITE}/login?with=github`));
+  const who = finished.headers.getSetCookie().find((one) => one.startsWith("__Host-zpkg-who="));
+  assert.match(who, /; Path=\/; Max-Age=300; Secure; SameSite=Lax$/);
+  cookies.set("__Host-zpkg-who", who.split(";")[0].split("=").slice(1).join("="));
+  open(await view("/orgs", cookieFrom(finished, "__Host-zpkg_session")));
+  assert.equal(cookies.size, 0, "the cookie goes at once");
+
+  const again = open(await view("/"));
+  assert.equal(again.byId["last-sign-in"].hidden, false);
+  assert.equal(again.byId["last-name"].textContent, evil);
+  assert.equal(again.byId["last-email"].textContent, "lou@x.test");
+  assert.deepEqual(again.used, ["github"]);
+  again.byId.forget.listeners[0]();
+  assert.equal(storage.size, 0);
+  assert.equal(open(await view("/")).byId["last-sign-in"].hidden, true);
+});
+
+test("the sign-in buttons are a list with a logo each", async () => {
+  const { html } = await view("/");
+  const names = [...html.matchAll(/<li><a class="button" data-with="\w+" href="\/login\?with=\w+"><svg [^>]+aria-hidden="true"><path d="[^"]+"\/><\/svg>Sign in with ([\w ]+)<\/a><\/li>/g)].map(([, name]) => name);
+  assert.deepEqual(names, ["GitHub", "GitLab", "Bitbucket", "Atlassian", "Google", "Hugging Face"]);
 });
 
 test("an address that the service has not verified joins no account", async () => {
