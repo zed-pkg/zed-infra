@@ -354,27 +354,29 @@ export async function freshProofs(db, userId, now = unixNow()) {
 
 /**
  * SQL for the two fresh proofs that an org name belongs to `user`, as `proof`
- * in the form of `orgs.verified_by`, such as `github:123 dns:acme.org`. No row
- * means no proof. The arguments are SQL; `key` is the org's collision key.
+ * in the form of `orgs.verified_by`, such as `github:123 dns:acme.org` or
+ * `github:123 gitlab:456`. No row means no proof. A domain is preferred, and
+ * two domains do not count: foo.com and foo.xyz say nothing about `foo`. The arguments are SQL; `key` is the org's collision key.
  * Claims and transfers both decide by this.
  */
 export const provenBy = (user, key, now) =>
-  `SELECT a.provider || ':' || a.subject || ' dns:' || d.subject AS proof
-   FROM account_proofs a JOIN account_proofs d ON d.user_id = a.user_id AND d.account = a.account
+  `SELECT a.provider || ':' || a.subject || ' ' || b.provider || ':' || b.subject AS proof
+   FROM account_proofs a JOIN account_proofs b ON b.user_id = a.user_id AND b.account = a.account AND b.provider <> a.provider
    WHERE a.user_id = ${user} AND a.account = ${key}
      AND a.provider IN ('github', 'gitlab', 'bitbucket') AND a.expires_at > ${now}
-     AND d.provider = 'dns' AND d.expires_at > ${now}
-   ORDER BY a.provider <> 'github', a.provider, d.subject LIMIT 1`;
+     AND b.provider IN ('dns', 'github', 'gitlab', 'bitbucket') AND b.expires_at > ${now}
+   ORDER BY b.provider <> 'dns', a.provider <> 'github', a.provider, b.provider, b.subject LIMIT 1`;
 
 /**
  * Claim an org. `foo` takes two fresh proofs: an account `foo` on GitHub,
- * GitLab or Bitbucket, or being an owner of that organization there, and a
- * domain `foo.<any ending>`. One alone is not enough, because foo.com, foo.org
- * and github.com/foo can belong to three different people. `foo_bar` takes the
- * same proofs as `foo-bar`, which a domain can be called. The org stays with
- * its owner when the account is renamed or the domain expires later: whoever
- * has the name next must not get the packages. `verified_by` keeps the
- * account's permanent id and the domain.
+ * GitLab or Bitbucket, or being an owner of that organization there, and
+ * either a domain `foo.<any ending>` or the name on a second of these hosts.
+ * One alone is not enough, because foo.com, foo.org and github.com/foo can
+ * belong to three different people. `foo_bar` takes the same proofs as
+ * `foo-bar`, which a domain can be called. The org stays with its owner when
+ * the account is renamed or the domain expires later: whoever has the name next
+ * must not get the packages. `verified_by` keeps the accounts' permanent ids
+ * and the domain.
  *
  * `hasPackages(org)` reports packages that predate accounts. Such an org has a
  * real owner whom D1 does not know, so a stranger must not be able to take it.

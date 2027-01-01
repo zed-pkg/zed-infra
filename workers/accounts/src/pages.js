@@ -164,15 +164,16 @@ export function orgsPage(user, orgs, proofs, providers) {
     `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
      <h2>Claim an organization</h2>
      <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.
-       To claim <code>acme</code>, show two things that are yours:</p>
-     <ol><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code></li>
-       <li>an account or organization <code>acme</code> on GitHub, GitLab or Bitbucket</li></ol>
+       To claim <code>acme</code>, show that the name is yours in one of these ways:</p>
+     <ul><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code>, and an account or organization
+       <code>acme</code> on GitHub, GitLab or Bitbucket</li>
+       <li>an account or organization <code>acme</code> on two of GitHub, GitLab and Bitbucket</li></ul>
      <p>Names of other package registries, domain endings and a few of our own are reserved.</p>
      ${claims(orgs, proofs)}
-     <h2>1. Show a domain</h2>
+     <h2>Show a domain</h2>
      <form method="get" action="/domains"><label>Domain <input name="domain" required maxlength="253" placeholder="acme.org" autocomplete="off"></label>
        <button>Continue</button></form>
-     <h2>2. Show an account</h2>
+     <h2>Show an account</h2>
      <p class="buttons">${providers
        .map(({ key, name }) => `<a class="button" href="/show?with=${key}">Show my ${escape(name)} names</a>`)
        .join(" ")}</p>
@@ -192,13 +193,13 @@ function claims(orgs, proofs) {
   if (byName.size === 0) return "";
   const rows = [...byName].map(([name, shown]) => {
     const domain = shown.some(({ provider }) => provider === "dns");
-    const account = shown.some(({ provider }) => provider !== "dns");
-    // Only names that could be a domain can have both proofs.
+    const hosts = new Set(shown.map(({ provider }) => provider).filter((provider) => provider !== "dns")).size;
+    // Claims compare names as a domain would spell them.
     const next = name.includes("_") || name.includes(".")
-      ? "cannot be claimed, because no domain can have this name"
-      : domain && account
+      ? "cannot be claimed, because only letters, digits and hyphens count"
+      : hosts > 1 || (domain && hosts === 1)
         ? `<form method="post" action="/orgs">${hidden({ org: name })}<button>Claim @${escape(name)}</button></form>`
-        : domain ? "needs an account of this name" : "needs a domain of this name";
+        : domain ? "needs an account of this name" : "needs a domain of this name, or an account on a second host";
     return `<tr><td><code>${escape(name)}</code></td><td>${shown.map((proof) => escape(placeOf(proof))).join("<br>")}</td><td>${next}</td></tr>`;
   });
   return `<h2>Shown in the last hour</h2>${table(["Name", "Yours", ""], rows)}`;

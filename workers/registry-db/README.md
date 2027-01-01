@@ -39,12 +39,12 @@ Accounts from before 0005 have no address until their next sign-in with GitHub. 
 
 The name `foo` takes two proofs, shown by one person within an hour:
 
-- a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` (`accounts/src/domains.js`). Subdomains such as foo.github.io do not count;
-- an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`).
+- an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`);
+- either a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` (`accounts/src/domains.js`), or the name `foo` on a second of these hosts. Subdomains such as foo.github.io do not count, and neither do two domains.
 
-One alone is not enough, because foo.com, foo.org and github.com/foo can be three different owners. With both, the org is plain `foo`, whatever the ending of the domain. If two people each have both, the first to claim gets it. npm cannot be a proof, because it has no sign-in for other sites.
+One alone is not enough, because foo.com, foo.org and github.com/foo can be three different owners. With two, the org is plain `foo`, whatever the ending of the domain. If two people each have two, the first to claim gets it. Two hosts are the weaker way: a name that is still free on both costs nothing to register. `verified_by` shows which way was used. npm cannot be a proof, because it has no sign-in for other sites.
 
-We read the list of organizations once, and GitHub's and GitLab's access is given back right after. Members who are not owners cannot claim. A GitLab group must be public, because GitLab tells us only its name and we look up its permanent id. `account_proofs` holds the proofs. `orgs.verified_by` keeps both, such as `github:123 dns:foo.org`; an org from before this rule has only the first. A person who renames the account or loses the domain later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
+We read the list of organizations once, and GitHub's and GitLab's access is given back right after. Members who are not owners cannot claim. A GitLab group must be public, because GitLab tells us only its name and we look up its permanent id. `account_proofs` holds the proofs. `orgs.verified_by` keeps both, such as `github:123 dns:foo.org` or `github:123 gitlab:456`; an org from before this rule has only the first. A person who renames the account or loses the domain later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
 
 `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts, and top-level domains (`shared/top-level-domains.js`), because `@com.acme.http` would read as a package of acme.com's owner. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
 

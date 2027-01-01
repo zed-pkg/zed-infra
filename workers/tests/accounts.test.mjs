@@ -565,6 +565,55 @@ test("a name takes an account and a domain, both shown a short time ago", async 
   assert.match((await view("/orgs/pat_doe", cookie)).html, /proved with github\.com\/pat-doe \(GitHub id 500\) and the domain pat-doe\.org/);
 });
 
+test("the same name on two hosts is enough without a domain", async () => {
+  const cookie = await signIn(4560, "two-hosts");
+  const token = await tokenFor(cookie);
+  const show = (login, slug, ...hosts) => prove("SELECT id FROM users WHERE login = ?1", login, slug, hosts);
+  const refused = async (slug, why) => assert.deepEqual(await status(claimOnly(token, slug)), [403, "org_unproven"], why);
+  const verifiedBy = async (slug) => (await db.prepare("SELECT verified_by FROM orgs WHERE slug = ?").bind(slug).first()).verified_by;
+
+  // Two domains, or two organizations on one host, are not two hosts.
+  await show("two-hosts", "th-one", "gitlab");
+  await db
+    .prepare(
+      `INSERT INTO account_proofs (user_id, provider, subject, account, expires_at)
+       SELECT users.id, p.value ->> 0, p.value ->> 1, p.value ->> 2, unixepoch() + 60 FROM users, json_each(?) p WHERE login = 'two-hosts'`,
+    )
+    .bind(JSON.stringify([["gitlab", "another-id", "th-one"], ["dns", "th-domains.org", "th-domains"], ["dns", "th-domains.com", "th-domains"]]))
+    .run();
+  await refused("th-one", "one host twice");
+  await refused("th-domains", "two domains");
+
+  // Nor are one host each from two people, a host we do not know, or an old proof.
+  await signIn(4561, "th-other");
+  await show("th-other", "th-split", "github");
+  await show("two-hosts", "th-split", "gitlab");
+  await refused("th-split", "two people");
+  await show("two-hosts", "th-google", "github", "google");
+  await refused("th-google", "a sign-in service");
+  await show("two-hosts", "th-old", "github", "bitbucket");
+  await db.prepare("UPDATE account_proofs SET expires_at = unixepoch() WHERE provider = 'bitbucket' AND account = 'th-old'").run();
+  await refused("th-old", "one is too old");
+
+  const { html } = await view("/orgs", cookie);
+  assert.match(html, /gitlab\.com\/th-split<\/td><td>needs a domain of this name, or an account on a second host/);
+  assert.doesNotMatch(html, /Claim @th-(one|domains|split|old)/);
+
+  await show("two-hosts", "th-co", "gitlab", "github");
+  assert.match((await view("/orgs", cookie)).html, /Claim @th-co<\/button>/);
+  assert.equal((await claimOnly(token, "th-co")).status, 201);
+  assert.equal(await verifiedBy("th-co"), "github:for-th-co gitlab:for-th-co");
+  assert.match((await view("/orgs/th-co", cookie)).html, /proved with github\.com\/th-co \(GitHub id for-th-co\) and gitlab\.com\/th-co \(GitLab id/);
+
+  await show("two-hosts", "th-rest", "gitlab", "bitbucket");
+  assert.equal((await claimOnly(token, "th-rest")).status, 201);
+  assert.equal(await verifiedBy("th-rest"), "bitbucket:for-th-rest gitlab:for-th-rest");
+
+  await show("two-hosts", "th-all", "gitlab", "github", "dns");
+  assert.equal((await claimOnly(token, "th-all")).status, 201);
+  assert.equal(await verifiedBy("th-all"), "github:for-th-all dns:th-all.org", "a domain says more than a second host");
+});
+
 test("a domain is proved by a TXT record that is made for this person", async () => {
   const cookie = await signIn(540, "dora");
   const page = async (domain) => view(`/domains?domain=${encodeURIComponent(domain)}`, cookie);
@@ -854,7 +903,7 @@ test("a name that changed hands at GitHub does not take the org along", async ()
 test("a name that no domain can have gets no claim button", async () => {
   const { html } = await view("/orgs", await signIn(516, "jo_bigco"));
   assert.doesNotMatch(html, /<button[^>]*>Claim/);
-  assert.match(html, /no domain can have this name/);
+  assert.match(html, /only letters, digits and hyphens count/);
 });
 
 test("a domain ending cannot be claimed, even with the GitHub account", async () => {
