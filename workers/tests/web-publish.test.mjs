@@ -254,6 +254,7 @@ test("the website is held to the same limits as the command line", async () => {
   await db.prepare("INSERT INTO uploads (id, user_id, at, size) SELECT value, 'ana', unixepoch(), 1 FROM json_each('[1,2,3,4,5]')").run();
   const answer = await send("file", { file: zip("a.txt", "a"), ...typed("9.0.0") });
   assert.deepEqual([answer.status, answer.error], [429, "version_limit"]);
-  assert.match(answer.detail, /^one account may publish 5 versions in 1 hour\. Try again in 1 hour$/);
+  // "60 minutes" when a second has passed since the uploads.
+  assert.match(answer.detail, /^one account may publish 5 versions in 1 hour\. Try again in (1 hour|60 minutes)$/);
   assert.equal(await db.prepare("SELECT 1 FROM versions WHERE version = '9.0.0'").first(), null);
 });

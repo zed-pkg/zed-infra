@@ -33,6 +33,7 @@ import { withOrgLock } from "../../shared/org-lock.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
 import { checkCode, checkRecord, sendCode, showRecord } from "./domains.js";
+import { choosePrimary, enterEmailCode, sendEmailCode } from "./emails.js";
 import {
   newTokenPage,
   notClaimedPage,
@@ -48,6 +49,7 @@ import {
 } from "./pages.js";
 import { providersFor } from "./providers.js";
 import { mcpPage } from "./mcp-page.js";
+import { showFiles } from "./package-files.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
 import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, pickUsername, show, signup, username, welcome } from "./sign-in.js";
@@ -133,6 +135,9 @@ const SIGNED_IN = {
   "POST /account/avatar": withForm(pickAvatar),
   "GET /account/username": username,
   "POST /account/username": withForm(pickUsername),
+  "POST /account/emails": withForm(sendEmailCode),
+  "POST /account/emails/code": withForm(enterEmailCode),
+  "POST /account/emails/primary": withForm(choosePrimary),
   "GET /account/authenticator": withForm(factor.replacement),
   "POST /account/authenticator": withForm(factor.startReplacement),
   "POST /account/authenticator/check": withForm(factor.replaced),
@@ -176,6 +181,9 @@ function findRoute(method, pathname) {
   if (Object.hasOwn(TRANSFERS, key)) return transferRoute(TRANSFERS[key]);
   if (method !== "GET") return null;
   const [, area, org, name, ...rest] = pathname.split("/");
+  if (area === "packages" && rest.join("/") === "files" && isPackageCoordinate(org, name)) {
+    return { handler: open.limited(showFiles), signedIn: false, params: { org, name } };
+  }
   if (rest.length > 0) return null;
   if (area === "orgs" && name === undefined && isOrg(org)) {
     return { handler: oneOrg, signedIn: false, params: { org } };

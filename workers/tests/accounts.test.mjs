@@ -1,6 +1,6 @@
-import { archive } from "./archive.mjs";
+import { archive, tarEntry, tarGz } from "./archive.mjs";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
@@ -378,7 +378,7 @@ const claimOnly = (token, slug) =>
   });
 
 async function publish(token, org, segment, version = "1.0.0", content = `${org}${segment}${version}`, repo, extra = {}) {
-  const bytes = Buffer.from(archive(content));
+  const bytes = Buffer.from(typeof content === "string" ? archive(content) : content);
   if (repo === undefined) {
     // An ordinary publisher has set up the repository once.
     repo = `https://github.com/${org}/x`;
@@ -1715,6 +1715,14 @@ test("every account has a picture, and its holder picks another", async () => {
   assert.match((await view("/account?pictures=x", cookie)).html, /value="5" aria-label="Picture 6" disabled/);
 });
 
+test("the buttons to add and to show a service look like those to sign in", async () => {
+  const cookie = await signIn(584, "button-fan");
+  const logo = '<svg [^>]+aria-hidden="true"><path d="[^"]+"/></svg>';
+  const account = (await view("/account", cookie)).html;
+  assert.match(account, new RegExp(`<ul class="buttons providers"><li><form [^>]+>[^]*?<button class="button">${logo}Add GitHub</button></form></li>`));
+  assert.match((await view("/orgs", cookie)).html, new RegExp(`<ul class="buttons providers"><li><a class="button" href="/show\\?with=github">${logo}Show my GitHub names</a></li>`));
+});
+
 test("a person adds a service with another address, from our page and soon after signing in", async () => {
   const cookie = await signIn(585, "adder", { email: "adder@x.test" });
   claims.atlassian = { account_id: "5f:adder", name: "Adder", email: "work@y.test" };
@@ -1747,6 +1755,142 @@ test("a person adds a service with another address, from our page and soon after
 
   await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = (SELECT id FROM users WHERE login = 'other-adder')").run();
   assert.equal((await connect(second)).status, 403, "a stolen cookie is not enough");
+});
+
+const mails = async () => (await call("mail", "https://mail.test/")).json();
+/** What the phone of this person shows now. It may be used again at once. */
+async function appCode(login) {
+  const row = await db.prepare("UPDATE authenticators SET last_step = 0, tries = 0, retry_at = 0 WHERE user_id = (SELECT id FROM users WHERE login = ?) RETURNING secret").bind(login).first();
+  return codeAt(await openSecret(TOTP_KEY, row.secret), present());
+}
+const sendTo = async (email, cookie) => {
+  const answer = await post("/account/emails", cookie, { email });
+  return { status: answer.status, html: await answer.text() };
+};
+
+test("a person adds an address with the code that we mail to it", async () => {
+  await mails();
+  const cookie = await signIn(7001, "mailer <b>", { email: "mailer@x.test" });
+  for (const email of ["", "no", "a@b", "a b@x.test", "a@x.test,b@x.test", "a@x.test\nBcc: b@x.test", `${"a".repeat(65)}@x.test`]) {
+    assert.equal((await sendTo(email, cookie)).status, 400, email);
+  }
+  assert.match((await sendTo("Mailer@x.test", cookie)).html, /has this address already/);
+  assert.match((await sendTo("hostmaster@x.test", cookie)).html, /could not send a message/);
+  assert.deepEqual(await mails(), []);
+
+  const sent = await sendTo(" Second@Mail.test ", cookie);
+  assert.match(sent.html, /We sent six digits to <strong>second@mail\.test/);
+  const [mail, ...more] = await mails();
+  assert.equal(more.length, 0);
+  assert.deepEqual([mail.to, mail.from.email], ["second@mail.test", "codes@mail.test"]);
+  assert.ok(!mail.text.includes("mailer <b>"), "a name that somebody chose is not in the message");
+  const code = mail.text.match(/^\d{6}$/m)[0];
+  assert.ok(!sent.html.includes(code));
+
+  const enter = async (typed, who = cookie, email = "second@mail.test") => (await post("/account/emails/code", who, { email, code: typed })).status;
+  const stranger = await signIn(7002, "stranger");
+  assert.equal(await enter(code, stranger), 400, "only in the account that asked");
+  assert.equal(await enter(code, cookie, "third@mail.test"), 400, "only for that address");
+  await db.prepare("UPDATE email_codes SET sent_at = sent_at - 600").run();
+  assert.equal(await enter(code), 400, "too old");
+  await db.prepare("UPDATE email_codes SET sent_at = sent_at + 600").run();
+  assert.doesNotMatch((await view("/account", cookie)).html, /second@mail\.test/);
+  assert.equal(await enter(` ${code.slice(0, 3)} ${code.slice(3)} `), 303);
+  const { html } = await view("/account", cookie);
+  assert.match(html, /Primary email: <strong>mailer@x\.test<\/strong>/);
+  assert.match(html, /second@mail\.test<\/strong> <span class="note">added by you/);
+  assert.doesNotMatch(html, /<td>email<\/td>/, "it is not a service to sign in with");
+  const log = (await db.prepare("SELECT subject FROM audit_log WHERE action = 'user.link' AND subject LIKE 'email:%'").all()).results;
+  assert.equal(log.length, 1);
+  assert.ok(!log[0].subject.includes("@"), "the log does not keep the address");
+
+  // A service that has verified it finds the account now, and still needs the code from the app.
+  claims.google = { sub: "g-7001", name: "Mailer G", email: "second@mail.test", email_verified: true };
+  assert.match((await view("/account", (await signInWith("google")).cookie)).html, /Sign out mailer/);
+});
+
+test("a mailed code is tried five times at most, and a new one replaces it", async () => {
+  await mails();
+  const cookie = await signIn(7003, "guesser");
+  const enter = async (code) => (await post("/account/emails/code", cookie, { email: "guess@mail.test", code })).status;
+  const codeIn = async () => (await mails())[0].text.match(/^\d{6}$/m)[0];
+  await sendTo("guess@mail.test", cookie);
+  const first = await codeIn();
+  const wrong = first === "000000" ? "000001" : "000000";
+  assert.deepEqual(await Promise.all([1, 2, 3, 4, 5].map(() => enter(wrong))), [400, 400, 400, 400, 400]);
+  assert.equal(await enter(first), 400, "the right one comes too late");
+  await sendTo("guess@mail.test", cookie);
+  const second = await codeIn();
+  if (second !== first) assert.equal(await enter(first), 400);
+  await sendTo("guess@mail.test", cookie);
+  const third = await codeIn();
+  assert.match((await sendTo("guess@mail.test", await signIn(7004, "other-guesser"))).html, /Enough messages were sent today/, "three a day to one address");
+  assert.equal(await enter(third), 303);
+  assert.equal(await enter(third), 400, "it works once");
+  for (const n of [1, 2]) assert.equal((await sendTo(`guess${n}@mail.test`, cookie)).status, 200);
+  assert.equal((await sendTo("guess3@mail.test", cookie)).status, 429, "five a day for one person");
+  await db.prepare("UPDATE email_codes SET sent_at = sent_at - 86400").run();
+  assert.equal((await sendTo("guess3@mail.test", cookie)).status, 200);
+  await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = (SELECT id FROM users WHERE login = 'guesser')").run();
+  assert.equal((await sendTo("guess4@mail.test", cookie)).status, 403, "a stolen cookie is not enough");
+  await mails();
+});
+
+test("an added address keeps to the limit of accounts, and does not reach a disabled one", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
+  await mails();
+  const add = async (cookie) => {
+    await db.prepare("DELETE FROM email_codes").run();
+    await sendTo("shared@mail.test", cookie);
+    return post("/account/emails/code", cookie, { email: "shared@mail.test", code: (await mails())[0].text.match(/^\d{6}$/m)[0] });
+  };
+  for (let n = 0; n < 5; n += 1) assert.equal((await add(await signIn(7010 + n, `sharer-${n}`))).status, 303);
+  const sixth = await signIn(7015, "sharer-5");
+  const refused = await add(sixth);
+  assert.equal(refused.status, 409);
+  assert.match(await refused.text(), /5 accounts here use shared@mail\.test already/);
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'sharer-0'").run();
+  assert.equal((await add(sixth)).status, 403);
+  assert.doesNotMatch((await view("/account", sixth)).html, /shared@mail\.test/);
+});
+
+test("another primary address takes a code from the authenticator app", async () => {
+  const cookie = await signIn(7020, "chooser", { email: "first@x.test" });
+  const choose = async (email, code) => {
+    const answer = await post("/account/emails/primary", cookie, { email, code });
+    return { status: answer.status, html: await answer.text() };
+  };
+  const primary = async () => (await view("/account", cookie)).html.match(/Primary email: <strong>([^<]+)/)[1];
+  assert.equal(await primary(), "first@x.test");
+  const wrong = (await appCode("chooser")) === "000000" ? "000001" : "000000";
+  assert.match((await choose("other-7020@x.test", wrong)).html, /That code is not right/);
+  assert.match((await choose("other-7020@x.test", "")).html, /six digits/);
+  const recovery = "abcd-efgh-ijkl-mnop";
+  await db.prepare("INSERT INTO recovery_codes (user_id, code_sha256) SELECT id, ? FROM users WHERE login = 'chooser'")
+    .bind(createHash("sha256").update(recovery.replaceAll("-", "")).digest("hex")).run();
+  const left = async () => (await db.prepare("SELECT count(*) AS n FROM recovery_codes WHERE user_id = (SELECT id FROM users WHERE login = 'chooser')").first()).n;
+  const before = await left();
+  assert.match((await choose("other-7020@x.test", recovery)).html, /six digits/, "a recovery code does not do");
+  assert.equal(await left(), before, "nor is it used up");
+  const code = await appCode("chooser");
+  assert.match((await choose("somebody@else.test", code)).html, /one of the addresses of your account/);
+  assert.equal(await primary(), "first@x.test");
+  assert.equal((await choose("other-7020@x.test", code)).status, 303, "the code was not used up by that");
+  assert.equal(await primary(), "other-7020@x.test");
+  assert.match((await choose("first@x.test", code)).html, /used already/);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.email.primary'").first()).n, 1);
+
+  // GitHub no longer has it, so the automatic one counts again.
+  profile = { id: 7020, login: "chooser", email: "first@x.test", more: [] };
+  await signInWith("github");
+  assert.equal(await primary(), "first@x.test");
+});
+
+test("without a sender address no code is offered or sent", async () => {
+  const { accountPage } = await import("../accounts/src/pages.js");
+  const html = await accountPage({ id: "a", login: "a", avatar: 0 }, [], [], { firstAvatar: 0, authenticator: null, primary: null, canMail: false }).text();
+  assert.match(html, /not available yet/);
+  assert.doesNotMatch(html, /action="\/account\/emails"/);
 });
 
 /** A sign-in with GitHub that must not succeed. */
@@ -2170,7 +2314,7 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/code", "/account/emails/primary", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }
@@ -2268,13 +2412,67 @@ test("anybody can go from all packages to an org and its packages", async () => 
   assert.match((await view("/orgs/open-org", pat)).html, /<h2>Members/, "a member still sees everything");
 });
 
+test("anybody can look at the files of a small package", async () => {
+  const pia = await signIn(9060, "files-pia");
+  await proveLogin("files-pia", "files-org");
+  await post("/orgs", pia, { org: "files-org" });
+  const token = await tokenFor(pia);
+  const code = '<script>alert(1)</script> "a" & b\n\u202Eflipped\u200B';
+  const many = tarGz(
+    tarEntry("pkg/src/lib.atto", code),
+    tarEntry("pkg/<img src=x>.txt", "x"),
+    tarEntry("pkg/logo.png", Buffer.from([0x89, 0x50, 0, 1])),
+    tarEntry("pkg/latin.txt", Buffer.from([0xe9, 0x41])),
+    tarEntry("pkg/long.txt", "a".repeat(256 * 1024 + 1)),
+  );
+  const versions = {
+    "1.0.0": many,
+    "1.0.1": tarGz(tarEntry("pkg/zeros.txt", "0".repeat(5 * 1024 * 1024 + 1))),
+    "1.0.2": tarGz(tarEntry("pkg/noise.bin", randomBytes(1024 * 1024 + 1))),
+  };
+  for (const [version, bytes] of Object.entries(versions)) assert.equal((await publish(token, "files-org", "net.http", version, bytes)).status, 201, version);
+
+  const base = "/packages/files-org/net.http";
+  const href = `${base}/files?version=1.0.0`;
+  const files = (query) => view(`${base}/files?${new URLSearchParams(query)}`);
+  const file = (path) => files({ version: "1.0.0", path });
+  for (const cookie of [undefined, pia]) assert.ok((await view(base, cookie)).html.includes(`<a href="${href}">Files</a>`), "linked for everybody");
+
+  const list = await files({ version: "1.0.0" });
+  assert.equal(list.status, 200);
+  assert.ok(list.html.includes(`<a href="${href}&#38;path=src%2Flib.atto"><code>src/lib.atto</code></a>`));
+  assert.doesNotMatch(list.html, /<img|pkg\//);
+
+  const shown = await file("src/lib.atto");
+  assert.ok(shown.html.includes("<pre><code>&#60;script&#62;alert(1)&#60;/script&#62; &#34;a&#34; &#38; b\n<mark>U+202E</mark>flipped<mark>U+200B</mark></code></pre>"));
+  assert.match(shown.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.match(shown.headers.get("content-type"), /^text\/html/);
+  for (const path of ["logo.png", "latin.txt", "long.txt"]) assert.match((await file(path)).html, /not text, or it is too long/, path);
+
+  assert.match((await files({ version: "1.0.1" })).html, /cannot be shown here/, "small, and large when unpacked");
+  assert.match((await files({ version: "1.0.2" })).html, /up to 1 MB/);
+  for (const query of [{}, { version: "9.9.9" }, { version: "1.0.0", path: "" }, { version: "1.0.0", path: "../src/lib.atto" }, { version: "1.0.0", path: "src" }, { version: "1".repeat(200) }]) {
+    assert.equal((await files(query)).status, 404, JSON.stringify(query));
+  }
+  for (const path of [`${base}/file`, `${base}/files/x`, "/packages/files-org/net.no/files?version=1.0.0", "/packages/npm/lodash/files?version=1.0.0"]) {
+    assert.equal((await view(path)).status, 404, path);
+  }
+
+  await post("/packages/yank", pia, { org: "files-org", name: "net.http", version: "1.0.0", yanked: "yes" });
+  for (const cookie of [undefined, pia]) assert.equal((await view(href, cookie)).status, 404, "withdrawn");
+  assert.ok(!(await view(base, pia)).html.includes(href));
+  await post("/packages/yank", pia, { org: "files-org", name: "net.http", version: "1.0.0", yanked: "no" });
+  await db.prepare("UPDATE versions SET removed_at = 1 WHERE org = 'files-org' AND version = '1.0.0'").run();
+  assert.equal((await view(href)).status, 404, "taken down");
+});
+
 test("one address cannot open the public pages without end", async () => {
   const open = async (path) =>
     (await call("app", `${SITE}${path}`, { headers: { "cf-connecting-ip": "2001:db8:9:9::1" } })).status;
   const left = 60_000 - (Date.now() % 60_000);
   if (left < 10_000) await new Promise((resolve) => setTimeout(resolve, left + 100));
   for (let count = 1; count <= 60; count += 1) assert.equal(await open("/orgs/no-such-org"), 404);
-  for (const path of ["/packages", "/organizations", "/orgs/open-org", "/packages/open-org/net.http"]) assert.equal(await open(path), 429, path);
+  for (const path of ["/packages", "/organizations", "/orgs/open-org", "/packages/open-org/net.http", "/packages/open-org/net.http/files?version=1.0.0"]) assert.equal(await open(path), 429, path);
 });
 
 test("the older address only leads to the website", async () => {
