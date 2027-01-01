@@ -46,7 +46,8 @@ export function namePage(user, { org }, recent) {
   return page(
     `Hand @${org} to somebody else`,
     `<p>The other person gets every package in ${orgName(org)}, and you and all other members lose access.
-       They have to show that the name is theirs, for example by owning <code>github.com/${escape(org)}</code>.</p>
+       They have to show that the name is theirs, as for a claim: a domain such as <code>${escape(org)}.org</code>, and an account of
+       that name on GitHub, GitLab or Bitbucket.</p>
      ${recent
       ? `<form method="post" action="/transfers/check">${hidden({ org })}
            <label>Their GitHub name <input name="login" required maxlength="39" autocomplete="off"></label>
@@ -100,9 +101,9 @@ function approval(transfer, recent) {
       ${transfer.tokens.length ? `<li>These tokens of yours work for all your organizations, so they will work here too: ${transfer.tokens.map(escape).join(", ")}.</li>` : ""}</ul>
     ${ready
       ? button("/transfers/approve", { id: transfer.id }, "Approve")
-      : `<p>First show that <code>${escape(transfer.org)}</code> is yours on GitHub. It counts for 10 minutes. Then come back here.</p>
-         <p><a class="button" href="/login?to=transfers">It is my own account</a>
-            <a class="button" href="/login?to=github-orgs">It is an organization I own</a></p>`}`;
+      : `<p>${transfer.proven ? "" : `First <a href="/orgs">show that <code>${escape(transfer.org)}</code> is yours</a>. `}You need a sign-in
+           from the last 10 minutes too. Then come back here.</p>
+         <p><a class="button" href="/login?to=transfers">Sign in again</a></p>`}`;
 }
 
 const contents = ({ packages, members }) =>

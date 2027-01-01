@@ -169,12 +169,22 @@ export async function refuseWrite(principal, env, org, scope) {
   };
 }
 
+/** Null when this request may publish to `org`, otherwise the refusal. */
+export async function refuseUpload(principal, env, org) {
+  const refusal = await refuseWrite(principal, env, org, "upload");
+  if (refusal || !isOtherRegistryName(org)) return refusal;
+  return { status: 403, body: { error: "org_reserved", detail: `${org} is the name of another package registry` } };
+}
+
 export function refuseScope(scope) {
   return {
     status: 403,
     body: { error: "token_scope", detail: `this token may not ${scope}; create one that may at https://app.zpkg.net/tokens` },
   };
 }
+
+export const githubCredentials = (env) =>
+  env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET ? { id: env.GITHUB_CLIENT_ID, secret: env.GITHUB_CLIENT_SECRET } : null;
 
 /**
  * `{ check, repoId }` to keep with the version, or `{ refusal }`. The operator
@@ -183,16 +193,13 @@ export function refuseScope(scope) {
 async function checkRepository(principal, env, id, org, meta) {
   if (principal.operator) return { check: "operator", repoId: null };
   const url = meta.manifest.package.repository?.url;
-  const credentials = env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
-    ? { id: env.GITHUB_CLIENT_ID, secret: env.GITHUB_CLIENT_SECRET }
-    : null;
   const answer = typeof url === "string" && url !== ""
-    ? await repoControl(url, id, { credentials })
+    ? await repoControl(url, id, { credentials: githubCredentials(env) })
     : { check: "unreadable" };
   if (answer.check === "unreadable") {
     return { refusal: {
       status: 400,
-      body: { error: "invalid_repository_url", detail: "write the repository as an https address, on GitHub as https://github.com/owner/repo with its current name" },
+      body: { error: "invalid_repository_url", detail: "write the repository as an https address, on GitHub and GitLab as https://github.com/owner/repo with its current name" },
     } };
   }
   if (answer.check !== "unproven") return answer;
@@ -201,7 +208,7 @@ async function checkRepository(principal, env, id, org, meta) {
     body: {
       error: "repository_not_verified",
       detail: `${url} does not name org \`${org}\`. Add the line \`${controlLine(id)}\` to \`${CONTROL_FILE}\` on `
-        + "its default branch, or in the owner's `.github` repository to cover all of the owner's repositories, "
+        + "its default branch, or on GitHub in the owner's `.github` repository to cover all of the owner's repositories, "
         + "then publish again",
     },
   } };
@@ -299,9 +306,10 @@ function packageLevels(segment) {
  * before they pick up a new release, and a publisher could date one back.
  *
  * `checks` says what we looked at ourselves. The rest is the publisher's word:
- * nobody here compared the tag, commit or signatures with anything.
+ * nobody here compared the tag, commit or signatures with anything, except for
+ * those in `checked`. They are of code that we fetched by that tag.
  */
-export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, orgId, repoCheck = "none" }) {
+export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, orgId, repoCheck = "none", checked = [] }) {
   const extension = artifactExtension(meta.format);
   const metadata = {
     org: route.org,
@@ -340,12 +348,12 @@ export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, recei
   if (Array.isArray(meta.signatures) && meta.signatures.length > 0) {
     metadata.signatures = meta.signatures;
   }
-  return { ...metadata, checks: checksOf(metadata, repoCheck) };
+  return { ...metadata, checks: checksOf(metadata, repoCheck, checked) };
 }
 
-function checksOf(metadata, repoCheck) {
+function checksOf(metadata, repoCheck, checked = []) {
   const claims = ["vcs_tag", "vcs_commit", "signatures"].filter((claim) => metadata[claim] !== undefined);
-  return { repository: repoCheck, ...Object.fromEntries(claims.map((claim) => [claim, "unchecked"])) };
+  return { repository: repoCheck, ...Object.fromEntries(claims.map((claim) => [claim, checked.includes(claim) ? "checked" : "unchecked"])) };
 }
 
 /**
@@ -529,14 +537,8 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     };
   }
   const principal = await authenticate(request, env);
-  const refusal = await refuseWrite(principal, env, route.org, "upload");
+  const refusal = await refuseUpload(principal, env, route.org);
   if (refusal) return refusal;
-  if (isOtherRegistryName(route.org)) {
-    return {
-      status: 403,
-      body: { error: "org_reserved", detail: `${route.org} is the name of another package registry` },
-    };
-  }
 
   // Reject invalid declarations before reading, then enforce that declaration
   // against actual streamed bytes before handing each chunk to the parser.
@@ -661,8 +663,21 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
       body: { error: "artifact_too_large", detail: "artifact exceeds the edge size limit" },
     };
   }
-  const bytes = new Uint8Array(await artifact.arrayBuffer());
+  return storeVersion(principal, env, route, meta, new Uint8Array(await artifact.arrayBuffer()), { now });
+}
 
+/** Why this archive cannot be published as this package, or null. */
+export function archiveProblem(bytes, route) {
+  const { project, name } = splitPackageSegment(route.name) ?? {};
+  return manifestProblem(bytes, project ? `@${route.org}.${project}.${name}` : `${route.org}/${route.name}`);
+}
+
+/**
+ * Store one version whose `meta` has passed `validatePublishMeta`, for
+ * somebody whom `refuseUpload` let through. `checked` names what in `meta` we
+ * found out ourselves.
+ */
+export async function storeVersion(principal, env, route, meta, bytes, { now = () => new Date(), checked = [] } = {}) {
   // Recompute rather than trust: the declared digest is what consumers pin,
   // so it has to describe the bytes that were actually stored.
   const digest = await sha256Hex(bytes);
@@ -679,9 +694,7 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     };
   }
 
-  const { project, name } = splitPackageSegment(route.name) ?? {};
-  const fullName = project ? `@${route.org}.${project}.${name}` : `${route.org}/${route.name}`;
-  const problem = await manifestProblem(bytes, fullName);
+  const problem = await archiveProblem(bytes, route);
   if (problem) return { status: 422, body: { error: "invalid_artifact", detail: problem } };
 
   const versionKey = versionMetadataKey(route.org, route.name, route.version);
@@ -704,7 +717,9 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
       receivedAt,
       repoCheck: repository.check,
       ...(repository.repoId !== null && { repoId: String(repository.repoId) }),
-      ...(!principal.operator && { userId: principal.userId, tokenId: principal.tokenId }),
+      ...(!principal.operator && { userId: principal.userId }),
+      // Publishing on the website takes no token.
+      ...(principal.tokenId && { tokenId: principal.tokenId }),
     };
     if (!principal.operator && (await overDailyLimit(env.DB, principal.userId, bytes.byteLength))) {
       return {
@@ -732,6 +747,7 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
     receivedAt,
     orgId: record.orgId,
     repoCheck: record.repoCheck,
+    checked,
   });
 
   // Refused before anything is stored. Otherwise repeating an old version with

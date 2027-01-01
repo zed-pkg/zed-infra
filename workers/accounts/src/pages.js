@@ -3,6 +3,7 @@
 import { collisionKey } from "../../shared/package-segment.js";
 import { notices } from "./transfer-pages.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
+import { providerName } from "./providers.js";
 
 const TOKEN_DAYS = [30, 90, 365];
 
@@ -33,7 +34,8 @@ export function page(title, body, { status = 200, cookies = [], user = null } = 
   for (const value of cookies) headers.append("set-cookie", value);
   const nav =
     user &&
-    `<nav><a href="/">Packages</a> <a href="/orgs">Organizations</a> <a href="/tokens">Tokens</a>
+    `<nav><a href="/">Packages</a> <a href="/orgs">Organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a>
+     <a href="/account">Account</a>
      <form method="post" action="/logout"><button>Sign out ${escape(user.login)}</button></form></nav>`;
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -43,7 +45,8 @@ nav{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin-bottom:2rem}n
 h1{overflow-wrap:anywhere}label{display:block;margin:.75rem 0}form{margin:.5rem 0}td form{margin:0}
 pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:1px solid;padding:.5rem 1rem}.wide{overflow-x:auto}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
-input,select,button,.button{font:inherit;padding:.3rem .6rem}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
+.buttons{display:flex;flex-wrap:wrap;gap:.5rem}
+input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
 </style>${nav ?? ""}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}</html>`,
     { status, headers },
   );
@@ -53,34 +56,77 @@ export function problem(title, reason, back, user, status = 400) {
   return page(title, `<p>${escape(reason)}</p><p><a href="${escape(back)}">Go back</a></p>`, { status, user });
 }
 
-export function signInPage() {
+/** `to` is where the sign-in leads. Nothing to sign in with means that none is set up. */
+export function signInPage(providers, to) {
+  if (providers.length === 0) {
+    return page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
+  }
+  const buttons = providers.map(
+    ({ key, name }) => `<a class="button" href="/login?with=${key}${to && `&amp;to=${escape(to)}`}">Sign in with ${escape(name)}</a>`,
+  );
   return page(
     "Sign in to zpkg",
     `<p>An account lets you claim an organization, publish packages and manage them here.
        Installing public packages needs no account.</p>
-     <p><a class="button" href="/login">Sign in with GitHub</a></p>
-     <p class="note">We read only your public GitHub name and id.</p>`,
+     <p class="buttons">${buttons.join(" ")}</p>
+     <p class="note">It does not matter which one you choose: the same email address is the same account. We read only your name,
+       your id there and your email address. We keep the address only as a hash, to recognize you.</p>`,
+  );
+}
+
+/** On the way to a provider, from one of our own forms. */
+export function continuePage(user, name, href, cookies) {
+  return page(
+    `Add ${name}`,
+    `<p>${escape(name)} will ask you to sign in there. Whoever can use that account can then sign in here as you.</p>
+     <p><a class="button" href="${escape(href)}">Continue to ${escape(name)}</a> <a href="/account">Cancel</a></p>`,
+    { user, cookies },
+  );
+}
+
+export function accountPage(user, identities, providers) {
+  const rows = identities.map(
+    (row) => `<tr><td>${escape(providerName(row.provider))}</td><td>${escape(row.login)}</td>
+      <td>${row.added_at === null ? "" : day(row.added_at)}</td></tr>`,
+  );
+  const used = new Set(identities.map(({ provider }) => provider));
+  const others = providers.filter(({ key }) => !used.has(key));
+  return page(
+    "Your account",
+    `<h2>You can sign in with</h2>${table(["Service", "Name there", "Since"], rows)}
+     <p>A sign-in with another service joins this account by itself when that service has verified the same email address.
+       If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
+     ${others.length ? "<h2>Add another</h2><p>For example if you have another email address there.</p>" : ""}
+     <div class="buttons">${others
+       .map(({ key, name }) => `<form method="post" action="/account/connect">${hidden({ with: key })}<button>Add ${escape(name)}</button></form>`)
+       .join("")}</div>`,
+    { user },
   );
 }
 
 export function packagesPage(user, { items, more }, offset, pageSize) {
+  return page(
+    "Your packages",
+    items.length
+      ? packageList({ items, more }, "/", offset, pageSize)
+      : `<p>None yet. <a href="/orgs">Claim an organization</a>, then <a href="/publish">publish your first package here</a>.
+         To publish with <code>zed publish</code> instead, <a href="/tokens">create a token</a>.</p>`,
+    { user },
+  );
+}
+
+/** One page of packages, with links to the pages around it. `path` is the address of the list. */
+function packageList({ items, more }, path, offset, pageSize) {
   const rows = items.map(
     (item) => `<tr><td><a href="${packageHref(item.org, item.name)}"><code>${escape(packageName(item.org, item.name))}</code></a>
       ${item.description ? `<br><span class="note">${escape(item.description)}</span>` : ""}</td>
       <td>${item.versions}</td><td>${day(item.updated_at)}</td></tr>`,
   );
   const pages = [
-    offset > 0 && `<a href="/?after=${Math.max(0, offset - pageSize)}">Newer</a>`,
-    more && `<a href="/?after=${offset + pageSize}">Older</a>`,
+    offset > 0 && `<a href="${path}?after=${Math.max(0, offset - pageSize)}">Newer</a>`,
+    more && `<a href="${path}?after=${offset + pageSize}">Older</a>`,
   ].filter(Boolean);
-  return page(
-    "Your packages",
-    rows.length
-      ? `${table(["Package", "Versions", "Last change"], rows)}<p>${pages.join(" · ")}</p>`
-      : `<p>None yet. <a href="/orgs">Claim an organization</a>, <a href="/tokens">create a token</a>,
-         and publish your first package with <code>zed publish</code>.</p>`,
-    { user },
-  );
+  return `${table(["Package", "Versions", "Last change"], rows)}<p>${pages.join(" · ")}</p>`;
 }
 
 export function packagePage(user, found) {
@@ -103,45 +149,74 @@ export function packagePage(user, found) {
   );
 }
 
-export function orgsPage(user, orgs, proofs) {
+export function orgsPage(user, orgs, proofs, providers) {
   const rows = orgs.map(
     ({ org, role, verified_by: proof }) =>
       `<tr><td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
   );
-  const held = new Set(orgs.map(({ org }) => collisionKey(org)));
-  // A `_` marks a GitHub account that a company manages. It cannot claim a name.
-  const usable = proofs.filter(({ account }) => !account.includes("_"));
-  const claimable = usable.filter(({ account }) => !held.has(account));
-  const nothingLeft = usable.length
-    ? "You have already claimed every name you have shown to be yours."
-    : "Your company manages this GitHub account, so it cannot claim a name. You can still claim the name of a GitHub organization below.";
   return page(
     "Your organizations",
     `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
      <h2>Claim an organization</h2>
      <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.
-       The name <code>acme</code> belongs to the GitHub account or organization <code>github.com/acme</code>, and nobody else can claim it.
-       Names of other package registries, domain endings and a few of our own are reserved.</p>
-     ${
-       proofs.length
-         ? claimable.map(claimForm).join("") || `<p>${nothingLeft}</p>`
-         : `<p>To claim a name, first show again that the account is yours.</p>
-            <p><a class="button" href="/login?to=orgs">Connect GitHub</a></p>`
-     }
-     <h2>Your GitHub organizations</h2>
-     <p>You can claim the name of a GitHub organization that you are an owner of.</p>
-     <p><a class="button" href="/login?to=github-orgs">Show my GitHub organizations</a></p>
-     <p class="note">GitHub asks whether zpkg may read your organizations. We read them once and give the access back.
-       If one is missing, allow zpkg for it on GitHub's page, under "Organization access".</p>`,
+       To claim <code>acme</code>, show two things that are yours:</p>
+     <ol><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code></li>
+       <li>an account or organization <code>acme</code> on GitHub, GitLab or Bitbucket</li></ol>
+     <p>Names of other package registries, domain endings and a few of our own are reserved.</p>
+     ${claims(orgs, proofs)}
+     <h2>1. Show a domain</h2>
+     <form method="get" action="/domains"><label>Domain <input name="domain" required maxlength="253" placeholder="acme.org" autocomplete="off"></label>
+       <button>Continue</button></form>
+     <h2>2. Show an account</h2>
+     <p class="buttons">${providers
+       .map(({ key, name }) => `<a class="button" href="/show?with=${key}">Show my ${escape(name)} names</a>`)
+       .join(" ")}</p>
+     <p class="note">The service asks whether zpkg may read your organizations. We read once which ones you own. If a GitHub organization
+       is missing, allow zpkg for it on GitHub's page, under "Organization access". A GitLab group has to be public.</p>`,
     { user },
   );
 }
 
-const claimForm = ({ account }) =>
-  `<form method="post" action="/orgs">${hidden({ org: account })}
-     <button>Claim @${escape(account)}</button> <span class="note">github.com/${escape(account)}</span></form>`;
+/** What this person has shown in the last hour, by name, and what each name still needs. */
+function claims(orgs, proofs) {
+  const held = new Set(orgs.map(({ org }) => collisionKey(org)));
+  const byName = new Map();
+  for (const proof of proofs) {
+    if (!held.has(proof.account)) byName.set(proof.account, [...(byName.get(proof.account) ?? []), proof]);
+  }
+  if (byName.size === 0) return "";
+  const rows = [...byName].map(([name, shown]) => {
+    const domain = shown.some(({ provider }) => provider === "dns");
+    const account = shown.some(({ provider }) => provider !== "dns");
+    // Only names that could be a domain can have both proofs.
+    const next = name.includes("_") || name.includes(".")
+      ? "cannot be claimed, because no domain can have this name"
+      : domain && account
+        ? `<form method="post" action="/orgs">${hidden({ org: name })}<button>Claim @${escape(name)}</button></form>`
+        : domain ? "needs an account of this name" : "needs a domain of this name";
+    return `<tr><td><code>${escape(name)}</code></td><td>${shown.map((proof) => escape(placeOf(proof))).join("<br>")}</td><td>${next}</td></tr>`;
+  });
+  return `<h2>Shown in the last hour</h2>${table(["Name", "Yours", ""], rows)}`;
+}
 
-export function orgPage(user, org, { canTransfer = false } = {}) {
+const placeOf = ({ provider, subject, account }) => (provider === "dns" ? subject : `${HOSTS[provider] ?? provider}/${account}`);
+const HOSTS = { github: "github.com", gitlab: "gitlab.com", bitbucket: "bitbucket.org" };
+
+export function domainPage(user, { domain, name }, { host, text }, reason = null) {
+  return page(
+    `Show that ${domain} is yours`,
+    `${reason ? `<p class="notice">${escape(reason)}</p>` : ""}
+     <p>Add this TXT record where you manage the domain's DNS:</p>
+     ${table(["Type", "Name", "Value"], [`<tr><td>TXT</td><td><code>${escape(host)}</code></td><td><code>${escape(text)}</code></td></tr>`])}
+     <p class="note">Some providers add the domain by themselves. There the name is only <code>_zpkg</code>.</p>
+     <form method="post" action="/domains">${hidden({ domain })}<button>Check now</button></form>
+     <p>It counts towards the name <code>${escape(name)}</code> for an hour. You can remove the record after you have claimed the name.
+       <a href="/orgs">Go back</a></p>`,
+    { user },
+  );
+}
+
+export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize = 50 } = {}) {
   const members = org.members.map(({ login, role }) => `<tr><td>${escape(login)}</td><td>${escape(role)}</td></tr>`);
   const activity = org.activity.map(
     (row) => `<tr><td>${day(row.at)}</td><td>${escape(row.actor)}</td>
@@ -150,10 +225,12 @@ export function orgPage(user, org, { canTransfer = false } = {}) {
   return page(
     `@${org.slug}`,
     `<p>Ownership: ${proofText(org.verified_by, org.slug)}</p>
-     <h2>Publish from a GitHub repository</h2>
-     <p>To show that a repository belongs to this organization, add this line to its file
+     <h2>Packages</h2>${org.packages.items.length ? packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, pageSize) : "<p>None yet.</p>"}
+     <p><a class="button" href="/publish?org=${escape(org.slug)}">Publish a package</a></p>
+     <h2>Show that a repository is yours</h2>
+     <p>A package names the repository of its code. To show that the repository belongs to this organization, add this line to its file
        <code>${escape(CONTROL_FILE)}</code>:</p><pre>${escape(controlLine(org.id))}</pre>
-     <h2>Members</h2>${table(["GitHub name", "Role"], members)}
+     <h2>Members</h2>${table(["Name", "Role"], members)}
      ${canTransfer ? `<p><a href="/transfers/new?org=${escape(org.slug)}">Hand this organization to somebody else</a></p>` : ""}
      <h2>Latest changes</h2>${table(["Date", "By", "Change"], activity)}`,
     { user },
@@ -225,11 +302,17 @@ export function packageHref(org, name) {
 function proofText(proof, org) {
   if (!proof) return "not verified";
   if (proof === "operator") return "given by the registry operator";
-  const [provider, id] = proof.split(":");
-  if (provider !== "github") return `verified by ${escape(proof)}`;
-  // The name it had when the org was claimed. The number never changes.
-  return `proved with github.com/${escape(org.replaceAll("_", "-"))} (GitHub id ${escape(id)})`;
+  // An org from before domains were needed has only the account.
+  return `proved with ${proof.split(" ").map((one) => proofPart(one, org)).join(" and ")}`;
 }
+
+function proofPart(proof, org) {
+  const [provider, id] = proof.split(":");
+  if (provider === "dns") return `the domain ${escape(id)}`;
+  // The name it had when the org was claimed. The id never changes.
+  return `${escape(HOSTS[provider] ?? provider)}/${escape(collisionKey(org))} (${escape(providerName(provider))} id ${escape(id.replace(/^group-/, ""))})`;
+}
+
 export const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
 const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} kB` : `${(bytes / 1e6).toFixed(1)} MB`);
 

@@ -12,27 +12,65 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
 1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts` and `registry-backup`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
 3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
-4. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
+4. For each other provider you want, make an OAuth app with the same callback. Put its client id into `accounts/wrangler.toml` and its secret into the repository secret. A provider without both is not offered.
+
+   | Provider | Where | Permissions | Repository secret |
+   |---|---|---|---|
+   | GitLab | a group's Settings, Applications; "Confidential" | `openid`, `profile`, `email` | `ZPKG_GITLAB_CLIENT_SECRET` |
+   | Google | Google Cloud console, OAuth client of type "Web application"; publish the consent screen | `openid`, `email`, `profile` | `ZPKG_GOOGLE_CLIENT_SECRET` |
+   | Atlassian | developer.atlassian.com, OAuth 2.0 integration; switch on sharing under "Distribution", or only you can use it | User identity API, `read:me` | `ZPKG_ATLASSIAN_CLIENT_SECRET` |
+   | Bitbucket (shows workspaces, no sign-in) | a workspace's settings, OAuth consumers; "private consumer" | Account: Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
+
+5. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
 Each deploy applies new files in `migrations/`. A migration may only add, because the previous Workers still run while it is applied.
 
+## Accounts
+
+People sign in with GitHub, GitLab, Google or Atlassian. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
+
+A new sign-in joins the account that has the same email address, if the provider says it has verified the address. We keep only the address's SHA-256, which hides it from view but not from somebody who guesses. An unverified address never joins an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
+
+This trusts every provider: whoever controls the email address, also by buying an expired domain, can get into the account. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one.
+
+Accounts from before 0005 have no address until their next sign-in with GitHub. If such a person comes with Google first, they get a second account. It joins the first one at the next GitHub sign-in, as long as it was never used.
+
 ## Orgs
 
-The org `foo` belongs to github.com/foo. Signing in with that account is the proof. For a GitHub organization, one of its owners shows their organizations, which asks GitHub for `read:org` once; we revoke that access token right after. Members who are not owners cannot claim. A proof is good for an hour; `account_proofs` holds it. `orgs.verified_by` keeps the account's permanent id. A person who renames or deletes the account later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
+The name `foo` takes two proofs, shown by one person within an hour:
 
- `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts, and top-level domains (`shared/top-level-domains.js`), because `@com.acme.http` would read as a package of acme.com's owner. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
+- a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` (`accounts/src/domains.js`). Subdomains such as foo.github.io do not count;
+- an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`).
+
+One alone is not enough, because foo.com, foo.org and github.com/foo can be three different owners. With both, the org is plain `foo`, whatever the ending of the domain. If two people each have both, the first to claim gets it. npm cannot be a proof, because it has no sign-in for other sites.
+
+We read the list of organizations once, and GitHub's and GitLab's access is given back right after. Members who are not owners cannot claim. A GitLab group must be public, because GitLab tells us only its name and we look up its permanent id. `account_proofs` holds the proofs. `orgs.verified_by` keeps both, such as `github:123 dns:foo.org`; an org from before this rule has only the first. A person who renames the account or loses the domain later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
+
+`isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts, and top-level domains (`shared/top-level-domains.js`), because `@com.acme.http` would read as a package of acme.com's owner. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
 
 To give a reserved name, or an org with older packages, to a person who has signed in, an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
 
 ### Transfers
 
-`shared/org-transfers.js` hands an org to somebody else. An owner names an account, and that person has five days to prove the org's name and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+`shared/org-transfers.js` hands an org to somebody else. An owner names an account, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
 
 The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. When orgs can have more than one owner, the co-owners need that notice after the transfer too.
 
 ## Publishing
 
-A publisher must control the GitHub repository that the manifest names. The repository, or its owner's `.github` repository, holds `.well-known/zpkg-verify.txt` with the line `zpkg-verify=<org id>`. A refused publish prints the exact line. A repository that was renamed must be declared by its current name. Other Git hosts are not checked yet, and are recorded as `unchecked_host`. A manifest without a repository is refused.
+A publisher must control the repository that the manifest names. On GitHub and GitLab it holds `.well-known/zpkg-verify.txt` with the line `zpkg-verify=<org id>`; on GitHub the owner's `.github` repository can hold it for all of them. A refused publish prints the exact line. A repository that was renamed must be declared by its current name. Other Git hosts are not checked yet, and are recorded as `unchecked_host`. A manifest without a repository is refused. `repo_id` is the permanent id at the host that the address names.
+
+### From the website
+
+`app.zpkg.net/publish` takes a file, a Git tag or an address, and follows the same rules (`registry-proxy/src/web-publish.js`). The accounts Worker passes the form on and cannot write packages itself.
+
+- **File:** a `.zip` or `.tar.gz` of up to 10 MB, 32 MB unpacked.
+- **Tag:** of a public repository on GitHub or GitLab. We look up the commit and fetch its code, and leave out what `zed publish` leaves out (`shared/default-excludes.js`, a copy of the list in zed-interfaces). A repository with its own rules for that is refused, because only `zed` can follow them.
+- **Address:** any `https` address, together with the SHA-256 of the file.
+
+We pack the files again in the form that installers expect, so the published checksum is always our own. What `zed pack` made is the exception and keeps its bytes. If such a file comes from `<base>/artifacts/<sha256>.tar.gz`, then `<base>` is recorded as a mirror. Installers look for that address and no other, so an ordinary download link cannot be a mirror. The hourly copies on GitHub (below) are the second source for every package.
+
+A signature needs the publisher's private key, so only `zed publish` can make one.
 
 `published_at` is the time the publisher wrote, because signatures cover it. `registry_received_at` is the registry's own time. Use that one to decide how old a release is.
 
@@ -42,7 +80,7 @@ One address may search 60 times a minute (`READ_LIMIT` in `registry-proxy/wrangl
 
 Repository and mirror addresses must be `https` with a public host name, or `git@github.com:owner/repo`.
 
-Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and always say `unchecked`; the registry stores them without comparing them to anything.
+Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.
 
 A token may do only what was ticked when it was made: `upload`, `yank` or `claim`.
 

@@ -21,8 +21,8 @@ const CLAIM_DETAIL = {
     "If they are yours, ask for it at https://github.com/zed-pkg/zed-infra/issues",
   org_taken: "this org exists already. Ask one of its owners, or choose another name",
   org_unproven:
-    "only the GitHub account of the same name, or an owner of the GitHub organization of that name, can claim this org. " +
-    "Show that it is yours at https://app.zpkg.net/orgs, then claim within an hour",
+    "a name takes two proofs: a domain of that name with any ending, and an account or organization of that name on GitHub, GitLab or Bitbucket. " +
+    "Show both at https://app.zpkg.net/orgs, then claim within an hour",
   too_many_orgs: "this account has claimed as many orgs as it may",
 };
 

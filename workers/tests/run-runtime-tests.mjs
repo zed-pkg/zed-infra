@@ -55,10 +55,11 @@ try {
       fileURLToPath(new URL("origin-websocket.test.mjs", here)),
       fileURLToPath(new URL("accounts.test.mjs", here)),
       fileURLToPath(new URL("org-transfers.test.mjs", here)),
+      fileURLToPath(new URL("web-publish.test.mjs", here)),
       fileURLToPath(new URL("registry-backup.test.mjs", here)),
       fileURLToPath(new URL("public-fallback.test.mjs", here)),
     ],
-    { stdio: "inherit", timeout: 60_000, killSignal: "SIGKILL" },
+    { stdio: "inherit", timeout: 120_000, killSignal: "SIGKILL" },
   );
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

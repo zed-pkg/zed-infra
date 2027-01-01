@@ -199,14 +199,16 @@ async function finish(db, id, now) {
 
 /**
  * Whether an upload may still be stored. It can take a while, and the org may
- * have changed hands since the token was first checked.
+ * have changed hands since the token was first checked. An upload from the
+ * website has no token.
  */
-export async function stillMayPublish(db, { userId, tokenId }, org, orgId, now = unixNow()) {
+export async function stillMayPublish(db, { userId, tokenId = null }, org, orgId, now = unixNow()) {
   const row = await db
     .prepare(
-      `SELECT 1 FROM orgs o JOIN org_members m ON m.org = o.slug JOIN tokens t ON t.user_id = m.user_id
+      `SELECT 1 FROM orgs o JOIN org_members m ON m.org = o.slug
        WHERE o.slug = ?1 AND o.id = ?2 AND m.user_id = ?3 AND ${isActive("?3")}
-         AND t.id = ?4 AND t.revoked_at IS NULL AND t.expires_at > ?5`,
+         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tokens t
+              WHERE t.id = ?4 AND t.user_id = ?3 AND t.revoked_at IS NULL AND t.expires_at > ?5))`,
     )
     .bind(org, orgId, userId, tokenId, now)
     .first();

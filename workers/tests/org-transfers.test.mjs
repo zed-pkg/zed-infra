@@ -8,7 +8,7 @@ import {
   APPROVE_SECONDS, approveTransfer, endTransfer, finishTransfers, holdTransfers, MAX_DAILY_STARTS, noticesFor, REST_SECONDS, startTransfer,
   stillMayPublish, transferFor, transfersOf, WAIT_SECONDS,
 } from "../shared/org-transfers.js";
-import { claimOrg, createToken, MAX_ORGS_PER_USER, mayWrite, memberRole, orgId, signIn, tokenPrincipal } from "../shared/registry-db.js";
+import { claimOrg, createToken, MAX_ORGS_PER_USER, mayWrite, memberRole, orgId, saveDomainProof, signIn, tokenPrincipal } from "../shared/registry-db.js";
 
 // The real SQL on a real D1. Each test gets its own people and its own org.
 
@@ -22,7 +22,8 @@ let bo;
 
 const run = (sql, ...values) => db.prepare(sql).bind(...values).run();
 const first = (sql, ...values) => db.prepare(sql).bind(...values).first();
-const user = (subject, login, now = T0) => signIn(db, { provider: "github", subject: String(subject), login }, now);
+const user = async (subject, login, now = T0) =>
+  (await signIn(db, { provider: "github", subject: String(subject), login, account: login }, now)).userId;
 const claim = (person, name, now = T0) => claimOrg(db, person, name, async () => false, now);
 const outcome = async (id) => (await first("SELECT outcome FROM org_transfers WHERE id = ?", id)).outcome;
 const publishOne = (name) =>
@@ -30,9 +31,12 @@ const publishOne = (name) =>
     db.prepare("INSERT INTO packages VALUES (?, 'net.http', 'net.http', NULL, NULL, 1, 1)").bind(name),
     db.prepare("INSERT INTO versions VALUES (?, 'net.http', '1.0.0', 'aa', 3, 'x', 'none', NULL, NULL, NULL, 5, 0, NULL)").bind(name),
   ]);
-/** As if github.com/<name> now belongs to this person. */
-const prove = (person, name, now) =>
-  run("INSERT OR REPLACE INTO account_proofs VALUES (?, 'github', ?, ?, ?)", person, `new-${name}`, name, now + 60);
+/** As if github.com/<name> and the domain <name>.org now belong to this person. */
+const prove = async (person, name, now) => {
+  await proveDomain(person, name, now);
+  await run("INSERT OR REPLACE INTO account_proofs VALUES (?, 'github', ?, ?, ?)", person, `new-${name}`, name, now + 60);
+};
+const proveDomain = (person, name, now) => saveDomainProof(db, person, { domain: `${name}.org`, name }, now);
 
 /** An org that exists and belongs to nobody in the test. */
 async function otherOrg(n) {
@@ -66,6 +70,7 @@ beforeEach(async () => {
   org = `team-${count}`;
   ana = await user(count * 100, org);
   bo = await user(count * 100 + 1, `bo-${count}`);
+  await proveDomain(ana, org, T0);
   assert.equal((await claim(ana, org)).created, true);
 });
 
@@ -98,7 +103,7 @@ test("both approve, a week passes, and everything moves at once", async () => {
   const { results: members } = await db.prepare("SELECT user_id, role FROM org_members WHERE org = ?").bind(org).all();
   assert.deepEqual(members, [{ user_id: bo, role: "owner" }]);
   const now = await first("SELECT * FROM orgs WHERE slug = ?", org);
-  assert.equal(now.verified_by, `github:new-${org}`);
+  assert.equal(now.verified_by, `github:new-${org} dns:${org}.org`);
   assert.notEqual(now.id, before);
   assert.equal(now.created_by, null);
   assert.equal(await stillMayPublish(db, anaAll, org, before, T0), false);

@@ -2,7 +2,6 @@ import { archive } from "./archive.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
 
@@ -11,7 +10,7 @@ import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 import { gift, mistakeIn, questions, refusal } from "../scripts/give-org.mjs";
 import { crawlModules } from "./crawl-modules.mjs";
 
-// The real Workers in workerd, sharing one real D1 and R2. Only GitHub is faked.
+// The real Workers in workerd, sharing one real D1 and R2. Only the services they ask are faked.
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const OPERATOR = "operator-token-for-tests";
@@ -21,8 +20,13 @@ const REGISTRY = "https://registry.zpkg.net";
 
 let mf;
 let db;
-let github;
+/** What GitHub says about the person who signs in. `email` is their main address. */
 let profile;
+/** What the other providers say: GitLab's and Google's claims, Atlassian's profile, Bitbucket's workspaces. */
+const claims = {};
+/** TXT records by host name, and files by address. */
+const txt = new Map();
+const files = new Map();
 /** What GitHub says about the person's organizations, by page, and what was given back. */
 let memberships = [];
 const givenBack = [];
@@ -33,37 +37,78 @@ const people = new Map();
 /** Runs once, while an upload waits for the repository check. */
 let duringUpload = null;
 
+const TOKENS = {
+  "https://github.com/login/oauth/access_token": "gho_x",
+  "https://gitlab.com/oauth/token": "glpat",
+  "https://oauth2.googleapis.com/token": "ya29",
+  "https://auth.atlassian.com/oauth/token": "atl",
+  "https://bitbucket.org/site/oauth2/access_token": "bb",
+};
+const PROFILES = {
+  "https://gitlab.com/oauth/userinfo": ["gitlab", "glpat"],
+  "https://openidconnect.googleapis.com/v1/userinfo": ["google", "ya29"],
+  "https://api.atlassian.com/me": ["atlassian", "atl"],
+  "https://api.bitbucket.org/2.0/user/workspaces?pagelen=100&page=1": ["bitbucket", "bb"],
+};
+
+async function otherServices(request, url) {
+  if (TOKENS[url.href]) {
+    const text = await request.text();
+    const sent = url.hostname === "auth.atlassian.com" ? JSON.parse(text) : Object.fromEntries(new URLSearchParams(text));
+    const pkce = ["github.com", "gitlab.com", "oauth2.googleapis.com"].includes(url.hostname);
+    assert.equal(Boolean(sent.code_verifier), pkce, url.hostname);
+    assert.equal(sent.redirect_uri, `${AUTH}/callback`);
+    if (url.hostname === "bitbucket.org") assert.equal(request.headers.get("authorization"), `Basic ${btoa("id:secret")}`);
+    else assert.deepEqual([sent.client_id, sent.client_secret], ["id", "secret"]);
+    return Response.json(sent.code === CODE ? { access_token: TOKENS[url.href] } : { error: "bad" });
+  }
+  if (PROFILES[url.href]) {
+    const [name, token] = PROFILES[url.href];
+    assert.equal(request.headers.get("authorization"), `Bearer ${token}`);
+    return claims[name] ? Response.json(claims[name]) : new Response("{}", { status: 403 });
+  }
+  if (url.href === "https://gitlab.com/oauth/revoke") {
+    givenBack.push(["gitlab", new URLSearchParams(await request.text()).get("token")]);
+    return Response.json({});
+  }
+  if (url.href.startsWith("https://gitlab.com/api/v4/groups/")) {
+    const name = url.pathname.split("/").at(-1);
+    return name === "hidden" ? new Response("{}", { status: 404 }) : Response.json({ id: 900 + name.length, full_path: name });
+  }
+  if (url.hostname === "cloudflare-dns.com") {
+    assert.equal(request.headers.get("accept"), "application/dns-json");
+    const records = txt.get(url.searchParams.get("name"));
+    return records === "down" ? new Response("", { status: 503 }) : Response.json({ Status: records ? 0 : 3, Answer: records });
+  }
+  const file = files.get(url.href);
+  return file instanceof Uint8Array ? new Response(file) : file && Response.redirect(file, 302);
+}
+
+const COMMIT = "c".repeat(40);
+/** The repository has the tag v1.0.0 only. */
+const tagAnswer = (url) => (url.pathname.endsWith("/commits/tags/v1.0.0") ? new Response(COMMIT) : new Response("{}", { status: 422 }));
+
+/** Codes of some providers have such characters in them. */
+const CODE = "4/0good+code.x~";
+
 const modules = (entry) =>
   crawlModules(entry).map((path) => ({ type: "ESModule", path: `${root}${path}` }));
 
 before(async () => {
-  github = createServer((request, response) => {
-    response.setHeader("content-type", "application/json");
-    if (request.url === "/login/oauth/access_token") {
-      let body = "";
-      request.on("data", (chunk) => (body += chunk));
-      request.on("end", () => {
-        const { code, code_verifier: verifier } = JSON.parse(body);
-        response.end(JSON.stringify(code === "good" && verifier ? { access_token: "gho_x" } : { error: "bad" }));
-      });
-      return;
-    }
-    response.end(JSON.stringify(profile));
-  });
-  await new Promise((resolve) => github.listen(0, "127.0.0.1", resolve));
-  const githubPort = github.address().port;
   const shared = {
     modulesRoot: root,
     compatibilityDate: "2026-08-28",
     compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "registry" },
-    // GitHub is the only host these Workers reach here. The old API server is
-    // up but empty, and everything else is down.
+    // The old API server is up but empty, and whatever is not listed is down.
     outboundService: async (request) => {
       const url = new URL(request.url);
+      const other = await otherServices(request, url);
+      if (other) return other;
       if (url.hostname === "api.zpkg.net") return new Response("{}", { status: 404 });
       if (url.hostname === "api.github.com" && url.pathname.startsWith("/repos/")) {
         const [, , owner, repo, contents] = url.pathname.split("/");
+        if (contents === "commits") return tagAnswer(url);
         if (!contents) return Response.json({ id: 77, owner: { id: owner.length } });
         const meanwhile = duringUpload;
         duringUpload = null;
@@ -87,13 +132,12 @@ before(async () => {
         givenBack.push([what, (await request.json()).access_token]);
         return new Response(null, { status: 204 });
       }
-      if (url.pathname !== "/login/oauth/access_token" && url.href !== "https://api.github.com/user") {
-        return new Response("down", { status: 503 });
+      if (url.href === "https://api.github.com/user") return Response.json(profile);
+      if (url.href === "https://api.github.com/user/emails") {
+        const { email, verified = true } = profile;
+        return Response.json([{ email: "other@x.test", primary: false, verified: true }, ...(email ? [{ email, primary: true, verified }] : [])]);
       }
-      return fetch(`http://127.0.0.1:${githubPort}${url.pathname}`, {
-        method: request.method,
-        body: request.method === "POST" ? await request.text() : undefined,
-      });
+      return new Response("down", { status: 503 });
     },
   };
   mf = new Miniflare(
@@ -113,7 +157,12 @@ before(async () => {
           name: "accounts",
           modules: modules("accounts/src/index.js"),
           serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
-          bindings: { PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret", TRANSFERS_ENABLED: "true" },
+          bindings: {
+            PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true",
+            ...Object.fromEntries(
+              ["GITHUB", "GITLAB", "GOOGLE", "ATLASSIAN", "BITBUCKET"].flatMap((one) => [[`${one}_CLIENT_ID`, "id"], [`${one}_CLIENT_SECRET`, "secret"]]),
+            ),
+          },
         },
         {
           ...shared,
@@ -161,7 +210,6 @@ before(async () => {
 
 after(async () => {
   await mf?.dispose();
-  github?.close();
 });
 
 const call = async (worker, url, init = {}) =>
@@ -173,19 +221,34 @@ const cookieFrom = (response, name) =>
     .find((value) => value.startsWith(`${name}=`))
     ?.split(";")[0];
 
-async function signIn(id, login, to = "") {
-  profile = { id, login };
-  const started = await call("app", `${SITE}/login${to}`);
-  const github = new URL(started.headers.get("location")).searchParams;
-  assert.equal(github.get("redirect_uri"), `${AUTH}/callback`);
-  const returned = await call("accounts", `${AUTH}/callback?code=good&state=${github.get("state")}&next=https://evil.test`);
-  assert.equal(returned.headers.get("location"), `${SITE}/callback?code=good&state=${github.get("state")}`);
-  const finished = await call("app", returned.headers.get("location"), {
-    headers: { cookie: cookieFrom(started, "__Host-zpkg_login") },
-  });
-  assert.equal(finished.status, 303);
-  assert.equal(finished.headers.get("location"), ({ "?to=orgs": "/orgs", "?to=github-orgs": "/orgs", "?to=transfers": "/transfers" })[to] ?? "/");
-  return cookieFrom(finished, "__Host-zpkg_session");
+/** Go to a provider and come back, as a browser with these cookies. */
+async function visit(started, cookie = "") {
+  const sent = new URL(started.headers.get("location")).searchParams;
+  assert.equal(sent.get("redirect_uri"), `${AUTH}/callback`);
+  const state = sent.get("state");
+  const returned = await call("accounts", `${AUTH}/callback?${new URLSearchParams({ code: CODE, state, next: "https://evil.test" })}`);
+  const back = `${SITE}/callback?${new URLSearchParams({ code: CODE, state })}`;
+  assert.equal(returned.headers.get("location"), back);
+  return call("app", back, { headers: { cookie: `${cookieFrom(started, "__Host-zpkg_login")}; ${cookie}` } });
+}
+
+async function signInWith(provider, to = "") {
+  const finished = await visit(await call("app", `${SITE}/login?with=${provider}${to}`));
+  return { status: finished.status, location: finished.headers.get("location"), cookie: cookieFrom(finished, "__Host-zpkg_session"), html: await finished.text() };
+}
+
+async function signIn(id, login, { to = "", email } = {}) {
+  profile = { id, login, email };
+  const { status, location, cookie } = await signInWith("github", to && `&to=${to}`);
+  assert.equal(status, 303);
+  assert.equal(location, ({ orgs: "/orgs", transfers: "/transfers", account: "/account" })[to] ?? "/");
+  return cookie;
+}
+
+/** A signed-in person shows their accounts at a provider. */
+async function show(provider, cookie) {
+  const finished = await visit(await call("app", `${SITE}/show?with=${provider}`, { headers: { cookie } }), cookie);
+  return { status: finished.status, location: finished.headers.get("location"), html: await finished.text() };
 }
 
 /** The Origin that a browser sends with a form on our own page. */
@@ -218,15 +281,17 @@ async function tokenFor(cookie, fields = {}) {
   return (await response.text()).match(/zpkg_[\w-]+/)?.[0];
 }
 
-/** As if the person had just signed in with the GitHub account that `slug` belongs to. */
-const prove = (where, value, slug) =>
+/** As if the person had just shown the GitHub account and the domain that `slug` takes, or only some of them. */
+const prove = (where, value, slug, providers = ["github", "dns"]) =>
   db
     .prepare(
       `INSERT OR REPLACE INTO account_proofs (user_id, provider, subject, account, expires_at)
-       SELECT u.id, 'github', 'for-' || ?2, ?2, unixepoch() + 60 FROM users u WHERE u.id = (${where})`,
+       SELECT u.id, p.value, iif(p.value = 'dns', ?2 || '.org', 'for-' || ?2), ?2, unixepoch() + 60
+       FROM users u, json_each(?3) p WHERE u.id = (${where})`,
     )
-    .bind(value, slug.replaceAll("_", "-"))
+    .bind(value, slug.replaceAll("_", "-"), JSON.stringify(providers))
     .run();
+const proveDomain = (login, slug) => prove("SELECT id FROM users WHERE login = ?1", login, slug, ["dns"]);
 const proveLogin = (login, slug) => prove("SELECT id FROM users WHERE login = ?1", login, slug);
 
 async function claim(token, slug) {
@@ -460,31 +525,83 @@ test("an org with another registry's name can neither publish nor be listed", as
   assert.ok(!(await changes()).includes("terraform"));
 });
 
-test("only the GitHub account of the same name can claim an org, soon after signing in", async () => {
+test("a name takes an account and a domain, both shown a short time ago", async () => {
   const row = (slug) => db.prepare("SELECT slug, verified_by FROM orgs WHERE slug = ?").bind(slug).first();
+  const unproven = async (token, slug, why) => assert.deepEqual(await status(claimOnly(token, slug)), [403, "org_unproven"], why ?? slug);
   const cookie = await signIn(500, "Pat-Doe");
   const token = await tokenFor(cookie);
-  for (const slug of ["somebody", "pat", "pat-doe-co", "patdoe"]) {
-    assert.deepEqual(await status(claimOnly(token, slug)), [403, "org_unproven"], slug);
-    assert.equal(await row(slug), null);
-  }
+  await unproven(token, "pat-doe", "the account alone");
+  assert.match((await view("/orgs", cookie)).html, /github\.com\/pat-doe<\/td><td>needs a domain/);
+
+  await proveDomain("Pat-Doe", "pat-doe");
+  await proveDomain("Pat-Doe", "only-domain");
+  for (const slug of ["somebody", "pat", "pat-doe-co", "patdoe", "only-domain"]) await unproven(token, slug);
+  const { html } = await view("/orgs", cookie);
+  assert.match(html, /Claim @pat-doe<\/button>/);
+  assert.match(html, /only-domain\.org<\/td><td>needs an account/);
   const refused = await post("/orgs", cookie, { org: "somebody" });
   assert.equal(refused.status, 403);
-  assert.match(await refused.text(), /only the GitHub account of the same name, or an owner/);
+  assert.match(await refused.text(), /a name takes two proofs/);
 
-  await db.prepare("UPDATE account_proofs SET expires_at = unixepoch() WHERE subject = '500'").run();
-  assert.deepEqual(await status(claimOnly(token, "pat-doe")), [403, "org_unproven"]);
-  assert.match((await view("/orgs", cookie)).html, /Connect GitHub/);
+  for (const provider of ["github", "dns"]) {
+    await db.prepare("UPDATE account_proofs SET expires_at = unixepoch() WHERE provider = ? AND account = 'pat-doe'").bind(provider).run();
+    await unproven(token, "pat-doe", `${provider} is too old`);
+    await prove("SELECT id FROM users WHERE login = ?1", "Pat-Doe", "pat-doe");
+  }
 
-  // Another person's proof is no help.
+  // Another person's proofs are no help, also not one of each.
   const other = await tokenFor(await signIn(501, "quinn"));
-  await signIn(500, "Pat-Doe", "?to=orgs");
-  await signIn(500, "Pat-Doe", "?to=//evil.test");
-  assert.deepEqual(await status(claimOnly(other, "pat-doe")), [403, "org_unproven"]);
+  await db.prepare("DELETE FROM account_proofs WHERE account = 'pat-doe' AND provider = 'dns'").run();
+  await proveDomain("quinn", "pat-doe");
+  await unproven(other, "pat-doe");
+  await unproven(token, "pat-doe");
 
+  await signIn(500, "Pat-Doe", { to: "orgs" });
+  await db.prepare("DELETE FROM account_proofs WHERE subject = 'for-pat-doe'").run();
+  await proveDomain("Pat-Doe", "pat-doe");
   assert.equal((await claimOnly(token, "pat_doe")).status, 201);
-  assert.deepEqual(await row("pat_doe"), { slug: "pat_doe", verified_by: "github:500" });
-  assert.match((await view("/orgs/pat_doe", cookie)).html, /proved with github\.com\/pat-doe \(GitHub id 500\)/);
+  assert.deepEqual(await row("pat_doe"), { slug: "pat_doe", verified_by: "github:500 dns:pat-doe.org" });
+  assert.match((await view("/orgs/pat_doe", cookie)).html, /proved with github\.com\/pat-doe \(GitHub id 500\) and the domain pat-doe\.org/);
+});
+
+test("a domain is proved by a TXT record that is made for this person", async () => {
+  const cookie = await signIn(540, "dora");
+  const page = async (domain) => view(`/domains?domain=${encodeURIComponent(domain)}`, cookie);
+  for (const domain of ["foo.github.io", "foo", "localhost", "co.uk.evil", "a.b.c.org", "foo_bar.org", "foo.nosuchending", "", "x-.org", "foo.org/path"]) {
+    assert.equal((await page(domain)).status, 400, domain);
+  }
+  const { html } = await page(" HTTPS://www.Dora-Co.org/ ");
+  const value = html.match(/zpkg-verify=[0-9a-f]{40}/)[0];
+  assert.match(html, /_zpkg\.dora-co\.org/);
+  const other = await view("/domains?domain=dora-co.org", await signIn(541, "else"));
+  assert.ok(!other.html.includes(value), "another person gets another value");
+
+  const check = (domain = "dora-co.org") => post("/domains", cookie, { domain });
+  const host = "_zpkg.dora-co.org";
+  const record = (data, more = {}) => ({ name: host, type: 16, data, ...more });
+  const has = async () => (await db.prepare("SELECT count(*) AS n FROM account_proofs WHERE subject = 'dora-co.org'").first()).n === 1;
+  for (const [records, why] of [
+    [undefined, /not there yet/],
+    ["down", /did not answer/],
+    [[record('"zpkg-verify=another"')], /not there yet/],
+    [[record(`"x${value}"`)], /not there yet/],
+    [[record(`"${value}"`, { name: "elsewhere.test" })], /not there yet/],
+    [[record(`"${value}"`, { type: 5 })], /not there yet/],
+  ]) {
+    txt.set(host, records);
+    assert.match(await (await check()).text(), why);
+    assert.equal(await has(), false);
+  }
+  txt.set(host, [record('"v=spf1"'), record(`"${value.slice(0, 20)}" "${value.slice(20)}"`, { name: `${host}.` })]);
+  assert.equal((await check()).headers.get("location"), "/orgs");
+  assert.equal(await has(), true);
+  assert.equal((await check("dora-co.com")).status, 200, "another ending is another domain");
+  assert.match((await view("/domains?domain=dora-co.co.uk", cookie)).html, /_zpkg\.dora-co\.co\.uk/);
+
+  // Two people can hold foo.org and foo.com. Both keep their proof.
+  await proveDomain("else", "dora-co");
+  const { n } = await db.prepare("SELECT count(*) AS n FROM account_proofs WHERE account = 'dora-co'").first();
+  assert.equal(n, 2);
 });
 
 test("an owner of a GitHub organization can claim its name, and a member cannot", async () => {
@@ -493,15 +610,15 @@ test("an owner of a GitHub organization can claim its name, and a member cannot"
   memberships = [...many, org(6001, "Big-Co"), org(6002, "just-member", "member"), org(6003, "invited", "admin", "pending"), org("6004", "odd-id")];
   givenBack.length = 0;
 
-  const plain = await call("app", `${SITE}/login`);
-  assert.equal(new URL(plain.headers.get("location")).searchParams.get("scope"), null, "signing in asks for nothing");
-  const asked = await call("app", `${SITE}/login?to=github-orgs`);
-  assert.equal(new URL(asked.headers.get("location")).searchParams.get("scope"), "read:org");
-
-  await signIn(530, "owner-one");
+  const scope = async (path, cookie = "") =>
+    new URL((await call("app", `${SITE}${path}`, { headers: { cookie } })).headers.get("location")).searchParams.get("scope");
+  assert.equal(await scope("/login?with=github"), "user:email", "signing in asks for the address only");
+  const cookie = await signIn(530, "owner-one");
   assert.deepEqual(givenBack.splice(0), [["token", "gho_x"]]);
-  const cookie = await signIn(530, "owner-one", "?to=github-orgs");
+  assert.equal(await scope("/show?with=github", cookie), "read:org");
+  assert.equal((await show("github", cookie)).location, "/orgs");
   assert.deepEqual(givenBack, [["grant", "gho_x"]], "the permission ends too");
+  for (const slug of ["big-co", "just-member", "invited", "odd-id", "owner-one"]) await proveDomain("owner-one", slug);
   const { html } = await view("/orgs", cookie);
   assert.deepEqual([...html.matchAll(/Claim (@[\w-]+)<\/button>/g)].map(([, name]) => name), ["@big-co", "@owner-one"]);
 
@@ -511,58 +628,198 @@ test("an owner of a GitHub organization can claim its name, and a member cannot"
   }
   assert.equal((await claimOnly(token, "big_co")).status, 201);
   const row = await db.prepare("SELECT verified_by FROM orgs WHERE slug = 'big_co'").first();
-  assert.equal(row.verified_by, "github:6001");
+  assert.equal(row.verified_by, "github:6001 dns:big-co.org");
   assert.doesNotMatch((await view("/orgs", cookie)).html, /Claim @big-co/);
 
   // Someone who is no longer an owner loses the proof the next time we look.
+  await proveDomain("owner-one", "short-lived");
   memberships = [org(6005, "short-lived")];
-  await signIn(530, "owner-one", "?to=github-orgs");
+  await show("github", cookie);
   memberships = [];
-  await signIn(530, "owner-one", "?to=github-orgs");
+  await show("github", cookie);
   assert.deepEqual(await status(claimOnly(token, "short-lived")), [403, "org_unproven"]);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM identities WHERE user_id = (SELECT id FROM users WHERE login = 'owner-one')").first()).n, 1);
 });
 
-/** A sign-in that must not succeed. */
-async function failSignIn(to) {
-  const started = await call("app", `${SITE}/login${to}`);
-  const state = new URL(started.headers.get("location")).searchParams.get("state");
-  const finished = await call("app", `${SITE}/callback?code=good&state=${state}`, {
-    headers: { cookie: cookieFrom(started, "__Host-zpkg_login") },
-  });
-  assert.equal(cookieFrom(finished, "__Host-zpkg_session"), undefined);
-  return { status: finished.status, html: await finished.text() };
+test("a GitLab group and a Bitbucket workspace count as an account too", async () => {
+  claims.google = { sub: "g-550", name: "Gia", email: "gia@x.test", email_verified: true };
+  const { cookie } = await signInWith("google");
+  const token = await tokenFor(cookie);
+  const mine = (slug) => proveDomain("Gia (Google)", slug);
+  for (const slug of ["gl-group", "gl-sub", "hidden", "bb-space", "bb-member"]) await mine(slug);
+
+  givenBack.length = 0;
+  claims.gitlab = { sub: "551", nickname: "gia.x", "https://gitlab.org/claims/groups/owner": ["GL-Group", "gl-group/gl-sub", "hidden"] };
+  assert.equal((await show("gitlab", cookie)).location, "/orgs");
+  assert.deepEqual(givenBack, [["gitlab", "glpat"]]);
+  claims.bitbucket = { values: [
+    { administrator: true, workspace: { uuid: "{aa-1}", slug: "bb-space" } },
+    { administrator: false, workspace: { uuid: "{aa-2}", slug: "bb-member" } },
+  ] };
+  assert.equal((await show("bitbucket", cookie)).location, "/orgs");
+
+  for (const slug of ["gl-sub", "hidden", "bb-member"]) assert.deepEqual(await status(claimOnly(token, slug)), [403, "org_unproven"], slug);
+  for (const [slug, proof] of [["gl-group", "gitlab:group-908"], ["bb-space", "bitbucket:aa-1"]]) {
+    assert.equal((await claimOnly(token, slug)).status, 201, slug);
+    assert.equal((await db.prepare("SELECT verified_by FROM orgs WHERE slug = ?").bind(slug).first()).verified_by, `${proof} dns:${slug}.org`);
+  }
+  // Showing an account gives nobody a way to sign in with it.
+  const own = await db.prepare("SELECT provider FROM identities WHERE user_id = (SELECT user_id FROM org_members WHERE org = 'gl-group')").all();
+  assert.deepEqual(own.results, [{ provider: "google" }]);
+  assert.match((await view("/orgs/gl-group", cookie)).html, /gitlab\.com\/gl-group \(GitLab id 908\)/);
+
+  claims.bitbucket = null;
+  const failed = await show("bitbucket", cookie);
+  assert.equal(failed.status, 502);
+  assert.match(failed.html, /Bitbucket did not show your accounts/);
+  assert.equal((await call("app", `${SITE}/login?with=bitbucket`)).headers.get("location"), null, "Bitbucket is no way to sign in");
+});
+
+test("the same verified address is one account, whichever service comes first", async () => {
+  const userIds = async (...subjects) =>
+    (await db.prepare("SELECT DISTINCT user_id FROM identities WHERE subject IN (SELECT value FROM json_each(?))").bind(JSON.stringify(subjects)).all()).results.length;
+  claims.google = { sub: "g-560", name: "Mia", email: "Mia@X.test", email_verified: "true" };
+  const first = await signInWith("google");
+  assert.equal(first.status, 303);
+  claims.gitlab = { sub: "561", nickname: "mia", email: "mia@x.test", email_verified: true };
+  const second = await signInWith("gitlab");
+  await signIn(562, "mia-gh", { email: "mia@x.test" });
+  assert.equal(await userIds("g-560", "561", "562"), 1);
+  const { html } = await view("/account", second.cookie);
+  for (const name of ["Mia \\(Google\\)", "mia \\(GitLab\\)", "mia-gh"]) assert.match(html, new RegExp(name));
+  assert.match(html, /Sign out Mia \(Google\)/, "the account keeps its first name");
+  const stored = JSON.stringify((await db.prepare("SELECT * FROM identities").all()).results);
+  assert.ok(!/mia@x\.test/i.test(stored), "the address itself is not kept");
+
+  // The provider's own id counts from then on, whatever the address becomes.
+  claims.google = { ...claims.google, email: "new@x.test" };
+  await signInWith("google");
+  assert.equal(await userIds("g-560", "561", "562"), 1);
+});
+
+test("an address that the service has not verified joins no account", async () => {
+  await signIn(570, "victim", { email: "victim@x.test" });
+  const before = (await db.prepare("SELECT count(*) AS n FROM users").first()).n;
+  for (const [provider, answer] of [
+    ["atlassian", { account_id: "5f:evil", name: "Evil", email: "victim@x.test" }],
+    ["atlassian", { account_id: "5f:evil", name: "Evil", email: "victim@x.test", email_verified: false }],
+    ["gitlab", { sub: "571", nickname: "evil", email: "victim@x.test", email_verified: false }],
+    ["google", { sub: "g-571", name: "Evil", email: "victim@x.test" }],
+  ]) {
+    claims[provider] = answer;
+    const refused = await signInWith(provider);
+    assert.deepEqual([refused.status, refused.cookie], [409, undefined], provider);
+    assert.match(refused.html, /You already have an account/);
+  }
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM users").first()).n, before);
+
+  // GitHub's list can hold an address that is not verified.
+  profile = { id: 572, login: "evil-gh", email: "victim@x.test", verified: false };
+  const own = await signInWith("github");
+  assert.equal(own.status, 303);
+  assert.doesNotMatch((await view("/account", own.cookie)).html, /victim/);
+
+  // With a new address Atlassian gets an account of its own, and keeps it.
+  claims.atlassian = { account_id: "5f:new", name: "New\u0000 <i>", email: "new-atl@x.test" };
+  assert.equal((await signInWith("atlassian")).status, 303);
+  const again = await signInWith("atlassian");
+  assert.match((await view("/account", again.cookie)).html, /New &#60;i&#62; \(Atlassian\)/);
+});
+
+test("an account that is switched off stays off with every service", async () => {
+  await signIn(575, "banned", { email: "banned@x.test" });
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'banned'").run();
+  claims.google = { sub: "g-575", name: "Banned", email: "banned@x.test", email_verified: true };
+  assert.equal((await signInWith("google")).status, 403);
+  assert.equal(await db.prepare("SELECT 1 FROM identities WHERE subject = 'g-575'").first(), null);
+});
+
+test("an empty second account joins the first, and one in use does not", async () => {
+  const holder = async (subject) => (await db.prepare("SELECT user_id FROM identities WHERE subject = ?").bind(subject).first()).user_id;
+  // As if from before addresses were kept.
+  const old = await signIn(580, "early-bird");
+  assert.equal((await claim(await tokenFor(old), "early-bird")).status, 201);
+  claims.google = { sub: "g-580", name: "Early", email: "early@x.test", email_verified: true };
+  const empty = await signInWith("google");
+  assert.notEqual(await holder("g-580"), await holder("580"));
+  await signIn(580, "early-bird", { email: "early@x.test" });
+  assert.equal(await holder("g-580"), await holder("580"));
+  assert.match((await view("/", empty.cookie)).html, /Sign in to zpkg/, "the empty account's session has ended");
+  assert.match((await view("/orgs", (await signInWith("google")).cookie)).html, /@early-bird/);
+
+  claims.google = { sub: "g-581", name: "Busy", email: "busy@x.test", email_verified: true };
+  await tokenFor((await signInWith("google")).cookie);
+  await signIn(581, "busy-gh");
+  await signIn(581, "busy-gh", { email: "busy@x.test" });
+  assert.notEqual(await holder("g-581"), await holder("581"));
+});
+
+test("a person adds a service with another address, from our page and soon after signing in", async () => {
+  const cookie = await signIn(585, "adder", { email: "adder@x.test" });
+  claims.atlassian = { account_id: "5f:adder", name: "Adder", email: "work@y.test" };
+  const connect = async (session) => {
+    const asked = await post("/account/connect", session, { with: "atlassian" });
+    const html = await asked.text();
+    const href = html.match(/href="(https:\/\/auth\.atlassian\.com[^"]+)"/)?.[1].replaceAll("&#38;", "&");
+    if (!href) return { status: asked.status, html };
+    const back = `${SITE}/callback?${new URLSearchParams({ code: CODE, state: new URL(href).searchParams.get("state") })}`;
+    const login = cookieFrom(asked, "__Host-zpkg_login");
+    assert.equal((await call("app", back, { headers: { cookie: login } })).status, 400, "only with the session");
+    const finished = await call("app", back, { headers: { cookie: `${login}; ${session}` } });
+    return { status: finished.status, location: finished.headers.get("location"), html: await finished.text() };
+  };
+  assert.equal((await connect(cookie)).location, "/account");
+  assert.match((await view("/account", cookie)).html, /Adder \(Atlassian\)/);
+  const through = await signInWith("atlassian");
+  assert.match((await view("/account", through.cookie)).html, /Sign out adder/);
+
+  const second = await signIn(586, "other-adder");
+  await tokenFor(cookie);
+  const taken = await connect(second);
+  assert.equal(taken.status, 409);
+  assert.match(taken.html, /belongs to another account/);
+  assert.doesNotMatch((await view("/account", second)).html, /Adder \(/);
+
+  await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = (SELECT id FROM users WHERE login = 'other-adder')").run();
+  assert.equal((await connect(second)).status, 403, "a stolen cookie is not enough");
+});
+
+/** A sign-in with GitHub that must not succeed. */
+async function failSignIn() {
+  const { status, cookie, html } = await signInWith("github");
+  assert.equal(cookie, undefined);
+  return { status, html };
 }
 
 test("nothing changes when GitHub does not show the organizations", async () => {
+  const cookie = await signIn(531, "shy");
   memberships = null;
-  profile = { id: 531, login: "shy" };
-  const { status, html } = await failSignIn("?to=github-orgs");
+  const { status, html } = await show("github", cookie);
   memberships = [];
   assert.equal(status, 502);
-  assert.match(html, /did not show your organizations/);
+  assert.match(html, /did not show your accounts/);
 });
 
 test("GitHub's access is given back however the sign-in ends", async () => {
   await signIn(532, "switched-off");
   await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'switched-off'").run();
-  for (const [to, what] of [["", "token"], ["?to=github-orgs", "grant"]]) {
-    givenBack.length = 0;
-    profile = { message: "bad" };
-    assert.equal((await failSignIn(to)).status, 502);
-    profile = { id: 532, login: "switched-off" };
-    assert.equal((await failSignIn(to)).status, 403);
-    await db.prepare("ALTER TABLE identities RENAME TO identities_away").run();
-    try {
-      assert.equal((await failSignIn(to)).status, 503);
-    } finally {
-      await db.prepare("ALTER TABLE identities_away RENAME TO identities").run();
-    }
-    assert.deepEqual(givenBack, Array(3).fill([what, "gho_x"]));
+  givenBack.length = 0;
+  profile = { message: "bad" };
+  assert.equal((await failSignIn()).status, 502);
+  profile = { id: 532, login: "switched-off" };
+  assert.equal((await failSignIn()).status, 403);
+  await db.prepare("ALTER TABLE identities RENAME TO identities_away").run();
+  try {
+    assert.equal((await failSignIn()).status, 503);
+  } finally {
+    await db.prepare("ALTER TABLE identities_away RENAME TO identities").run();
   }
+  assert.deepEqual(givenBack, Array(3).fill(["token", "gho_x"]));
 });
 
 test("a name that changed hands at GitHub does not take the org along", async () => {
   const first = await tokenFor(await signIn(510, "handle"));
+  await proveDomain("handle", "handle");
   assert.equal((await claimOnly(first, "handle")).status, 201);
   // Someone else has the name now, and the first person has another.
   const second = await tokenFor(await signIn(511, "handle"));
@@ -572,27 +829,31 @@ test("a name that changed hands at GitHub does not take the org along", async ()
 
   // Before a claim, a rename gives up the old name at once.
   const third = await tokenFor(await signIn(512, "early-name"));
+  await proveDomain("early-name", "early-name");
   await signIn(512, "later-name");
   assert.deepEqual(await status(claimOnly(third, "early-name")), [403, "org_unproven"]);
 
   // And so does the new holder's sign-in, when the first person never comes back.
   const org = (id, login) => ({ state: "active", role: "admin", organization: { id, login } });
-  const old = await tokenFor(await signIn(513, "swapped"));
+  const oldCookie = await signIn(513, "swapped");
+  const old = await tokenFor(oldCookie);
+  for (const slug of ["swapped", "swapped-org", "kept-org"]) await proveDomain("swapped", slug);
   await signIn(514, "swapped");
   assert.deepEqual(await status(claimOnly(old, "swapped")), [403, "org_unproven"]);
   memberships = [org(6010, "swapped-org"), org(6011, "kept-org")];
-  await signIn(513, "elsewhere", "?to=github-orgs");
+  profile = { id: 513, login: "elsewhere" };
+  await show("github", oldCookie);
   memberships = [org(6012, "swapped-org"), org(6011, "kept-org")];
-  await signIn(515, "new-owner", "?to=github-orgs");
+  await show("github", await signIn(515, "new-owner"));
   memberships = [];
   assert.deepEqual(await status(claimOnly(old, "swapped-org")), [403, "org_unproven"]);
   assert.equal((await claimOnly(old, "kept-org")).status, 201);
 });
 
-test("a GitHub account that a company manages gets no claim button", async () => {
+test("a name that no domain can have gets no claim button", async () => {
   const { html } = await view("/orgs", await signIn(516, "jo_bigco"));
   assert.doesNotMatch(html, /<button[^>]*>Claim/);
-  assert.match(html, /company manages this GitHub account/);
+  assert.match(html, /no domain can have this name/);
 });
 
 test("a domain ending cannot be claimed, even with the GitHub account", async () => {
@@ -634,7 +895,7 @@ test("one-org tokens, revoked tokens and expired tokens are held to their limits
 });
 
 test("sign-in rejects a forged or replayed answer, and forms from other sites", async () => {
-  const started = await call("app", `${SITE}/login`);
+  const started = await call("app", `${SITE}/login?with=github`);
   const cookie = cookieFrom(started, "__Host-zpkg_login");
   assert.equal((await call("app", `${SITE}/callback?code=good&state=forged`, { headers: { cookie } })).status, 400);
   assert.equal((await call("app", `${SITE}/callback?code=good&state=x`)).status, 400);
@@ -779,6 +1040,7 @@ test("a person claims an org, and withdraws and restores a version on the websit
   assert.ok(org.html.includes(`zpkg-verify=${id}`));
   assert.match(org.html, /site-ann/);
   assert.match(org.html, /published <code>net.http@1.0.0<\/code>/);
+  assert.match(org.html, /href="\/packages\/site-acme\/net\.http"/, "the org's page lists its packages");
   assert.match((await view("/", ann)).html, /@site-acme\.net\.http/);
 
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0" };
@@ -791,6 +1053,33 @@ test("a person claims an org, and withdraws and restores a version on the websit
     assert.equal((await read()).yanked ?? false, yanked === "yes");
     assert.ok((await view("/packages/site-acme/net.http", ann)).html.includes(`<button>${word}</button>`));
   }
+});
+
+test("a person publishes a file on the website", async () => {
+  const ann = await signIn(9001, "site-ann");
+  assert.match((await view("/publish?org=site-acme", ann)).html, /<option value="site-acme" selected>/);
+  for (const from of ["file", "tag", "url"]) {
+    assert.match((await view(`/publish?from=${from}`, ann)).html, new RegExp(`name="from" value="${from}"`));
+  }
+  assert.match((await view("/publish", await signIn(9003, "site-new"))).html, /Claim one first/);
+  const send = async (fields) => {
+    const form = new FormData();
+    for (const [name, value] of Object.entries({ from: "file", org: "site-acme", project: "net", name: "web", version: "1.0.0", tag: "v1.0.0", repository: "https://github.com/site-acme/x", ...fields })) form.set(name, value);
+    form.set("file", new Blob([archive("from a browser")]), "web.tar.gz");
+    const encoded = new Response(form);
+    const body = Buffer.from(await encoded.arrayBuffer());
+    return call("browser", `${SITE}/publish`, {
+      method: "POST", body,
+      headers: { cookie: ann, "x-test-origin": SITE, "content-type": encoded.headers.get("content-type"), "content-length": String(body.length) },
+    });
+  };
+  const wrong = await send({ sha256: "0".repeat(64) });
+  assert.equal(wrong.status, 422);
+  assert.match(await wrong.text(), /Nothing was published.*and not the one you gave/s);
+  assert.equal((await send({})).headers.get("location"), "/packages/site-acme/net.web");
+  assert.match((await view("/orgs/site-acme", ann)).html, /@site-acme\.net\.web/);
+  const version = await (await call("registry", `${REGISTRY}/v1/packages/site-acme/net.web/versions/1.0.0`)).json();
+  assert.deepEqual(version.checks, { repository: "proven", vcs_tag: "unchecked" });
 });
 
 test("someone outside the org sees and changes nothing there", async () => {
@@ -810,12 +1099,12 @@ test("someone outside the org sees and changes nothing there", async () => {
 
 test("the website needs a session, and refuses another site's form for every change", async () => {
   const ann = await signIn(9001, "site-ann");
-  for (const path of ["/orgs", "/orgs/site-acme", "/packages/site-acme/net.http", "/tokens"]) {
+  for (const path of ["/orgs", "/orgs/site-acme", "/packages/site-acme/net.http", "/tokens", "/account", "/publish", "/domains", "/show?with=github"]) {
     const { status: code, headers } = await view(path);
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/domains", "/publish"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }
@@ -873,6 +1162,7 @@ test("the older address only leads to the website", async () => {
     ["/callback?code=a%0d%0ab&state=x", `${SITE}/`],
     ["/callback?code=abc&state=//evil.test", `${SITE}/`],
     ["/callback?code=abc&state=x-_1", `${SITE}/callback?code=abc&state=x-_1`],
+    ["/callback?code=4%2Fa%26state%3Dy&state=x", `${SITE}/callback?code=4%2Fa%26state%3Dy&state=x`],
   ]) {
     const response = await call("accounts", `${AUTH}${path}`);
     assert.deepEqual([response.status, response.headers.get("location")], [303, location], path);
@@ -880,7 +1170,7 @@ test("the older address only leads to the website", async () => {
 });
 
 test("the registry's own addresses do not reach what the website uses", async () => {
-  for (const path of ["/yank", "/claim"]) {
+  for (const path of ["/yank", "/claim", "/publish"]) {
     const response = await call("registry", `${REGISTRY}${path}`, {
       method: "POST",
       body: JSON.stringify({ userId: "x", org: "site-acme", name: "net.http", version: "1.0.0", yanked: true }),
@@ -915,7 +1205,7 @@ test("publishing needs a repository that names the org, and says how to add it",
   assert.ok(Date.now() - Date.parse(version.registry_received_at) < 60_000, "our clock says how old it is");
   assert.deepEqual(await status(from(null, "p.b")), [400, "invalid_repository_url"]);
   assert.deepEqual(version.checks, { repository: "proven", vcs_tag: "unchecked" });
-  assert.equal((await from("https://gitlab.com/hal/any", "p.c")).status, 201);
+  assert.equal((await from("https://codeberg.org/hal/any", "p.c")).status, 201);
   const other = await (await call("registry", `${REGISTRY}/v1/packages/hal-co/p.c`)).json();
   assert.deepEqual(other.checks, { repository: "unchecked_host" });
   for (const repo of ["javascript:alert(1)", "http://gitlab.com/hal/any", "https://localhost/hal"]) {
@@ -1007,7 +1297,7 @@ test("an org is handed to another person on the website", async () => {
   assert.match(await get(path, stranger), /meant for somebody else/);
 
   // The buyer signs in here for the first time, and proves the name after the account moved to them.
-  const buyer = await signIn(881, "buyer", "?to=transfers");
+  const buyer = await signIn(881, "buyer", { to: "transfers" });
   await tokenFor(buyer, { name: "buyer <laptop>" });
   assert.match(await get("/", buyer), /seller wants to hand/);
   assert.doesNotMatch(await get(path, buyer), /action="\/transfers\/approve"/);
