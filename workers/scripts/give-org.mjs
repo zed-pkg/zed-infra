@@ -123,12 +123,13 @@ async function main([org, login, githubId, mode]) {
   const [people, orgs] = await ask(questions(org, githubId));
   const reason = refusal(org, people, orgs);
   if (reason) throw new Error(reason);
+  if (mode === "--write" && !process.env.OPERATOR) throw new Error("OPERATOR must name who runs this");
   console.log(`Organization: ${org} (${orgs.length ? "exists without an owner" : "new"})`);
   console.log(`Owner: ${login}, GitHub id ${githubId}, signed in here as ${people[0].login}`);
   console.log("Writes: the organization if it is new, its proof (operator), one log entry, one owner");
   if (mode !== "--write") return console.log("Nothing was written.");
 
-  const actor = process.env.GITHUB_ACTOR ?? "unknown";
+  const actor = process.env.OPERATOR;
   await ask(gift({ org, githubId, actor, id: crypto.randomUUID(), now: Math.floor(Date.now() / 1000) }));
   const [owners] = await ask([
     { sql: "SELECT user_id FROM org_members WHERE org = ?1 AND role = 'owner'", params: [org] },
