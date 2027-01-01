@@ -8,6 +8,7 @@ import {
   APPROVE_SECONDS, approveTransfer, endTransfer, finishTransfers, holdTransfers, MAX_DAILY_STARTS, noticesFor, REST_SECONDS, startTransfer,
   stillMayPublish, transferFor, transfersOf, WAIT_SECONDS,
 } from "../shared/org-transfers.js";
+import { addKey, endKey, orgKeys } from "../shared/org-keys.js";
 import { accountsFor, claimOrg, createAccount, createToken, MAX_ORGS_PER_USER, mayWrite, memberRole, openAccount, orgId, saveDomainProof, tokenPrincipal } from "../shared/registry-db.js";
 
 // The real SQL on a real D1. Each test gets its own people and its own org.
@@ -90,6 +91,9 @@ test("both approve, a week passes, and everything moves at once", async () => {
     tokenPrincipal(db, (await createToken(db, person, { name: "t", org: only, days: 90, scopes: ["upload"] }, T0)).secret, T0);
   const [anaHere, anaAll, cyHere, boAll] = [await make(ana, org), await make(ana, null), await make(cy, org), await make(bo, null)];
   const before = await orgId(db, org);
+  const publicKey = (byte) => `z${"1".repeat(31)}${byte}`;
+  for (const [keyId, byte] of [["old", "2"], ["stolen", "3"]]) assert.deepEqual(await addKey(db, ana, org, keyId, publicKey(byte), T0), {});
+  assert.equal(await endKey(db, ana, org, "stolen", "revoked", T0), true);
 
   const { id } = await start();
   await prove(bo, org, T0 + 10);
@@ -122,6 +126,9 @@ test("both approve, a week passes, and everything moves at once", async () => {
     { action: "org.transfer.done", actor: bo },
   ]);
   assert.equal((await claim(ana, org)).error, "org_taken", "the old holder cannot claim it back");
+  const states = (await orgKeys(db, org)).map(({ key_id, state }) => [key_id, state]);
+  assert.deepEqual(states, [["old", "retired"], ["stolen", "revoked"]], "the old holder signs nothing for the new one");
+  assert.deepEqual(await addKey(db, ana, org, "again", publicKey("4"), T0), { error: "not_an_owner" });
 
   const later = T0 + 10 + WAIT_SECONDS;
   const cyAccount = { provider: "github", subject: String(count * 100 + 2), login: "cy" };

@@ -4,6 +4,7 @@ import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
 import { icon } from "./icons.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
+import { keysSection } from "./key-pages.js";
 import { movedNote, moveLinks, openMoves } from "./move-pages.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
@@ -408,11 +409,11 @@ const byMail = (domain, mailboxes) =>
        <button>Use code</button></form>
      <h2>With a DNS record</h2>`;
 
-export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize = 50 } = {}) {
+export function orgPage(user, org, { isOwner = false, canTransfer = false, keys = [], offset = 0, pageSize = 50 } = {}) {
   const members = org.members.map(({ login, role }) => `<tr><td>${escape(login)}</td><td>${escape(role)}</td></tr>`);
   const activity = org.activity.map(
     (row) => `<tr><td>${day(row.at)}</td><td>${escape(row.actor)}</td>
-      <td>${ACTIONS[row.action] ?? escape(row.action)}${/^(version|package)\./.test(row.action) ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
+      <td>${ACTIONS[row.action] ?? escape(row.action)}${/^(version|package|key)\./.test(row.action) ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
   );
   return page(
     orgName(org.slug),
@@ -422,6 +423,8 @@ export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize =
      <h2>Show that a repository is yours</h2>
      <p>A package names the repository of its code. To show that the repository belongs to this organization, add this line to its file
        <code>${escape(CONTROL_FILE)}</code>:</p><pre>${escape(controlLine(org.id))}</pre>
+     ${keysSection(keys)}
+     ${isOwner ? `<p><a href="/keys?org=${escape(org.slug)}">${keys.length ? "Change the signing keys" : "Sign the packages of this organization"}</a></p>` : ""}
      <h2>Members</h2>${table(["Name", "Role"], members)}
      ${canTransfer ? `<p><a href="/transfers/new?org=${escape(org.slug)}">Hand this organization to somebody else</a></p>` : ""}
      <h2>Latest changes</h2>${table(["Date", "By", "Change"], activity)}`,
@@ -480,6 +483,9 @@ const ACTIONS = {
   "org.transfer.stopped": "stopped the transfer",
   "org.transfer.expired": "got no answer to the transfer in time",
   "org.transfer.void": "could no longer hand the organization over",
+  "key.add": "added the signing key",
+  "key.retire": "retired the signing key",
+  "key.revoke": "reported as stolen the signing key",
   "package.move.start": "offered to move",
   "package.move.approve": "agreed to the move of",
   "package.move.done": "moved",

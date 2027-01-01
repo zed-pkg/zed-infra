@@ -199,6 +199,14 @@ Every version carries `checks`. `checks.repository` is `proven` when the reposit
 
 A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
 
+**Signatures.** An org can register the public keys it signs with (`org_keys`, `shared/org-keys.js`). As long as it has an active one, the registry refuses every upload without a good signature of an active key (`signature_required`, `invalid_signature`, 422), whatever the token, and also an upload from the website. So a stolen token is not enough. That is also why no token can change keys: an owner does it at `app.zpkg.net/keys?org=…`, at most 10 minutes after signing in with the second factor.
+
+- A retired key signs nothing new, and its older versions stay good. A revoked one was stolen: `zed` takes no version signed with it into a project any more. Neither can be undone, and no key is ever deleted.
+- When an org changes hands, its active keys are retired.
+- `GET /v1/orgs/{org}/keys` and `signing_keys` of a package show all keys. `zed` checks each version with them and keeps the key in the lockfile. Without the database a package answers 503, because `zed` could not tell that a signature is missing. Locked versions still install.
+- `enrolled_at` is rounded up, and the keys are read after `received_at` is set. So a version without a signature is always older than the first key, and `zed` refuses a newer one.
+- `shared/signed-versions-v1.json` has samples of the signed bytes. zed-cli has the same file.
+
 **Circular dependencies.** Packages that depend on each other compile and install, with a warning, but nobody can publish them: with exact versions, no one of them can be released or checked alone. `shared/circular.js` follows everything a new version depends on, through the versions an installer would take now. It refuses when it finds any circle, also one that the new version only leads to, and names up to ten of them. `zed publish` does the same before it uploads, and also looks at packages in local folders. What the registry cannot see:
 
 - The first package of a circle passes, because the others do not exist yet. The one that closes the circle is refused, so no circle can be complete.

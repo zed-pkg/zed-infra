@@ -32,6 +32,7 @@ import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { finishMoves, moveNotices } from "../../shared/package-moves.js";
 import { isOperator } from "../../shared/org-codes.js";
+import { orgKeys } from "../../shared/org-keys.js";
 import { withOrgLock } from "../../shared/org-lock.js";
 import * as cli from "./cli.js";
 import * as codes from "./codes.js";
@@ -56,6 +57,7 @@ import { dropPasskey, passkeyLogin, passkeySignIn, savePasskey, startPasskey } f
 import { providersFor } from "./providers.js";
 import { mcpPage } from "./mcp-page.js";
 import { showFiles } from "./package-files.js";
+import * as keys from "./keys.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
 import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, pickUsername, show, signup, username, welcome } from "./sign-in.js";
@@ -181,6 +183,9 @@ const SIGNED_IN = {
   "POST /codes": withForm(codes.issue),
   "POST /codes/cancel": withForm(codes.cancel),
   "POST /codes/use": withForm(codes.use),
+  "GET /keys": withForm(keys.show),
+  "POST /keys": withForm(keys.add),
+  "POST /keys/end": withForm(keys.end),
   "GET /moves/new": withForm(moves.ask),
   "POST /moves": withForm(moves.start),
   "POST /moves/approve": withForm(moves.approve),
@@ -291,8 +296,9 @@ async function oneOrg(context) {
   const offset = offsetOf(url);
   const found = user && (await orgOfUser(env.DB, user.id, params.org, offset));
   if (!found) return open.showOrg({ ...context, offset });
-  const canTransfer = transfersOn(env) && (await memberRole(env.DB, user.id, params.org)) === "owner";
-  return orgPage(user, found, { canTransfer, offset, pageSize: PACKAGES_PER_PAGE });
+  const isOwner = (await memberRole(env.DB, user.id, params.org)) === "owner";
+  const signing = await orgKeys(env.DB, params.org);
+  return orgPage(user, found, { isOwner, canTransfer: isOwner && transfersOn(env), keys: signing, offset, pageSize: PACKAGES_PER_PAGE });
 }
 
 async function claimOrg({ request, env, user }) {
