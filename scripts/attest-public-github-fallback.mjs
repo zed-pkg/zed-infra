@@ -253,7 +253,7 @@ await record("live_cloudflare_org_login", enforceLiveEdge, async () => {
     "https://org.zpkg.net/login?org=zed-pkg-test",
     { redirect: "manual" },
   );
-  const expectedLocation = "https://auth.zpkg.net/";
+  const expectedLocation = "https://app.zpkg.net/orgs";
   const ok =
     response.status === 302 &&
     response.headers.get("x-zed-edge") === "org.zpkg.net" &&
