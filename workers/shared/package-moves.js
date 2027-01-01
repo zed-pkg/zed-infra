@@ -10,6 +10,8 @@
  * the other org has five days to approve, and then either side can still stop
  * it for a week, because a thief with a stolen account could otherwise send
  * people to a package of their own. The old org can always open its name again.
+ * The week does not cover a thief who claims a new org with that account and so
+ * owns both. They gain little by it, because they can publish under the old name too.
  *
  * As in org-transfers.js, each step is one `db.batch`, which D1 runs as one
  * transaction, and its statements check everything again. What could finish a
@@ -19,7 +21,7 @@
 
 import { APPROVE_SECONDS, MAX_DAILY_STARTS, WAIT_SECONDS } from "./org-transfers.js";
 import { packageName } from "./package-segment.js";
-import { unixNow } from "./registry-db.js";
+import { MOVE_READY, unixNow } from "./registry-db.js";
 
 const DAY = 86400;
 const MAX_OFFER_NOTICES = 3;
@@ -133,7 +135,12 @@ export async function finishMoves(db, locked, now = unixNow()) {
     .all();
   let done = 0;
   for (const { id, org } of results) {
-    if ((await locked(org, () => finish(db, id, now))) === true) done += 1;
+    try {
+      if ((await locked(org, () => finish(db, id, now))) === true) done += 1;
+    } catch (error) {
+      // The next run tries again. The other moves and the transfers must not wait for this one.
+      console.error("could not finish a move", id, error);
+    }
   }
   return done;
 }
@@ -193,13 +200,13 @@ export async function reopenPackage(db, userId, org, name, now = unixNow()) {
   return opened.meta.changes === 1;
 }
 
-/** The full new name of a package that moved, or null. */
+/** `{ name, ready }` for a package that moved, or null. `name` is the full new name, and `ready` says whether a version can be installed there yet. */
 export async function movedTo(db, org, name) {
   const row = await db
-    .prepare("SELECT moved_to_org AS org, moved_to_name AS name FROM packages WHERE org = ? AND name = ? AND moved_to_org IS NOT NULL")
+    .prepare(`SELECT p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS ready FROM packages p WHERE p.org = ? AND p.name = ? AND p.moved_to_org IS NOT NULL`)
     .bind(org, name)
     .first();
-  return row && packageName(row.org, row.name);
+  return row && { name: packageName(row.moved_to_org, row.moved_to_name), ready: row.ready === 1 };
 }
 
 /** Whether this person may move the package. */

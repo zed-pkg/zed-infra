@@ -3046,9 +3046,8 @@ test("a package moves to another name on the website", async () => {
   const [status1, path1] = await send("/moves", mover, fields);
   assert.equal(status1, 303, path1);
   assert.match(await get(path1, mover), /moved to <code>@mover\.net\.web/);
-  const moved = await listing("mover", "net.http");
-  assert.deepEqual([moved.moved_to, moved.versions], ["@mover.net.web", ["1.0.0"]]);
-  assert.match(await get("/packages/mover/net.http"), /has moved to <a href="\/packages\/mover\/net\.web"/);
+  assert.equal((await listing("mover", "net.http")).moved_to, undefined, "nothing can be installed there yet");
+  assert.match(await get("/packages/mover/net.http"), /has moved to <code>@mover\.net\.web<\/code>\. The first version there is not out yet/);
   const late = await publish(token, "mover", "net.http", "1.0.1");
   assert.equal(late.status, 409);
   const refusal = await late.json();
@@ -3058,6 +3057,9 @@ test("a package moves to another name on the website", async () => {
   const yank = await call("registry", `${REGISTRY}/v1/packages/mover/net.http/versions/1.0.0/yank`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: '{"yanked":false}' });
   assert.equal(yank.status, 200, "an old version can still be withdrawn or restored");
   assert.equal((await publish(token, "mover", "net.web", "1.0.1")).status, 201);
+  const moved = await listing("mover", "net.http");
+  assert.deepEqual([moved.moved_to, moved.versions], ["@mover.net.web", ["1.0.0"]]);
+  assert.match(await get("/packages/mover/net.http"), /has moved to <a href="\/packages\/mover\/net\.web"/);
 
   // Without the database, the listing only says nothing about the move.
   await db.prepare("ALTER TABLE packages RENAME COLUMN moved_to_org TO gone").run();
@@ -3097,12 +3099,14 @@ test("a package moves to another name on the website", async () => {
     assert.equal((await (await mf.getWorker("accounts")).scheduled({ scheduledTime: new Date(), cron: "41 * * * *" })).outcome, "ok");
   await lock("acquire");
   await schedule();
-  assert.equal((await listing("mover", "net.two")).moved_to, undefined, "not in the middle of a publish");
+  const isMoved = async () => (await get("/packages/mover/net.two")).includes("has moved to");
+  assert.equal(await isMoved(), false, "not in the middle of a publish");
   await lock("release");
   await schedule();
-  assert.equal((await listing("mover", "net.two")).moved_to, "@other-mover.net.two");
+  assert.equal(await isMoved(), true);
   assert.match(await get("/orgs/other-mover", other), /took over <code>net\.two from mover\/net\.two/);
   assert.equal((await publish(otherToken, "other-mover", "net.two", "2.0.0")).status, 201);
+  assert.equal((await listing("mover", "net.two")).moved_to, "@other-mover.net.two");
   assert.deepEqual(await status(publish(token, "other-mover", "net.two", "2.0.1")), [403, "not_an_org_member"]);
 });
 

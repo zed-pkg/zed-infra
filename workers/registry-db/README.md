@@ -122,13 +122,13 @@ The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finish
 
 `shared/package-moves.js` gives a package another name, in the same org or in another one. The org is part of the name, and the name is in every archive, so the old versions cannot go along:
 
-- **The old name** keeps its versions, and they still install. It takes no new ones (409 `package_moved`), its page points to the new name, and the registry's listing says so in `moved_to`, such as `"@acme.net.http"`. Withdrawing a version there still works.
+- **The old name** keeps its versions, and they still install. It takes no new ones (409 `package_moved`), its page points to the new name, and the registry's listing says so in `moved_to`, such as `"@acme.net.http"`, once a version can be installed there. Withdrawing a version there still works.
 - **The new name** gets the next versions. It may be a package that exists already, but not one that has moved away itself.
 - **Nobody is moved without noticing.** A project gets code from the new org only after somebody writes the new name into it. So this does not wait for `TRANSFERS_ENABLED`, but `zed` does not show `moved_to` yet.
 
 Somebody who owns both orgs moves a package at once. Otherwise an owner of the new org has five days to approve, and then either side can stop it for seven days. An owner of the old org can open the old name again at any time. Starting and approving need a sign-in from the last 10 minutes, and one person can start five a day.
 
-The last step is one D1 transaction under the lock of the old org, as for a transfer. The accounts Worker runs it every hour for moves that are due. `packages.moved_to_org` and `moved_to_name` say where a package is now, and `package_moves` is the history. The listing is the one answer about a move that installers read, and it leaves `moved_to` out when D1 is down.
+The last step is one D1 transaction under the lock of the old org, as for a transfer. The accounts Worker runs it every hour for moves that are due. `packages.moved_to_org` and `moved_to_name` say where a package is now, and `package_moves` is the history. The listing is the one answer about a move that installers read, and it leaves `moved_to` out when D1 does not answer within half a second.
 
 ## Publishing
 

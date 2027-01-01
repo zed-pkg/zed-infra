@@ -891,7 +891,7 @@ async function refuseMoved(env, { org, name }) {
   const to = await movedTo(env.DB, org, name);
   return to && {
     status: 409,
-    body: { error: "package_moved", detail: `${packageName(org, name)} has moved to ${to}. Publish new versions under that name` },
+    body: { error: "package_moved", detail: `${packageName(org, name)} has moved to ${to.name}. Publish new versions under that name` },
   };
 }
 

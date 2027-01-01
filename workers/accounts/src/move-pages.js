@@ -31,8 +31,11 @@ export const openMoves = (rows) =>
   rows.map((row) => `<p class="notice">${summary(row)}. <a href="/moves/${escape(row.id)}">Look at it</a></p>`).join("");
 
 /** On the page of a package that has moved. */
-export const movedNote = ({ moved_to_org: org, moved_to_name: name }) =>
-  org ? `<p class="notice">This package has moved to ${link(org, name)}. New versions come out there. What is here can still be installed.</p>` : "";
+export function movedNote({ moved_to_org: org, moved_to_name: name, move_ready: ready }) {
+  if (!org) return "";
+  return `<p class="notice">This package has moved to ${ready ? `${link(org, name)}. New versions come out there.` : `${code(org, name)}. The first version there is not out yet.`}
+    What is here can still be installed.</p>`;
+}
 
 /** What an owner can do about a package's name. */
 export function moveLinks({ org, name, role, moved_to_org: moved, move_id: open }) {
@@ -82,7 +85,7 @@ export function movePage(user, move, recent) {
      ${answer && move.possible ? approval(move, recent) : ""}
      ${waiting && !move.receiving ? "<p>Send the address of this page to an owner of that organization. They see a notice on every page too.</p>" : ""}
      ${open ? button("/moves/end", { id }, answer && !move.giving ? "Decline" : "Stop this move") : ""}
-     ${move.outcome === "done" ? `<p>Publish the next version as ${link(toOrg, toName)}.</p>` : ""}
+     ${move.outcome === "done" ? `<p>Publish the next version as ${code(toOrg, toName)}.</p>` : ""}
      <p><a href="${packageHref(org, name)}">Look at ${code(org, name)}</a></p>`,
     { user },
   );

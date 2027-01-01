@@ -285,13 +285,27 @@ async function edgeHealth(env) {
   });
 }
 
-/** Where the package has moved to, or null. Installs work without the database, so this never fails. */
+const MOVED_MS = 500;
+
+/**
+ * The new name of a package that moved, once a version can be installed there.
+ * Installs work without the database, so this never fails or takes long.
+ */
 async function newName(env, { org, name }) {
   if (!env.DB) return null;
-  return movedTo(env.DB, org, name).catch((error) => {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the database is slow")), MOVED_MS);
+  });
+  try {
+    const to = await Promise.race([movedTo(env.DB, org, name), late]);
+    return to?.ready ? to.name : null;
+  } catch (error) {
     console.error("cannot tell whether the package moved", error);
     return null;
-  });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function r2PublishedFallback(route, env) {

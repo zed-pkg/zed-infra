@@ -5,7 +5,7 @@ import test, { after, before, beforeEach } from "node:test";
 import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 
 import { APPROVE_SECONDS, MAX_DAILY_STARTS, WAIT_SECONDS } from "../shared/org-transfers.js";
-import { approveMove, endMove, finishMoves, movedTo, moveFor, moveNotices, ownsPackage, reopenPackage, startMove } from "../shared/package-moves.js";
+import { approveMove, endMove, finishMoves, movedTo as whereNow, moveFor, moveNotices, ownsPackage, reopenPackage, startMove } from "../shared/package-moves.js";
 import { createAccount } from "../shared/registry-db.js";
 
 // The real SQL on a real D1. Each test gets its own people and its own orgs:
@@ -44,6 +44,7 @@ const start = (to, now = T0, name = "net.http") => startMove(db, ana, { org: a, 
 const http = (org) => ({ org, name: "net.http" });
 /** The lock has its own tests. */
 const unlocked = (_org, work) => work();
+const movedTo = async (...at) => (await whereNow(...at))?.name ?? null;
 const finish = (now) => finishMoves(db, unlocked, now);
 
 before(async () => {
@@ -190,6 +191,32 @@ test("a due move is checked again, and is void when something changed", async ()
     assert.equal(await outcome(id), "void", what);
     assert.equal(await movedTo(db, a, "net.ht_tp"), null, what);
   }
+});
+
+test("the new name is ready once a version can be installed there", async () => {
+  await start(http(a2));
+  const ready = async () => (await whereNow(db, a, "net.http")).ready;
+  assert.equal(await ready(), false);
+  await run("INSERT INTO versions (org, name, version, sha256, size, repo_check, received_at) VALUES (?, 'net.http', '2.0.0', 'bb', 3, 'none', 6)", a2);
+  assert.equal(await ready(), true);
+  await run("UPDATE versions SET yanked = 1 WHERE org = ?", a2);
+  assert.equal(await ready(), false);
+});
+
+test("a move that fails does not hold up the others", async () => {
+  await publish(a, "net.two");
+  for (const name of ["net.http", "net.two"]) {
+    const { id } = await start({ org: b, name }, T0, name);
+    await approveMove(db, bo, id, T0);
+  }
+  let calls = 0;
+  const failsOnce = (_org, work) => {
+    calls += 1;
+    if (calls === 1) throw new Error("no lock");
+    return work();
+  };
+  assert.equal(await finishMoves(db, failsOnce, T0 + WAIT_SECONDS), 1);
+  assert.equal(await finish(T0 + WAIT_SECONDS), 1, "the next run does the other one");
 });
 
 test("a move that is no longer possible cannot be approved", async () => {

@@ -2,6 +2,7 @@
 
 import { AVAILABLE, NEWEST } from "../../shared/catalogue-search.js";
 import { isOtherRegistryName } from "../../shared/native-registry-catalog.js";
+import { MOVE_READY } from "../../shared/registry-db.js";
 import { isPackageCoordinate, orgName, packageName, parsePackageName } from "../../shared/package-segment.js";
 
 const MAX_VERSIONS = 20;
@@ -47,7 +48,7 @@ export async function summaries(env, wanted) {
 export async function packageDetails(env, { org, name }) {
   const [found, versions] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT p.org, p.name, p.description, p.repo_url, p.moved_to_org, p.moved_to_name, o.verified_by IS NOT NULL AS verified, n.version AS latest, n.repo_check, s.level
+      `SELECT p.org, p.name, p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready, o.verified_by IS NOT NULL AS verified, n.version AS latest, n.repo_check, s.level
        FROM packages p JOIN orgs o ON o.slug = p.org JOIN versions n ON n.rowid = ${NEWEST} ${SCAN} WHERE p.org = ?1 AND p.name = ?2`,
     ).bind(org, name),
     env.DB.prepare(
@@ -60,8 +61,8 @@ export async function packageDetails(env, { org, name }) {
   if (!row) return null;
   return {
     ...summary(env, row),
-    // New versions come out under this name.
-    ...(row.moved_to_org && { moved_to: packageName(row.moved_to_org, row.moved_to_name) }),
+    // Only once something can be installed under the new name.
+    ...(row.move_ready === 1 && { moved_to: packageName(row.moved_to_org, row.moved_to_name) }),
     ...(row.repo_url && { repository: row.repo_url }),
     repository_proven: row.repo_check === "proven",
     organization_verified: row.verified === 1,
