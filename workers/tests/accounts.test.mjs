@@ -208,6 +208,7 @@ before(async () => {
             export class Mail extends WorkerEntrypoint {
               async send(message) {
                 if (message.to.startsWith("hostmaster@")) throw Object.assign(new Error("no"), { code: "E_RECIPIENT_SUPPRESSED" });
+                if (message.to.startsWith("broken@")) throw Object.assign(new Error("no"), { code: "E_DELIVERY_FAILED" });
                 sent.push(message);
                 return { messageId: "1" };
               }
@@ -2118,6 +2119,150 @@ test("another address takes codes from its inbox and the primary one, and one fr
   assert.match((await view("/account", (await signInWith("google")).cookie)).html, /Sign out mailer/);
 });
 
+/** An account with one address, and what it can do about a lost inbox. */
+async function losing(id, { email = `lost-${id}@x.test` } = {}) {
+  await db.prepare("DELETE FROM email_codes").run();
+  const login = `loser-${id}`;
+  const cookie = await signIn(id, login, { email, more: [] });
+  const userId = await userIdOf(login);
+  await mails();
+  const next = `next-${id}@mail.test`;
+  const begin = (to = next) => sendTo(to, cookie, "lost");
+  /** Enters the code from the new inbox and the one from the app. Returns the answer and the messages that followed. */
+  const confirm = async (html, more = {}) => {
+    const [message] = (await mails()).slice(-1);
+    const { fields, inboxes } = askedFor(html);
+    const answer = await post("/account/emails/confirm", cookie, { ...fields, [inboxes[0][1]]: codeIn(message), code: await appCode(login), ...more });
+    return { status: answer.status, html: await answer.text(), to: message.to, inboxes: inboxes.map(([one]) => one), after: await mails() };
+  };
+  const pass = (days) => db.prepare("UPDATE lost_inboxes SET ready_at = ready_at - ? WHERE user_id = ?").bind(days * 86400, userId).run();
+  const primary = async () => (await view("/account", cookie)).html.match(/Primary email: <strong>([^<]+)/)[1];
+  const waiting = async () => (await db.prepare("SELECT 1 FROM lost_inboxes WHERE user_id = ?").bind(userId).first()) !== null;
+  return { cookie, login, userId, email, next, begin, confirm, pass, primary, waiting };
+}
+const stopKey = ({ text }) => text.match(/\/account\/emails\/stop\?key=([\w-]+)/)[1];
+
+test("somebody who lost the primary inbox gets another one after a week, and the old one is warned", async () => {
+  const one = await losing(17700);
+  assert.match((await view("/account", one.cookie)).html, /I cannot read the inbox of lost-17700@x\.test any more/);
+  assert.equal((await one.begin("lost-17700@x.test")).status, 400, "it is the primary one already");
+  const asked = await one.begin();
+  assert.equal(asked.status, 200);
+  const started = await one.confirm(asked.html);
+  assert.deepEqual([started.status, started.inboxes, started.to], [303, [one.next], one.next], "the old inbox is not asked");
+  const [warning, ...others] = started.after;
+  assert.deepEqual([warning.to, others.length], [one.email, 0]);
+  assert.ok(!warning.text.includes(one.next) && !warning.text.includes(one.login), "the old inbox may belong to somebody else");
+  const ready = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  assert.ok(warning.text.includes(ready));
+
+  // Nothing has changed, and every page says what waits.
+  assert.equal(await one.primary(), one.email);
+  assert.doesNotMatch((await view("/account", one.cookie)).html, /next-17700@mail\.test<\/strong> <span/);
+  for (const path of ["/", "/orgs", "/account"]) assert.match((await view(path, one.cookie)).html, /cannot read the inbox of <strong>lost-17700@x\.test/);
+  const early = await one.begin();
+  assert.deepEqual([early.status, early.html.includes(ready)], [409, true]);
+  assert.match((await one.begin("other-17700@mail.test")).html, /Another address is waiting/);
+  await one.pass(6.9);
+  assert.equal((await one.begin()).status, 409);
+  assert.deepEqual(await mails(), []);
+
+  await one.pass(0.2);
+  assert.match((await view("/", one.cookie)).html, /The wait is over/);
+  assert.equal(await one.primary(), one.email, "not by itself");
+  const last = await one.begin();
+  const wrong = await post("/account/emails/confirm", one.cookie, { ...askedFor(last.html).fields, mailed_0: "", code: await appCode(one.login) });
+  assert.equal(wrong.status, 400, "the new inbox is asked again");
+  const finished = await one.confirm(last.html);
+  assert.deepEqual([finished.status, finished.after], [303, []]);
+  assert.deepEqual([await one.primary(), await one.waiting()], [one.next, false]);
+  assert.doesNotMatch((await view("/", one.cookie)).html, /cannot read the inbox/);
+  // Changes take a code from the new one now.
+  assert.deepEqual(askedFor((await sendTo("more-17700@mail.test", one.cookie)).html).inboxes.map(([email]) => email), [one.next, "more-17700@mail.test"]);
+  const log = (await db.prepare("SELECT action FROM audit_log WHERE subject = ? ORDER BY seq").bind(one.userId).all()).results.map(({ action }) => action);
+  assert.deepEqual(log.filter((action) => /inbox|primary/.test(action)), ["user.inbox.lost", "user.email.primary"]);
+});
+
+test("the link in the warning stops the wait without signing in, and opening it does nothing", async () => {
+  const one = await losing(17701);
+  const key = stopKey((await one.confirm((await one.begin()).html)).after[0]);
+  const path = `/account/emails/stop?key=${key}`;
+  for (let n = 0; n < 2; n += 1) assert.match((await view(path)).html, /Keep your primary email/);
+  assert.equal(await one.waiting(), true);
+  for (const bad of ["", "x", key.slice(1)]) assert.equal((await view(`/account/emails/stop?key=${bad}`)).status, 404);
+  assert.equal((await post("/account/emails/stop", "", { key }, "https://evil.example")).status, 403);
+  assert.equal((await post("/account/emails/stop", "", { key: key.slice(1) })).status, 404);
+  assert.equal((await post("/account/emails/stop", "")).headers.get("location"), "/login?to=account");
+  assert.equal(await one.waiting(), true);
+  const stopped = await post("/account/emails/stop", "", { key });
+  assert.equal(stopped.status, 200);
+  assert.match(await stopped.text(), /connect another authenticator app/);
+  assert.equal(await one.waiting(), false);
+  assert.equal((await post("/account/emails/stop", "", { key })).status, 404);
+  // Waiting starts from the beginning.
+  await one.confirm((await one.begin()).html);
+  assert.equal((await one.begin()).status, 409);
+
+  // The button in the account, which is only for the own one.
+  const other = await losing(17702);
+  await post("/account/emails/stop", other.cookie);
+  assert.equal(await one.waiting(), true);
+  await post("/account/emails/stop", one.cookie);
+  assert.equal(await one.waiting(), false);
+});
+
+test("a wait takes the app, and another app, another primary address or too much time ends it", async () => {
+  const one = await losing(17703);
+  const asked = await one.begin();
+  const noApp = await one.confirm(asked.html, { code: "" });
+  assert.deepEqual([noApp.status, noApp.after, await one.waiting()], [400, [], false]);
+  const again = async () => assert.equal((await one.confirm((await one.begin()).html)).status, 303);
+  await again();
+  // A code for the start does not end the wait.
+  const start = await losing(17704);
+  const html = (await start.begin()).html;
+  const code = codeIn((await mails())[0]);
+  await start.begin();
+  await start.confirm(html);
+  await start.pass(7);
+  assert.equal((await post("/account/emails/confirm", start.cookie, { ...askedFor(html).fields, mailed_0: code, code: await appCode(start.login) })).status, 400);
+  assert.equal(await start.primary(), start.email);
+
+  await db.prepare("UPDATE authenticators SET added_at = added_at + 1 WHERE user_id = ?").bind(one.userId).run();
+  await one.pass(8);
+  assert.doesNotMatch((await view("/", one.cookie)).html, /cannot read the inbox/, "another app");
+  await db.prepare("DELETE FROM email_codes").run();
+  await again();
+  assert.equal(await one.primary(), one.email, "that was a new start");
+  await one.pass(22);
+  assert.doesNotMatch((await view("/", one.cookie)).html, /cannot read the inbox/, "too late");
+  await again();
+  assert.equal(await one.primary(), one.email);
+
+  // Whoever still reads the old inbox can choose another address, and that ends it.
+  await db.prepare("DELETE FROM email_codes").run();
+  await confirmChange(one.login, one.cookie, (await sendTo("third-17703@mail.test", one.cookie)).html);
+  await confirmChange(one.login, one.cookie, (await sendTo("third-17703@mail.test", one.cookie, "primary")).html);
+  assert.deepEqual([await one.primary(), await one.waiting()], ["third-17703@mail.test", false]);
+  await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = ?").bind(one.userId).run();
+  assert.equal((await one.begin()).status, 403, "a stolen cookie is not enough");
+});
+
+test("nothing waits without a warning, unless the old address bounces", async () => {
+  const broken = await losing(17705, { email: "broken@lost-17705.test" });
+  const failed = await broken.confirm((await broken.begin()).html);
+  assert.deepEqual([failed.status, await broken.waiting()], [502, false]);
+  assert.match(failed.html, /could not warn/);
+  const gone = await losing(17706, { email: "hostmaster@lost-17706.test" });
+  assert.equal((await gone.confirm((await gone.begin()).html)).status, 303);
+  assert.equal(await gone.waiting(), true);
+  await gone.pass(7);
+  // It was the address of a service, so it is still in the account afterwards.
+  assert.equal((await gone.confirm((await gone.begin()).html)).status, 303);
+  assert.equal(await gone.primary(), gone.next);
+  assert.match((await view("/account", gone.cookie)).html, /hostmaster@lost-17706\.test/);
+});
+
 test("a mailed code is tried five times at most, and a new one replaces it", async () => {
   await db.prepare("DELETE FROM email_codes").run();
   await mails();
@@ -2183,7 +2328,7 @@ test("another primary address takes both inboxes and the app", async () => {
   const again = await sendTo("other-8120@x.test", cookie, "primary");
   assert.equal((await confirmChange("chooser", cookie, again.html)).status, 303);
   assert.equal(await primary(), "other-8120@x.test");
-  assert.equal((await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.email.primary'").first()).n, 1);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.email.primary' AND actor = (SELECT id FROM users WHERE login = 'chooser')").first()).n, 1);
 
   // GitHub no longer has it, so the automatic one counts again.
   profile = { id: 8120, login: "chooser", email: "first@x.test", more: [] };
@@ -3082,7 +3227,7 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/confirm", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/confirm", "/account/emails/stop", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }

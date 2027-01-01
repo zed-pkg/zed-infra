@@ -10,6 +10,7 @@ import { movedNote, moveLinks, openMoves } from "./move-pages.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { addressesOf, EMAIL_PROVIDER } from "../../shared/account-emails.js";
+import { LOST_INBOX_DAYS, LOST_INBOX_OPEN_DAYS } from "../../shared/lost-inbox.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { MAX_USERNAME, MIN_USERNAME } from "../../shared/usernames.js";
 import { providerName } from "./providers.js";
@@ -70,9 +71,18 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${MARK}${nav ?? visitor}${notices(user?.notices ?? [])}${openMoves(user?.moves ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
+</style>${MARK}${nav ?? visitor}${notices(user?.notices ?? [])}${openMoves(user?.moves ?? [])}${lostNotice(user?.lostInbox)}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
     { status, headers },
   );
+}
+
+/** Shown on every page, for somebody who does not read the warning that we mailed. */
+function lostNotice(lost) {
+  if (!lost) return "";
+  const when = lost.ready ? `The wait is over. <a href="/account#emails">Finish it under "Account"</a>` : `It can change from ${day(lost.ready_at)} on`;
+  return `<div class="notice"><p>Somebody in this account cannot read the inbox of <strong>${escape(lost.old_email)}</strong> and wants
+     <strong>${escape(lost.new_email)}</strong> as the primary email. ${when}.</p>
+     <form method="post" action="/account/emails/stop"><button>Stop it</button></form></div>`;
 }
 
 export function problem(title, reason, back, user, status = 400) {
@@ -199,7 +209,22 @@ const sourceOf = (provider) => (provider === EMAIL_PROVIDER ? "added by you" : p
 const addressHtml = ([email, providers]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...providers].map(sourceOf).join(", "))}</span>`;
 
 /** Adding an address, and choosing the main one of several. `held` are those that wait. */
-function emailsPart([first, ...others], held, canMail) {
+/** For somebody who cannot read the inbox of `primary`. `lost` is what waits already, or null. */
+function lostPart(primary, lost) {
+  const form = (fields, more, label) => `<form method="post" action="/account/emails">${hidden({ kind: "lost", ...fields })}${more}<button>${label}</button></form>`;
+  if (lost) {
+    const until = day(lost.ready_at + LOST_INBOX_OPEN_DAYS * 86400);
+    return `<h3>You cannot read your primary inbox</h3><p><strong>${escape(lost.new_email)}</strong> can become your primary email ${
+      lost.ready ? `now, until ${until}.</p>${form({ email: lost.new_email }, "", "Finish")}` : `from ${day(lost.ready_at)} until ${until}.</p>`
+    }`;
+  }
+  return `<details><summary>I cannot read the inbox of ${escape(primary)} any more</summary>
+     <p>Another address can take its place after ${LOST_INBOX_DAYS} days. It takes a code from the new inbox, and your authenticator app or a passkey, now and again at the end.
+       We warn the old address, and whoever reads it can stop this.</p>
+     ${form({}, '<label>New primary email <input name="email" type="email" required maxlength="254" autocomplete="email"></label>', "Continue")}</details>`;
+}
+
+function emailsPart([first, ...others], held, canMail, lost) {
   const takes = `It takes ${canMail && first ? `a code that we send to <strong>${escape(first[0])}</strong>, and ` : ""}your authenticator app or a passkey.`;
   const waiting = held.length
     ? `<h3>Not used yet</h3><p>A service of yours has verified these. They open nothing here until you add them. ${takes}</p>
@@ -216,7 +241,7 @@ function emailsPart([first, ...others], held, canMail) {
          <button>Continue</button></form>`
     : `<p class="note">Adding an address with a code is not available yet. You can add a service below that has verified it.</p>`;
   return `<h2 id="emails">Your email addresses</h2>
-     <p>A sign-in with any service that has verified one of these addresses can open this account, after the code from your authenticator app.</p>${add}${waiting}${choose}`;
+     <p>A sign-in with any service that has verified one of these addresses can open this account, after the code from your authenticator app.</p>${add}${waiting}${choose}${canMail && first ? lostPart(first[0], lost) : ""}`;
 }
 
 /** `primary` is the address that the person chose, or null, and `canMail` says whether we can send codes. */
@@ -240,7 +265,7 @@ export function accountPage(user, identities, providers, { firstAvatar, authenti
        ${others.length ? `<p>Other emails:</p><ul>${others.map((one) => `<li>${one}</li>`).join("")}</ul>` : ""}</div></div>
      ${unseen.length ? `<p class="notice">We have no verified email address from ${escape([...new Set(unseen)].join(", "))}. If you have one there, it appears here after your next sign-in with that service.</p>` : ""}
      <p><a href="/login?to=account">Switch to another account</a> or <a href="/signup?other=yes">create another one</a>.</p>
-     ${emailsPart(addresses, held, canMail)}
+     ${emailsPart(addresses, held, canMail, user.lostInbox)}
      <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
        .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)
        .join("")}</form><p><a href="/account?pictures=${next}#picture">Show others</a></p>

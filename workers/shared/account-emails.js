@@ -149,6 +149,8 @@ export async function setPrimaryEmail(db, userId, email, now = unixNow()) {
     db
       .prepare("INSERT INTO audit_log (at, actor, action, org, subject) SELECT ?1, ?2, 'user.email.primary', NULL, ?2 WHERE changes() = 1")
       .bind(now, userId),
+    // Whoever lost the inbox of the old one waits for nothing any more.
+    db.prepare("DELETE FROM lost_inboxes WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND primary_email = ?2)").bind(userId, email),
   ]);
   return changed.meta.changes === 1;
 }
