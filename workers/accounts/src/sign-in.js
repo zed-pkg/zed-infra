@@ -14,6 +14,7 @@
  */
 
 import {
+  accountLimit,
   accountsFor,
   connectIdentity,
   createAccount as addAccount,
@@ -38,7 +39,7 @@ import {
 import { AVATARS } from "./avatar.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
 import { whoCookie } from "./last-sign-in.js";
-import { accountPage, choosePage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
+import { accountPage, choosePage, continuePage, createAccountPage, escape, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providerName, providersFor } from "./providers.js";
 
 const LOGIN_SECONDS = 600;
@@ -109,7 +110,9 @@ export async function choose({ request, env }) {
   const { accounts } = await accountsFor(env.DB, person);
   if (accounts.length === 0) return redirect("/signup");
   const described = await describeAccounts(env.DB, accounts, person);
-  return choosePage(person, verifiedEmails(person), providerName(person.provider), described, accounts.length < MAX_ACCOUNTS);
+  const service = providerName(person.provider);
+  const limit = await accountLimit(env.DB, person);
+  return choosePage(person, verifiedEmails(person), service, described, limit && limitText(limit, service));
 }
 
 export async function chosen({ request, env, form }) {
@@ -210,8 +213,15 @@ async function finishSignIn(env, provider, person, to, isSignUp) {
   return redirect(next, [clearLogin, cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS), whoCookie(person)]);
 }
 
+const LIMITS = ["service_full", "email_full"];
+/** What `accountLimit` found, as HTML. People see only their own addresses here. */
+const limitText = ({ error, email }, name) =>
+  error === "email_full"
+    ? `${MAX_ACCOUNTS} accounts here use <strong>${escape(email)}</strong> already, and one email address can have no more.`
+    : `${MAX_ACCOUNTS} accounts here use this ${name} account already, and one ${name} account can have no more.`;
+
 /** Start the session, or say why not. `cookies` are for the browser to remember who it was. */
-async function finish(env, { name }, to, { userId, error }, cookies = []) {
+async function finish(env, { name }, to, { userId, error, email }, cookies = []) {
   if (error === "known_email") {
     return stop(
       "You already have an account",
@@ -221,7 +231,7 @@ async function finish(env, { name }, to, { userId, error }, cookies = []) {
       409,
     );
   }
-  if (error === "too_many_accounts") return stop("You have too many accounts", `<p>One person can have ${MAX_ACCOUNTS}. <a href="/login">Sign in</a> to one of them.</p>`, 409);
+  if (LIMITS.includes(error)) return stop("You have reached a limit", `<p>${limitText({ error, email }, name)} <a href="/login">Sign in</a> to one of them.</p>`, 409);
   if (error) return stop("This account is disabled", "<p>Contact the registry operator.</p>", 403);
   const session = await createSession(env.DB, userId);
   return redirect(TARGETS[to] ?? "/", [clearLogin, clearSignup, cookie(SESSION_COOKIE, session, SESSION_SECONDS), ...cookies]);
@@ -237,7 +247,11 @@ async function finishShow(env, user, provider, key, token, to) {
 }
 
 async function finishConnect(env, user, { name }, person) {
-  if (await connectIdentity(env.DB, user.id, person)) return redirect("/account", [clearLogin]);
+  const refused = await connectIdentity(env.DB, user.id, person);
+  if (!refused) return redirect("/account", [clearLogin]);
+  if (LIMITS.includes(refused.error)) {
+    return stop("You have reached a limit", `<p>${limitText(refused, name)} Nothing was changed. <a href="/account">Go back</a></p>`, 409);
+  }
   return stop(
     "This belongs to a disabled account",
     `<p>So you cannot add this ${name} account. Nothing was changed. <a href="/account">Go back</a></p>`,
