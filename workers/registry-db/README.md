@@ -157,7 +157,7 @@ Publishing always takes an account. One account may publish:
 
 The numbers are in `shared/registry-db.js`, and each window ends now: "a day" is the last 24 hours. `uploads` counts a version before its file is stored, in the same statement that checks the limit, so parallel uploads cannot pass it. An upload that fails after that still counts; one that is refused, or a version that exists already, does not. The answer is 429 with `retry-after`. The limits are for the account and not for the org, so each member has their own. The operator token has no limit. It works only in orgs that have no members.
 
-One address may search, or open the public pages of app.zpkg.net, 60 times a minute. `READ_LIMIT` in the `wrangler.toml` of `registry-proxy` and `accounts` is one budget, because both have the same `namespace_id`.
+One address may search at the registry, or open the public pages of app.zpkg.net, 60 times a minute. The lists of packages and orgs have a budget of their own, 240 a minute (`BROWSE_LIMIT` in `accounts`), because their search asks while people type. `READ_LIMIT` in the `wrangler.toml` of `registry-proxy` and `accounts` is one budget, because both have the same `namespace_id`.
 
 Installing takes no account. One address may make 3,000 requests a minute to the registry and the CDN together (`INSTALL_LIMIT` in both `wrangler.toml` files), which is some 1,000 packages. It is this large because an office, a VPN or a CI service can share one address, and we cannot tell which addresses those are. For IPv6, a /64 counts as one address. Cloudflare counts in each of its locations separately and not exactly. If counting fails, installs go on.
 
@@ -201,6 +201,8 @@ To see what needs a look: `SELECT org, name, version, findings FROM version_scan
 ## Search by meaning
 
 The website, `/v1/search` at the registry and the MCP server find packages and orgs by what they do. Only `mcp` has the model and the index. The other two ask it through the entry point `finder`, which has no address. They get names back and look each up in D1, so a withdrawn version never appears. All of them together may ask 600 times a minute (`PUBLIC_LIMIT`). Above that, after 2.5 seconds, or when `mcp` is down, they show what matches the text.
+
+On the website the results follow what people type (`accounts/src/live-search.js`), and the meaning counts from three letters on. A search shows its best 100: a package with exactly this name, then names with the text in them, then descriptions, then what is similar. Without a search the list goes on when people scroll. Without the script, the form and a "More" link do the same.
 
 - **Packages:** `/packages` on the website and `/v1/search` list first what matches the text, in the order as before, and then what is near in meaning. In `/v1/search` those are only on the first page, and only as many as `limit` leaves room for.
 - **Orgs:** an org has no description of its own, so it is as near as its nearest package (`findOrgs` in `shared/catalogue-search.js`). There are no vectors of orgs. The website and the MCP server say which packages were the reason.
