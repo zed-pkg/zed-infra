@@ -1189,8 +1189,9 @@ test("somebody with several accounts chooses one, and sees what belongs to each"
   const { signup, html, ids } = await offered("/login?with=github&to=account");
   const [homeId, workId] = [await userIdOf("Home (Google)"), await userIdOf("work (GitLab)")];
   assert.deepEqual(ids.toSorted(), [homeId, workId, "new"].toSorted());
-  assert.match(html, /Home \(Google\)<\/strong>\s*<p>Organizations: @home-org \(owner\)<\/p>\s*<p>Packages: @home-org\.net\.http<\/p>/);
-  assert.match(html, /work \(GitLab\)<\/strong>\s*<p>Organizations: none<\/p>\s*<p>Packages: none<\/p>/);
+  assert.match(html, /GitHub as <strong>both<\/strong>, with these verified email addresses:<\/p><ul><li><strong>home@x\.test<\/strong><\/li><li><strong>work@y\.test<\/strong><\/li><\/ul>/);
+  assert.match(html, /Home \(Google\)<\/strong>\s*<p>Emails:<\/p><ul><li><strong>home@x\.test<\/strong> <span class="note">Google<\/span><\/li><\/ul>\s*<p>Organizations: @home-org \(owner\)<\/p>\s*<p>Packages: @home-org\.net\.http<\/p>/);
+  assert.match(html, /work \(GitLab\)<\/strong>\s*<p>Emails:<\/p><ul><li><strong>work@y\.test<\/strong> <span class="note">GitLab<\/span><\/li><\/ul>\s*<p>Organizations: none<\/p>\s*<p>Packages: none<\/p>/);
   assert.equal(html.match(/<svg class="avatar"/g).length, 2);
 
   // Only what was offered, only from our page, and only once.
@@ -1278,6 +1279,30 @@ test("an address that is known only as a hash still finds its account, and is sh
   assert.match((await view("/account", same)).html, /Sign out hashed<[^]*Primary email: <strong>hashed@x\.test/);
   await signIn(597, "hashed", { email: "hashed@x.test" });
   assert.doesNotMatch((await view("/account", cookie)).html, /no verified email address/);
+});
+
+test("the choice shows the addresses of old sign-ins too, but none that this person has not shown", async () => {
+  const old = (subject, email) =>
+    db.batch([
+      db.prepare("DELETE FROM identity_emails WHERE subject = ?").bind(subject),
+      db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = ?").bind(email && createHash("sha256").update(email).digest("hex"), subject),
+    ]);
+  const card = (html, name) => html.match(new RegExp(`<strong>${name}</strong>\\s*<p>Emails:</p><ul>(.*?)</ul>`))[1].split("</li>").slice(0, -1).map((item) => item.replace(/<[^>]+>/g, ""));
+  // One account from before any address was kept, and one from when we kept a hash.
+  await signIn(601, "oldest", { email: "oldest@x.test", more: [] });
+  await old("601", null);
+  claims.google = { sub: "g-601", name: "Older", email: "older@y.test", email_verified: true };
+  await signInWith("google");
+  await old("g-601", "older@y.test");
+  // The second one also has a sign-in whose address this person does not show now.
+  await db.prepare("INSERT INTO identities (provider, subject, user_id, login, email_sha256, added_at) VALUES ('gitlab', '601', ?, 'older', ?, 9e9)")
+    .bind(await userIdOf("Older (Google)"), createHash("sha256").update("secret@z.test").digest("hex")).run();
+
+  profile = { id: 601, login: "oldest", email: "oldest@x.test", more: ["older@y.test"] };
+  const { html } = await offered("/login?with=github");
+  assert.deepEqual(card(html, "oldest"), ["oldest@x.test GitHub", "older@y.test GitHub"]);
+  assert.deepEqual(card(html, "Older \\(Google\\)"), ["older@y.test Google", "none known from GitLab"]);
+  assert.doesNotMatch(html, /secret@/);
 });
 
 test("every account has a picture, and its holder picks another", async () => {

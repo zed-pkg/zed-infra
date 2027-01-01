@@ -33,6 +33,7 @@ import {
   sha256Text,
   signIn,
   SIGNUP_SECONDS,
+  verifiedEmails,
 } from "../../shared/registry-db.js";
 import { AVATARS } from "./avatar.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
@@ -107,7 +108,8 @@ export async function choose({ request, env }) {
   if (!person) return expired();
   const { accounts } = await accountsFor(env.DB, person);
   if (accounts.length === 0) return redirect("/signup");
-  return choosePage(person, providerName(person.provider), await describeAccounts(env.DB, accounts), accounts.length < MAX_ACCOUNTS);
+  const described = await describeAccounts(env.DB, accounts, person);
+  return choosePage(person, verifiedEmails(person), providerName(person.provider), described, accounts.length < MAX_ACCOUNTS);
 }
 
 export async function chosen({ request, env, form }) {
