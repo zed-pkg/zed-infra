@@ -58,3 +58,4 @@ function tooManyRequests() {
 }
 
 export { site } from "./site.js";
+export { OrgLock } from "../../shared/org-lock.js";

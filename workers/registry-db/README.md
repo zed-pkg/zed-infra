@@ -22,6 +22,8 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts`, `mcp` 
    | Bitbucket | a workspace's settings, OAuth consumers; "private consumer" | Account: Email and Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
    | Hugging Face (sign-in only, proves no org name) | huggingface.co/settings/applications/new | `openid`, `profile`, `email` | `ZPKG_HUGGINGFACE_CLIENT_SECRET` |
 
+   Atlassian is switched off: its page refuses the sign-in with "This app requires access to a User identity site", although the app is account-level and shared. Nobody has signed in with it. To try again, put the id back into `accounts/wrangler.toml`.
+
 5. Make the key that encrypts the secrets of authenticator apps with `openssl rand -base64 32`, and put it into the repository secret `ZPKG_TOTP_KEY`. Keep a copy in a password manager, because GitHub and Cloudflare never show it again. With another key no code is right any more, and nobody can sign in. The deploy stops if it is missing.
 6. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
@@ -56,14 +58,18 @@ Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avat
 
 ### Second step
 
-Every sign-in takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
+Every sign-in with a service takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
 
 - **A new account** is created by the first right code. **An account from before this** gets its app at its next sign-in, and all sessions from before have ended. Until then, whoever can sign in with one of its addresses can connect theirs.
 - **Nothing changes before the code is right:** the sign-in is not added to the account, and no session starts. A session without a code (`sessions.second_factor` is 0) is not accepted.
 - **Each code works once**, within 30 seconds of its time. From the fifth wrong code in a row, each has to wait twice as long as the one before, from one minute up to a day. D1 counts this for the account, because Cloudflare's rate limits are separate in each of its locations.
 - **Recovery codes:** ten, shown once, each works once. They are not held up by somebody else's wrong codes. We keep only their hashes.
-- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes. Another app ends all other sessions.
+- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes that took a code. Another app ends all other sessions.
 - **Access tokens** are not affected. They work in `zed` and CI without a code, and only somebody who is signed in can make one.
+
+- **A passkey** replaces both the service and the code (`shared/passkeys.js`). The device keeps the key and checks a fingerprint, face or PIN before it signs; we insist on that. Adding one takes a code from the app, not a recovery code, and removing one a sign-in from the last 10 minutes. An account can have ten. Whoever signed in with one cannot replace the authenticator app or make recovery codes (`sessions.second_factor` is 2), because that would also open what takes the app, such as the primary email. Each signature is for a challenge that works once, for five minutes and for one purpose. Passkeys belong to the host in `PUBLIC_URL`: if that changes, nobody can use theirs any more.
+
+- **A program** such as `zed` gets a token that its person allows in the browser (`shared/cli-requests.js`, after RFC 8628). `POST /cli/start` names it and what it asks for: permissions, one organization or all, and up to 365 days. The person opens `/cli`, compares the code, and confirms with a passkey or a code from the app, because a session alone would let a stranger's link do it. One network can have ten requests open (`cli_requests.network_sha256`). The program asks `POST /cli/token` until then, and the token is made when it is fetched. A passkey always needs a person, so what runs on its own uses such a token.
 
 `authenticators.secret` is encrypted with the Worker secret `TOTP_KEY` (AES-GCM), so the database or a backup alone gives nobody a code.
 
@@ -73,6 +79,7 @@ Somebody who has lost both the phone and the recovery codes writes to the operat
 npx wrangler d1 execute zpkg-registry --remote --config registry-proxy/wrangler.toml --command "
   DELETE FROM sessions WHERE user_id = '<id>';
   DELETE FROM recovery_codes WHERE user_id = '<id>';
+  DELETE FROM passkeys WHERE user_id = '<id>';
   DELETE FROM authenticators WHERE user_id = '<id>';"
 ```
 
@@ -105,7 +112,11 @@ There is an older way without a code, for a person who has signed in with GitHub
 
 ### Transfers
 
-`shared/org-transfers.js` hands an org to somebody else. An owner names an account, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+`shared/org-transfers.js` hands an org to somebody else. An owner names an account by its username, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+
+**Nothing happens halfway.** Each step is one D1 transaction that checks everything again. A version is also a file in R2, which no transaction covers, so there is a lock for each org too: the Durable Object `OrgLock` in the registry Worker (`shared/org-lock.js`). Publishing and withdrawing share it, and a handover takes it alone. A handover that cannot get it runs an hour later, and a publish gets 503 `org_busy`. A lock that nobody gives back ends after 30 seconds.
+
+Before you switch transfers on, `zed` has to warn people when a package they use comes from a new owner. It notes `owner_id` in the lockfile, but a release that compares it is still missing.
 
 The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. When orgs can have more than one owner, the co-owners need that notice after the transfer too.
 
@@ -146,7 +157,7 @@ Publishing always takes an account. One account may publish:
 
 The numbers are in `shared/registry-db.js`, and each window ends now: "a day" is the last 24 hours. `uploads` counts a version before its file is stored, in the same statement that checks the limit, so parallel uploads cannot pass it. An upload that fails after that still counts; one that is refused, or a version that exists already, does not. The answer is 429 with `retry-after`. The limits are for the account and not for the org, so each member has their own. The operator token has no limit. It works only in orgs that have no members.
 
-One address may search, or open the public pages of app.zpkg.net, 60 times a minute. `READ_LIMIT` in the `wrangler.toml` of `registry-proxy` and `accounts` is one budget, because both have the same `namespace_id`.
+One address may search at the registry, or open the public pages of app.zpkg.net, 60 times a minute. The lists of packages and orgs have a budget of their own, 240 a minute (`BROWSE_LIMIT` in `accounts`), because their search asks while people type. `READ_LIMIT` in the `wrangler.toml` of `registry-proxy` and `accounts` is one budget, because both have the same `namespace_id`.
 
 Installing takes no account. One address may make 3,000 requests a minute to the registry and the CDN together (`INSTALL_LIMIT` in both `wrangler.toml` files), which is some 1,000 packages. It is this large because an office, a VPN or a CI service can share one address, and we cannot tell which addresses those are. For IPv6, a /64 counts as one address. Cloudflare counts in each of its locations separately and not exactly. If counting fails, installs go on.
 
@@ -159,6 +170,15 @@ Repository and mirror addresses must be `https` with a public host name, or `git
 Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.
 
 A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
+
+**Circular dependencies.** Packages that depend on each other compile and install, with a warning, but nobody can publish them: with exact versions, no one of them can be released or checked alone. `shared/circular.js` follows everything a new version depends on, through the versions an installer would take now. It refuses when it finds any circle, also one that the new version only leads to, and names up to ten of them. `zed publish` does the same before it uploads, and also looks at packages in local folders. What the registry cannot see:
+
+- The first package of a circle passes, because the others do not exist yet. The one that closes the circle is refused, so no circle can be complete.
+- Withdrawing a version always works, and can make a range take an older one that closes a circle. Restoring a version is checked like publishing it.
+- Two uploads at the same moment can close a circle together. The next version of anything that leads to it is refused.
+- Packages that are not in our bucket, such as those found on GitHub only, are not followed.
+
+A version keeps its `dependencies` in its document in R2. They come from the archive, and not from what the client says about it. A version from before this check has none in its document, so its archive is read then. A version that leads to more than 400 dependencies is refused, because it cannot be checked.
 
 ## Security scan
 
@@ -181,6 +201,8 @@ To see what needs a look: `SELECT org, name, version, findings FROM version_scan
 ## Search by meaning
 
 The website, `/v1/search` at the registry and the MCP server find packages and orgs by what they do. Only `mcp` has the model and the index. The other two ask it through the entry point `finder`, which has no address. They get names back and look each up in D1, so a withdrawn version never appears. All of them together may ask 600 times a minute (`PUBLIC_LIMIT`). Above that, after 2.5 seconds, or when `mcp` is down, they show what matches the text.
+
+On the website the results follow what people type (`accounts/src/live-search.js`), and the meaning counts from three letters on. A search shows its best 100: a package with exactly this name, then names with the text in them, then descriptions, then what is similar. Without a search the list goes on when people scroll. Without the script, the form and a "More" link do the same.
 
 - **Packages:** `/packages` on the website and `/v1/search` list first what matches the text, in the order as before, and then what is near in meaning. In `/v1/search` those are only on the first page, and only as many as `limit` leaves room for.
 - **Orgs:** an org has no description of its own, so it is as near as its nearest package (`findOrgs` in `shared/catalogue-search.js`). There are no vectors of orgs. The website and the MCP server say which packages were the reason.

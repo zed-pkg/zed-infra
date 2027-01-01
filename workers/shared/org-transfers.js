@@ -8,7 +8,10 @@
  * nothing about the org changes.
  *
  * The statement that changes a transfer checks everything again. The reads
- * before it only say why something is refused.
+ * before it only say why something is refused. Each step is one `db.batch`,
+ * which D1 runs as one transaction: all of it happens, or nothing. What could
+ * hand an org over runs under its lock (org-lock.js), because publishing also
+ * writes files.
  */
 
 import { MAX_ORGS_PER_USER, memberRole, orgsHeldBy, provenBy, sha256Text, unixNow } from "./registry-db.js";
@@ -25,8 +28,8 @@ const isOwner = (user, org) =>
   `EXISTS (SELECT 1 FROM org_members WHERE org = ${org} AND user_id = ${user} AND role = 'owner')`;
 /** `t` is the transfer. Whoever approved it stays its receiver, also when the named account moves. */
 const isReceiver = (user) =>
-  `(t.to_user = ${user} OR (t.to_user IS NULL AND EXISTS (SELECT 1 FROM identities
-    WHERE provider = t.to_provider AND subject = t.to_subject AND user_id = ${user})))`;
+  `(t.to_user = ${user} OR (t.to_user IS NULL AND ((t.to_provider = 'zpkg' AND t.to_subject = ${user}) OR EXISTS (SELECT 1 FROM identities
+    WHERE provider = t.to_provider AND subject = t.to_subject AND user_id = ${user}))))`;
 /** Still the org that was offered, by somebody who may still offer it. */
 const STILL_OFFERED = `${isOwner("t.started_by", "t.org")} AND ${isActive("t.started_by")}
   AND EXISTS (SELECT 1 FROM orgs WHERE slug = t.org AND id = t.org_id)`;
@@ -50,7 +53,10 @@ function expire(db, now) {
   ];
 }
 
-/** `to` is the named account: its provider, permanent id and present name. */
+/**
+ * `to` is the named account: its provider, permanent id and present name. An
+ * account here has the provider "zpkg". One at GitHub can have several of those.
+ */
 export async function startTransfer(db, userId, org, to, now = unixNow()) {
   await db.batch(expire(db, now));
   const found = await db
@@ -58,7 +64,7 @@ export async function startTransfer(db, userId, org, to, now = unixNow()) {
       `SELECT o.verified_by, ${isOwner("?2", "o.slug")} AS owner,
          EXISTS (SELECT 1 FROM org_transfers WHERE org = ?1 AND ended_at IS NULL) AS open,
          EXISTS (SELECT 1 FROM org_transfers WHERE org = ?1 AND outcome = 'done' AND ended_at > ?3) AS resting,
-         EXISTS (SELECT 1 FROM identities WHERE provider = ?4 AND subject = ?5 AND user_id = ?2) AS self
+         (?4 = 'zpkg' AND ?5 = ?2) OR EXISTS (SELECT 1 FROM identities WHERE provider = ?4 AND subject = ?5 AND user_id = ?2) AS self
        FROM orgs o WHERE o.slug = ?1`,
     )
     .bind(org, userId, now - REST_SECONDS, to.provider, to.subject)
@@ -92,6 +98,7 @@ export async function startTransfer(db, userId, org, to, now = unixNow()) {
  * org never points to an account that its holder does not have.
  *
  * Nobody depends on an org that never had a version, so that one is due at once.
+ * The caller holds the org's lock.
  */
 export async function approveTransfer(db, userId, id, now = unixNow()) {
   const waiting = `t.id = ?2 AND t.ended_at IS NULL AND t.approved_at IS NULL AND t.expires_at > ?1
@@ -137,15 +144,21 @@ export async function endTransfer(db, userId, id, now = unixNow()) {
   return ended.meta.changes === 1;
 }
 
-/** Hand over every org whose waiting time is over. Safe to repeat. Returns how many changed hands. */
-export async function finishTransfers(db, now = unixNow()) {
+/**
+ * Hand over every org whose waiting time is over. Safe to repeat. Returns how
+ * many changed hands. `locked(org, work)` does the work under the org's lock.
+ * If it cannot, the next run does.
+ */
+export async function finishTransfers(db, locked, now = unixNow()) {
   await db.batch(expire(db, now));
   const { results } = await db
-    .prepare("SELECT id FROM org_transfers WHERE ended_at IS NULL AND finish_at <= ? ORDER BY finish_at LIMIT 20")
+    .prepare("SELECT id, org FROM org_transfers WHERE ended_at IS NULL AND finish_at <= ? ORDER BY finish_at LIMIT 20")
     .bind(now)
     .all();
   let done = 0;
-  for (const { id } of results) done += await finish(db, id, now);
+  for (const { id, org } of results) {
+    if ((await locked(org, () => finish(db, id, now))) === 1) done += 1;
+  }
   return done;
 }
 
@@ -216,11 +229,12 @@ export async function stillMayPublish(db, { userId, tokenId = null }, org, orgId
 }
 
 /** Whether this session began in the last few minutes, for steps a stolen cookie must not be enough for. */
-export async function signedInWithin(db, secret, seconds, now = unixNow()) {
+/** With `factor`, only a sign-in of that kind counts (`WITH_CODE` in registry-db.js). */
+export async function signedInWithin(db, secret, seconds, factor = null, now = unixNow()) {
   if (!secret) return false;
   const row = await db
-    .prepare("SELECT 1 FROM sessions WHERE token_sha256 = ? AND created_at > ? AND expires_at > ?")
-    .bind(await sha256Text(secret), now - seconds, now)
+    .prepare("SELECT 1 FROM sessions WHERE token_sha256 = ?1 AND created_at > ?2 AND expires_at > ?3 AND (?4 IS NULL OR second_factor = ?4)")
+    .bind(await sha256Text(secret), now - seconds, now, factor)
     .first();
   return row !== null;
 }

@@ -1,4 +1,4 @@
-/** The HTML of app.zpkg.net. The only script is the one in last-sign-in.js. */
+/** The HTML of app.zpkg.net. The only scripts are those in last-sign-in.js, live-search.js and passkey-script.js. */
 
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
@@ -12,14 +12,18 @@ import { MAX_USERNAME, MIN_USERNAME } from "../../shared/usernames.js";
 import { providerName } from "./providers.js";
 import { scanSection } from "./scan-section.js";
 import { filesHref } from "./package-files.js";
+import { APP_CODE_FIELD } from "./app-code.js";
+import { passkeysPart } from "./passkeys.js";
 import { authenticatorPart } from "./second-factor-pages.js";
 
 const TOKEN_DAYS = [30, 90, 365];
 
+const policy = (scripts, more = "") =>
+  `default-src 'none'; script-src ${scripts};${more} style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+
 const SECURITY_HEADERS = {
   "cache-control": "no-store",
-  "content-security-policy":
-    `default-src 'none'; script-src ${SCRIPT_HASH}; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+  "content-security-policy": policy(SCRIPT_HASH),
   // Not "no-referrer": with that, browsers send "Origin: null" with our own
   // forms, and the check in index.js refuses them.
   "referrer-policy": "same-origin",
@@ -37,9 +41,10 @@ export function redirect(location, cookies = []) {
   return new Response(null, { status: 303, headers });
 }
 
-/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in. */
-export function page(title, body, { status = 200, cookies = [], user = null, open = false } = {}) {
+/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in, and `script` is one more script, as `{ text, hash }`, with `connects` if it loads something from this site. */
+export function page(title, body, { status = 200, cookies = [], user = null, open = false, script = null } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
+  if (script) headers.set("content-security-policy", policy(`${SCRIPT_HASH} ${script.hash}`, script.connects ? " connect-src 'self';" : ""));
   for (const value of cookies) headers.append("set-cookie", value);
   const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a> <a href="/signup">Sign up</a></nav>' : "";
   const nav =
@@ -62,7 +67,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script></html>`,
+</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
     { status, headers },
   );
 }
@@ -75,12 +80,12 @@ const WHAT_WE_READ = `We read only your name, your id there and your email addre
        show them to you under "Account".
        This browser remembers your name and address, to show them when you sign in next time.`;
 
-/** One button for each service. `path` is "/login" or "/signup", and `to` is where it leads. */
-function serviceButtons(providers, path, label, to) {
+/** One button for each service. `path` is "/login" or "/signup", `to` is where it leads, and `more` is HTML for the end of the list. */
+function serviceButtons(providers, path, label, to, more = "") {
   const buttons = providers.map(
     ({ key, name }) => `<li><a class="button" data-with="${key}" href="${path}?with=${key}${to && `&amp;to=${escape(to)}`}">${icon(key)}${label} with ${escape(name)}</a></li>`,
   );
-  return `<ul class="buttons providers">${buttons.join("")}</ul>`;
+  return `<ul class="buttons providers">${buttons.join("")}${more}</ul>`;
 }
 
 const notSetUp = () => page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
@@ -88,11 +93,12 @@ const notSetUp = () => page("Sign-in is not set up yet", "<p>Installing packages
 /** Nothing to sign in with means that none is set up. */
 export function signInPage(providers, to) {
   if (providers.length === 0) return notSetUp();
+  const passkey = `<li><a class="button" href="/passkey${to && `?to=${escape(to)}`}">${icon("passkey")}Sign in with a passkey</a></li>`;
   return page(
     "Sign in to zpkg",
     `<p>You need an account to publish packages, claim an organization and manage them here.
        Only installing public packages works without one.</p>
-     ${LAST_SIGN_IN}${serviceButtons(providers, "/login", "Sign in", to)}
+     ${LAST_SIGN_IN}${serviceButtons(providers, "/login", "Sign in", to, passkey)}
      <p>New here? <a href="/signup${to && `?to=${escape(to)}`}">Sign up</a>.</p>
      <p class="note">It does not matter which one you choose: the same email address leads to the same accounts. ${WHAT_WE_READ}</p>`,
     { open: true },
@@ -204,8 +210,7 @@ function emailsPart([, ...others], hasApp, canMail) {
     ? `<h3>Change your primary email</h3>
        <form method="post" action="/account/emails/primary"><label>New primary email <select name="email">${others
         .map(([email]) => `<option>${escape(email)}</option>`)
-        .join("")}</select></label><label>Code from your authenticator app <input class="code" name="code" required inputmode="numeric"
-        autocomplete="one-time-code" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" title="Six digits"></label><button>Make it the primary email</button></form>`
+        .join("")}</select></label>${APP_CODE_FIELD}<button>Make it the primary email</button></form>`
     : "";
   const add = canMail
     ? `<form method="post" action="/account/emails"><label>Add another address <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
@@ -216,7 +221,7 @@ function emailsPart([, ...others], hasApp, canMail) {
 }
 
 /** `primary` is the address that the person chose, or null, and `canMail` says whether we can send codes. */
-export function accountPage(user, identities, providers, { firstAvatar, authenticator, primary, canMail }) {
+export function accountPage(user, identities, providers, { firstAvatar, authenticator, primary, canMail, passkeys = [] }) {
   const addresses = addressesOf(identities, primary);
   const [first, ...others] = addresses.map(addressHtml);
   const services = identities.filter(({ provider }) => provider !== EMAIL_PROVIDER);
@@ -239,7 +244,7 @@ export function accountPage(user, identities, providers, { firstAvatar, authenti
      <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
        .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)
        .join("")}</form><p><a href="/account?pictures=${next}#picture">Show others</a></p>
-     ${authenticator ? authenticatorPart(authenticator) : ""}
+     ${authenticator ? authenticatorPart(authenticator) + passkeysPart(passkeys) : ""}
      <h2>You can sign in with</h2>${table(["Service", "Name there", "Since"], rows)}
      <p>If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
      ${providers.length ? "<h2>Add another</h2><p>For example if you have another email address there. One sign-in can belong to several accounts.</p>" : ""}
@@ -511,5 +516,5 @@ export function hidden(fields) {
 }
 
 export function table(heads, rows) {
-  return `<div class="wide"><table><tr>${heads.map((head) => `<th>${head}</th>`).join("")}</tr>${rows.join("")}</table></div>`;
+  return `<div class="wide"><table><thead><tr>${heads.map((head) => `<th>${head}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }

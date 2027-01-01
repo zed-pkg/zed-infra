@@ -29,6 +29,11 @@ export async function overReadLimit(request, env) {
   return Boolean(env.READ_LIMIT) && !(await env.READ_LIMIT.limit({ key: addressKey(request) })).success;
 }
 
+/** The two lists with a search on the website. They ask while people type, so they have a budget of their own. */
+export async function overBrowseLimit(request, env) {
+  return Boolean(env.BROWSE_LIMIT) && !(await env.BROWSE_LIMIT.limit({ key: addressKey(request) })).success;
+}
+
 /**
  * Installs: looking up packages at the registry and downloading files from the
  * CDN, which share `INSTALL_LIMIT`. An office, a VPN or a CI service can be

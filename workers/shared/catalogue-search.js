@@ -91,8 +91,8 @@ export async function findOrgs(db, query, near, limit = MAX_ORGS) {
   for (const { org, name } of near ?? []) reasons.set(org, [...(reasons.get(org) ?? []), name]);
   const [named, close] = await db.batch([
     db
-      .prepare(`${ORGS} AND instr(o.slug, ?1) > 0 GROUP BY o.slug ORDER BY o.slug = ?1 DESC, length(o.slug), o.slug LIMIT ${MAX_ORGS}`)
-      .bind(wanted),
+      .prepare(`${ORGS} AND instr(o.slug, ?1) > 0 GROUP BY o.slug ORDER BY o.slug = ?1 DESC, length(o.slug), o.slug LIMIT ?2`)
+      .bind(wanted, limit),
     db.prepare(`${ORGS} AND o.slug IN (SELECT value FROM json_each(?1)) GROUP BY o.slug`).bind(JSON.stringify([...reasons.keys()])),
   ]);
   // Nobody can install these, and they may still be in the index for a moment.

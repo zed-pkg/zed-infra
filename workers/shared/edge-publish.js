@@ -39,13 +39,15 @@
  * path with no further deployment.
  */
 
-import { manifestProblem } from "./artifact-manifest.js";
+import { manifestProblem, readManifest } from "./artifact-manifest.js";
+import { findCircles, MAX_DEPENDENCIES, MAX_FOLLOWED, ownDependencies } from "./circular.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { refusalOf, scanArchive } from "./package-scan.js";
 import { isPackageCoordinate, packageName, splitPackageSegment } from "./package-segment.js";
+import { BUSY, withOrgLock } from "./org-lock.js";
 import { stillMayPublish } from "./org-transfers.js";
-import { countUpload, hasMembers, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
+import { countUpload, hasMembers, installableVersions, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { saveScan } from "./version-scans.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
@@ -219,6 +221,53 @@ async function checkRepository(principal, env, id, org, meta) {
   } };
 }
 
+async function archivedDependencies(env, { org, name, version }, { sha256, format }) {
+  const key = artifactKey(sha256, format);
+  const object = key && (await env.ARTIFACTS.get(key));
+  if (!object) return {};
+  if (object.size > MAX_PUBLISH_ARTIFACT_BYTES) {
+    await object.body.cancel();
+    return {};
+  }
+  const { dependencies } = await readManifest(new Uint8Array(await object.arrayBuffer()), packageName(org, name), version);
+  return ownDependencies(dependencies);
+}
+
+/** How many circles a refusal names. All of them count. */
+const MAX_NAMED = 10;
+
+/**
+ * Null when neither this version nor anything it depends on is in a circle of
+ * packages. Nobody may publish or restore one, whatever their token.
+ */
+async function refuseCircles(env, route, dependencies) {
+  let older = Promise.resolve();
+  const { circles, tooMany } = await findCircles(route, dependencies, {
+    versionsOf: (packages) => installableVersions(env.DB, packages),
+    dependenciesOf: async (wanted) => {
+      // One that is not public cannot be installed, so it counts as not there.
+      const document = await readJsonObject(env, versionMetadataKey(wanted.org, wanted.name, wanted.version)).catch(() => null);
+      if (document === null || document.dependencies) return document?.dependencies ?? {};
+      // From before we kept them. One after the other, because an archive can be large.
+      const read = older.then(() => archivedDependencies(env, wanted, document));
+      older = read;
+      return read;
+    },
+  });
+  if (tooMany) {
+    return refusal("too_many_dependencies", `it leads to more than ${MAX_FOLLOWED} dependencies, and so many cannot be checked for circular dependencies`);
+  }
+  if (circles.length === 0) return null;
+  const named = circles.slice(0, MAX_NAMED).map((path) => path.join(" -> "));
+  const more = circles.length > MAX_NAMED ? `; and ${circles.length - MAX_NAMED} more` : "";
+  return refusal(
+    "circular_dependency",
+    `packages that depend on each other are not accepted. Circular dependencies found: ${named.join("; ")}${more}. Move what they share into a package of its own, or make them one package`,
+  );
+}
+
+const refusal = (error, detail) => ({ status: 422, body: { error, detail } });
+
 /**
  * Check the client's declared metadata against the URL it published to.
  *
@@ -314,7 +363,7 @@ function packageLevels(segment) {
  * nobody here compared the tag, commit or signatures with anything, except for
  * those in `checked`. They are of code that we fetched by that tag.
  */
-export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, orgId, repoCheck = "none", checked = [] }) {
+export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, orgId, repoCheck = "none", checked = [], dependencies = {} }) {
   const extension = artifactExtension(meta.format);
   const metadata = {
     org: route.org,
@@ -347,6 +396,8 @@ export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, recei
       metadata.package.description = meta.manifest.package.description;
     }
   }
+  // Also when there are none: a document without them is from before we kept them.
+  metadata.dependencies = dependencies;
   if (Array.isArray(meta.mirrors) && meta.mirrors.length > 0) metadata.mirrors = meta.mirrors;
   // Signatures are carried through untouched. The edge cannot add trust it
   // does not have, but it must not drop trust the publisher established.
@@ -702,6 +753,10 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
   if (scan.problem) return { status: 422, body: { error: "invalid_artifact", detail: scan.problem } };
   const leak = refusalOf(scan);
   if (leak) return { status: 422, body: { error: "secret_in_package", detail: leak } };
+  const dependencies = ownDependencies(scan.dependencies);
+  if (Object.keys(dependencies).length > MAX_DEPENDENCIES) {
+    return { status: 422, body: { error: "too_many_dependencies", detail: `a package may have at most ${MAX_DEPENDENCIES} dependencies` } };
+  }
 
   const versionKey = versionMetadataKey(route.org, route.name, route.version);
   const objectKey = artifactKey(digest, meta.format);
@@ -724,6 +779,8 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     // Asked first, because looking at the repository uses up our quota there.
     const reached = isLimited && (await reachedLimit(...upload));
     if (reached) return overLimit(reached);
+    const circular = isNew && (await refuseCircles(env, route, dependencies));
+    if (circular) return circular;
     const org = await orgId(env.DB, route.org);
     const repository = await checkRepository(principal, env, org, route.org, meta);
     if (repository.refusal) return repository.refusal;
@@ -758,6 +815,7 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     orgId: record.orgId,
     repoCheck: record.repoCheck,
     checked,
+    dependencies,
   });
 
   if (!isNew) return alreadyPublished(env, route, versionKey, digest);
@@ -774,28 +832,29 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     },
   });
 
-  if (env.DB && !principal.operator && !(await stillMayPublish(env.DB, principal, route.org, record.orgId))) {
-    return {
-      status: 403,
-      body: { error: "not_an_org_member", detail: `${route.org} changed hands, or this token was revoked, during the upload` },
-    };
-  }
-
-  // The claim. `If-None-Match: *` makes this one create-if-absent operation in
-  // R2, so exactly one of any number of concurrent publishes establishes the
-  // version. `put` answers null when the precondition fails.
-  const claimed = await env.ARTIFACTS.put(versionKey, JSON.stringify(versionMetadata), {
-    customMetadata: { ...record, visibility: "public" },
-    httpMetadata: { contentType: "application/json" },
-    onlyIf: new Headers({ "If-None-Match": "*" }),
+  const refused = await underLock(env, route.org, async () => {
+    if (env.DB && !principal.operator && !(await stillMayPublish(env.DB, principal, route.org, record.orgId))) {
+      return {
+        status: 403,
+        body: { error: "not_an_org_member", detail: `${route.org} changed hands, or this token was revoked, during the upload` },
+      };
+    }
+    // The claim. `If-None-Match: *` makes this one create-if-absent operation in
+    // R2, so exactly one of any number of concurrent publishes establishes the
+    // version. `put` answers null when the precondition fails.
+    const claimed = await env.ARTIFACTS.put(versionKey, JSON.stringify(versionMetadata), {
+      customMetadata: { ...record, visibility: "public" },
+      httpMetadata: { contentType: "application/json" },
+      onlyIf: new Headers({ "If-None-Match": "*" }),
+    });
+    if (claimed === null) return alreadyPublished(env, route, versionKey, digest);
+    if (env.DB) await recordVersion(env.DB, route, versionMetadata, record);
+    return null;
   });
-  if (claimed === null) return alreadyPublished(env, route, versionKey, digest);
+  if (refused) return refused;
 
-  if (env.DB) {
-    await recordVersion(env.DB, route, versionMetadata, record);
-    // The version exists now. Without this row the scanner Worker scans it.
-    await saveScan(env.DB, route, scan).catch((error) => console.error("could not save a scan", error));
-  }
+  // The version exists now. Without this row the scanner Worker scans it.
+  if (env.DB) await saveScan(env.DB, route, scan).catch((error) => console.error("could not save a scan", error));
 
   // GitHub Packages is a second home for the same bytes, so the package
   // survives losing the bucket. It runs only inside this already-authenticated
@@ -818,6 +877,16 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
       version: route.version,
       sha256: digest,
     },
+  };
+}
+
+/** Do `work` while the org cannot change hands. Without accounts, no org ever does. */
+async function underLock(env, org, work) {
+  const result = env.DB ? await withOrgLock(env, org, "shared", work) : await work();
+  return result !== BUSY ? result : {
+    status: 503,
+    retryAfter: 30,
+    body: { error: "org_busy", detail: `${org} is changing hands right now. Try again in a minute` },
   };
 }
 
@@ -890,7 +959,9 @@ export async function handleEdgeYank(request, env, route) {
 }
 
 /** Withdraw or restore a version for someone who may write to its org. */
-export async function setYanked(principal, env, route, yanked) {
+export const setYanked = (principal, env, route, yanked) => underLock(env, route.org, () => changeYanked(principal, env, route, yanked));
+
+async function changeYanked(principal, env, route, yanked) {
   const refusal = await refuseWrite(principal, env, route.org, "yank");
   if (refusal) return refusal;
   if (typeof yanked !== "boolean") {
@@ -902,6 +973,11 @@ export async function setYanked(principal, env, route, yanked) {
   // A version that was taken down stays down, even while its file is still there.
   if (!metadata || (env.DB && (await wasRemoved(env.DB, route)))) {
     return { status: 404, body: { error: "not_found", detail: "no such version" } };
+  }
+  // Withdrawing always works. Restoring makes a version available like publishing does.
+  if (env.DB && !yanked && metadata.yanked) {
+    const circular = await refuseCircles(env, route, metadata.dependencies ?? (await archivedDependencies(env, route, metadata)));
+    if (circular) return circular;
   }
   await env.ARTIFACTS.put(key, JSON.stringify({ ...metadata, yanked }), {
     customMetadata: {

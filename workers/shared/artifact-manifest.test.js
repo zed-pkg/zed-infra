@@ -3,7 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 
-import { manifestProblem } from "./artifact-manifest.js";
+import { manifestProblem, readManifest } from "./artifact-manifest.js";
 import { tarEntry, tarGz, zip } from "../tests/archive.mjs";
 
 const FULL = "@evil.tools.fmt";
@@ -132,4 +132,18 @@ test("an app is refused next to a library too, and only at the package root", as
 
 test("one package has one manifest", async () => {
   await refused(tarGz(tarEntry(FILE, own), tarEntry("pkg/.atto.cli.toml", own)), /more than one/);
+});
+
+test("the dependencies are those that installers and compilers find", async () => {
+  const zed = (text) => tarEntry("pkg/.zpkg.toml", text);
+  const read = (...entries) => readManifest(tarGz(...entries), FULL, "1.0.0");
+  const atto = tarEntry(FILE, `${own}[dependencies]\n"@a.b.c" = "1.0.0"\n"@npm.x.y" = { version = "2.0.0", source = "npm" }\n`);
+  assert.deepEqual(await read(atto), { problem: null, dependencies: { "@a.b.c": "=1.0.0" } });
+  assert.deepEqual(await read(zed('[dependencies]\n"a/b" = "^1"\n')), { problem: null, dependencies: { "a/b": "^1" } });
+  // One that only one of the two names counts as well.
+  assert.deepEqual((await read(zed('[dependencies]\n"@a.b.d" = "^1"\n'), atto)).dependencies, { "@a.b.d": "^1", "@a.b.c": "=1.0.0" });
+  const zipped = zip("pkg/.zpkg.toml", '[dependencies]\n"a/b" = "^1"\n');
+  assert.deepEqual(await readManifest(zipped, FULL, "1.0.0"), { problem: null, dependencies: { "a/b": "^1" } });
+  for (const text of ["", "[package", "dependencies = 3"]) assert.deepEqual(await read(zed(text)), { problem: null, dependencies: {} });
+  assert.deepEqual(await read(tarEntry("pkg/example/.zpkg.toml", '[dependencies]\n"a/b" = "^1"\n')), { problem: null, dependencies: {} });
 });

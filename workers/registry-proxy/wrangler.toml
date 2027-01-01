@@ -56,6 +56,15 @@ database_name = "zpkg-registry"
 database_id = "481f00a2-dcfc-4ab7-8e4f-aabde85e116d"
 migrations_dir = "../registry-db/migrations"
 
+# One lock for each org (shared/org-lock.js). The accounts Worker uses it too.
+[[durable_objects.bindings]]
+name = "ORG_LOCK"
+class_name = "OrgLock"
+
+[[migrations]]
+tag = "org-lock"
+new_sqlite_classes = ["OrgLock"]
+
 # How often one address may search or list changes: the public reads that use D1.
 [[ratelimits]]
 name = "READ_LIMIT"

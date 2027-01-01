@@ -390,14 +390,18 @@ export async function setAvatar(db, userId, avatar) {
   await db.prepare("UPDATE users SET avatar = ? WHERE id = ?").bind(avatar, userId).run();
 }
 
-/** Only for somebody who has just given a code (`second-factor.js`). */
-export async function createSession(db, userId, now = unixNow()) {
+/** What `sessions.second_factor` says: how the person showed who they are. */
+export const WITH_CODE = 1;
+export const WITH_PASSKEY = 2;
+
+/** Only for somebody who has just given a code (`second-factor.js`) or used a passkey (`passkeys.js`). */
+export async function createSession(db, userId, factor = WITH_CODE, now = unixNow()) {
   const secret = randomSecret();
   await db.batch([
     db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
     db
-      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at, second_factor) VALUES (?, ?, ?, ?, 1)")
-      .bind(await sha256Text(secret), userId, now, now + SESSION_SECONDS),
+      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at, second_factor) VALUES (?, ?, ?, ?, ?)")
+      .bind(await sha256Text(secret), userId, now, now + SESSION_SECONDS, factor),
   ]);
   return secret;
 }
@@ -407,7 +411,7 @@ export async function sessionUser(db, secret, now = unixNow()) {
   return db
     .prepare(
       `SELECT u.id, coalesce(u.username, u.login) AS login, u.username, u.username_changed_at, u.avatar FROM sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.token_sha256 = ? AND s.expires_at > ? AND s.second_factor = 1 AND u.disabled_at IS NULL`,
+       WHERE s.token_sha256 = ? AND s.expires_at > ? AND s.second_factor > 0 AND u.disabled_at IS NULL`,
     )
     .bind(await sha256Text(secret), now)
     .first();
@@ -776,6 +780,20 @@ export async function recordVersion(db, { org, name, version }, metadata, record
   ]);
 }
 
+/** For each `{ org, name }`, the versions that an installer may choose for a range. One query, however many. */
+export async function installableVersions(db, packages) {
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT v.org, v.name, v.version FROM json_each(?) AS wanted
+       JOIN versions v ON v.org = wanted.value ->> 'org' AND v.name = wanted.value ->> 'name'
+       WHERE v.yanked = 0 AND v.removed_at IS NULL`,
+    )
+    .bind(JSON.stringify(packages.map(({ org, name }) => ({ org, name }))))
+    .all();
+  const found = Map.groupBy(results, ({ org, name }) => `${org}/${name}`);
+  return packages.map(({ org, name }) => (found.get(`${org}/${name}`) ?? []).map(({ version }) => version));
+}
+
 export async function wasRemoved(db, { org, name, version }) {
   const row = await db
     .prepare("SELECT removed_at FROM versions WHERE org = ? AND name = ? AND version = ?")
@@ -815,19 +833,21 @@ export async function listChanges(db, after, limit) {
   };
 }
 
-/** Packages with at least one version, newest first, optionally matching `query`. */
+/** Packages with at least one version, optionally matching `query`: first by their whole name, then by a part of it, then by their description. The newest come first in each. */
 export async function searchPackages(db, query, limit, offset = 0) {
   // Not LIKE: D1 refuses a pattern of more than 50 bytes, and a question is often longer.
   const wanted = query.replace(/^@/, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const named = "(instr(p.org || '/' || p.name, ?1) > 0 OR instr(p.org || '.' || p.name, ?1) > 0)";
   const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL)
-    AND (instr(p.org || '/' || p.name, ?1) > 0 OR instr(p.org || '.' || p.name, ?1) > 0 OR instr(lower(p.description), ?1) > 0)`;
+    AND (${named} OR instr(lower(p.description), ?1) > 0)`;
   const [items, total] = await db.batch([
     db
       .prepare(
         `SELECT p.org, p.name, p.description,
            (SELECT v.version FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0
               AND v.removed_at IS NULL ORDER BY v.received_at DESC, v.rowid DESC LIMIT 1) AS latest
-         FROM packages p WHERE ${where} ORDER BY p.updated_at DESC, p.org, p.name LIMIT ?2 OFFSET ?3`,
+         FROM packages p WHERE ${where}
+         ORDER BY ?1 IN (p.name, p.org || '/' || p.name, p.org || '.' || p.name) DESC, ${named} DESC, p.updated_at DESC, p.org, p.name LIMIT ?2 OFFSET ?3`,
       )
       .bind(wanted, limit, offset),
     db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(wanted),

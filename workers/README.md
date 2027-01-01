@@ -198,7 +198,7 @@ and a later installation refusal do not refund prior reservations.
 
 | Shared counter | GETs per UTC hour | GiB per UTC day |
 | --- | ---: | ---: |
-| Anonymous traffic per IP or /64 | 500 | 2 |
+| Anonymous traffic per IP or /64 | 1,500 | 6 |
 | Verified CLI key | 2,000 | 10 |
 | All traffic per IP or /64 | 30,000 | 50 |
 

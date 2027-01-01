@@ -93,7 +93,56 @@ test("anonymous allowance is shared, signed CLI retains separate headroom", asyn
   const req = request("192.0.2.3");
   req.headers.delete("x-zpkg-install");
   const body = size => new Response("x", { headers: { "content-length": String(size) } });
-  assert.equal((await meter(req, env, body(2 * 1024 ** 3))).status, 200);
+  assert.equal((await meter(req, env, body(6 * 1024 ** 3))).status, 200);
   assert.equal((await meter(req, env, body(1))).status, 429);
   assert.equal((await meter(request("192.0.2.3"), env, body(1))).status, 200);
+});
+
+test("ten anonymous CI jobs sharing one NAT can each fetch 120 four-MiB artifacts", async t => {
+  t.mock.method(Date, "now", () => 1800000000000);
+  const env = { DOWNLOADS: namespace() };
+  const jobs = Array.from({ length: 10 }, async () => {
+    const req = request("192.0.2.70");
+    req.headers.delete("x-zpkg-install");
+    let accepted = 0;
+    for (let i = 0; i < 120; i++) {
+      const response = await meter(req, env, new Response("x", { headers: { "content-length": String(4 * 1024 ** 2) } }));
+      if (response.status === 200) accepted++;
+      else assert.equal(response.status, 429);
+    }
+    return accepted;
+  });
+  assert.equal((await Promise.all(jobs)).reduce((sum, n) => sum + n), 1200);
+});
+
+test("concurrent jobs share the last slots on one /64 and leave other networks independent", async t => {
+  t.mock.method(Date, "now", () => 1800000000000);
+  const DOWNLOADS = namespace();
+  const run = async ip => {
+    const req = request(ip);
+    req.headers.delete("x-zpkg-install");
+    return (await meter(req, { DOWNLOADS }, new Response("a", { headers: { "content-length": "1" } }))).status;
+  };
+  await run("2001:db8::1");
+  const usage = DOWNLOADS.stores.get("ip:2001:db8:0:0").get("usage");
+  usage.unsignedCount = 1495;
+  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => run("2001:db8::" + (i+2))));
+  assert.equal(results.filter(x => x === 200).length, 5);
+  assert.equal(results.filter(x => x === 429).length, 15);
+  assert.equal(await run("2001:db8:0:1::1"), 200);
+});
+
+test("independent signed runner keys share a network ceiling", async t => {
+  t.mock.method(Date, "now", () => 1800000000000);
+  const ns = namespace();
+  const debit = (key, network) => ns.get(key).fetch("https://internal/reserve", {
+    method: "POST", body: JSON.stringify({ network, size: 1024 }),
+  });
+  await debit("ip", true);
+  await debit("runner-a", false);
+  ns.stores.get("runner-a").get("usage").count = 2000;
+  assert.equal((await debit("runner-a", false)).status, 429);
+  assert.equal((await debit("runner-b", false)).status, 204);
+  ns.stores.get("ip").get("usage").count = 30000;
+  assert.equal((await debit("ip", true)).status, 429);
 });

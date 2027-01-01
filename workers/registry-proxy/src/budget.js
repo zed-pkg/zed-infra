@@ -18,8 +18,8 @@ export class DownloadBudget {
       const count = previous?.hour === hour ? previous.count : 0;
       const unsignedBytes = previous?.day === day ? previous.unsignedBytes : 0;
       const unsignedCount = previous?.hour === hour ? previous.unsignedCount : 0;
-      if (anonymous && unsignedBytes + size > 2 * 1024 ** 3) return 86400 - now % 86400;
-      if (anonymous && unsignedCount >= 500) return 3600 - now % 3600;
+      if (anonymous && unsignedBytes + size > 6 * 1024 ** 3) return 86400 - now % 86400;
+      if (anonymous && unsignedCount >= 1500) return 3600 - now % 3600;
       if (bytes + size > (network ? 50 : 10) * 1024 ** 3) return 86400 - now % 86400;
       if (count >= (network ? 30000 : 2000)) return 3600 - now % 3600;
       db.put("usage", {
