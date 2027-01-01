@@ -42,7 +42,11 @@ Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avat
 
 ## Orgs
 
-The name `foo` takes two proofs, shown by one person within an hour:
+There are two kinds of names. No domain starts with `@`, so they never meet, whatever endings domains get (`shared/package-segment.js`).
+
+**`com.foo`** belongs to the owner of foo.com, and its packages are `com.foo.net.http`. It takes that domain alone, shown in the last hour. It does not matter for it whether `foo` is reserved or taken. Only the registered domain counts, not a subdomain. An account cannot stand in for it: on some hosts, accounts can be called `com.foo`. If somebody had the org `foo` before `.foo` became a domain ending, nobody gets `foo.shop`, because its packages would pass for theirs.
+
+**`foo`**, written `@foo` as in `@foo.net.http`, takes two proofs, shown by one person within an hour:
 
 - an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`);
 - either a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` or a code mailed to its administrator (`accounts/src/domains.js`), or the name `foo` on a second of these hosts. Subdomains such as foo.github.io do not count, and neither do two domains.

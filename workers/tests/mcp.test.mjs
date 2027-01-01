@@ -286,6 +286,8 @@ test("a file that cannot be read does not keep a package out", async () => {
 test("names are read in every spelling, and ids fit into the index", async () => {
   assert.deepEqual(parseName("@a.b.c"), { org: "a", name: "b.c" });
   assert.deepEqual(parseName(" a/b.c "), { org: "a", name: "b.c" });
+  for (const same of ["a.b.c", "@a/b.c"]) assert.deepEqual(parseName(same), { org: "a", name: "b.c" }, same);
+  for (const same of ["com.a.b.c", "com.a/b.c", "@com.a/b.c"]) assert.deepEqual(parseName(same), { org: "com.a", name: "b.c" }, same);
   assert.deepEqual(parseName("acme/old-one"), { org: "acme", name: "old-one" });
   for (const wrong of ["", "a", "@a.b.c.d", "a/../b", "A/b", "npm/left-pad"]) assert.equal(parseName(wrong), null, wrong);
   assert.equal((await vectorId("a".repeat(64), "b".repeat(129))).length, 64);

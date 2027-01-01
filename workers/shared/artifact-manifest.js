@@ -20,6 +20,7 @@ import { Readable } from "node:stream";
 import { createGunzip, inflateRawSync } from "node:zlib";
 
 import { parse } from "../node_modules/smol-toml/dist/index.js";
+import { parsePackageName } from "./package-segment.js";
 
 const LEGACY = ".ores.pkg.toml";
 /** The manifests of what can be published, with the kind that each stands for. */
@@ -28,7 +29,6 @@ const APPS = new Set([".atto.toml", ".atto.app.toml"]);
 const DEPENDENCY_FIELDS = new Set(["version", "path", "source", "npm"]);
 const EXACT = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const LEVEL = "[a-z0-9][a-z0-9_-]{0,63}";
-const ZED_NAME = new RegExp(`^@${LEVEL}\\.${LEVEL}\\.${LEVEL}$`);
 /** Other registries may have dots in a name. Such a part is in quotes. */
 const PART = `(${LEVEL}|'${LEVEL}(\\.${LEVEL})+')`;
 const FOREIGN_NAME = new RegExp(`^@${PART}\\.${PART}\\.${PART}$`);
@@ -92,8 +92,8 @@ function checkDependencies(file, dependencies, fullName) {
     if (unknown !== undefined) throw new Refused(`${file}: the dependency ${name} has the unknown field ${unknown}`);
     const odd = Object.keys(wanted).find((field) => field !== "version" && typeof wanted[field] !== "string");
     if (odd !== undefined) throw new Refused(`${file}: ${odd} of the dependency ${name} has to be a string`);
-    const pattern = (wanted.source ?? "zed") === "zed" ? ZED_NAME : FOREIGN_NAME;
-    if (!pattern.test(name)) throw new Refused(`${file}: ${name} is not a package name; write @org.project.package`);
+    const known = (wanted.source ?? "zed") === "zed" ? parsePackageName(name) !== null : FOREIGN_NAME.test(name);
+    if (!known) throw new Refused(`${file}: ${name} is not a package name; write @org.project.package, or com.example.project.package for a domain`);
     if (name === fullName) throw new Refused(`${file}: a package cannot depend on itself`);
     if (typeof wanted.version !== "string" || !EXACT.test(wanted.version)) {
       throw new Refused(`${file}: ${name} needs an exact version such as "1.4.2"; only an app may use a range or a path alone`);
@@ -106,7 +106,7 @@ function checkName(document, fullName) {
     const name = document[table]?.name;
     if (name === undefined) continue;
     // Older two-level packages have a plain name there.
-    const plain = typeof name === "string" && /^[^@./'"]+$/.test(name) && !fullName.startsWith("@");
+    const plain = typeof name === "string" && /^[^@./'"]+$/.test(name) && fullName.includes("/");
     if (name !== fullName && !plain) {
       throw new Refused("the Atto manifest in the archive has the name of another package");
     }

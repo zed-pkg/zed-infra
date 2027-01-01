@@ -156,21 +156,21 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
   { name: "list_packages", pattern: /^\/v1\/packages$/, methods: ["GET", "HEAD"] },
   {
     name: "get_package",
-    pattern: /^\/v1\/packages\/([a-z0-9_-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))$/,
+    pattern: /^\/v1\/packages\/([a-z0-9._-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))$/,
     methods: ["GET", "HEAD"],
     fallback: true,
   },
   {
     name: "version",
     pattern:
-      /^\/v1\/packages\/([a-z0-9_-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})$/,
+      /^\/v1\/packages\/([a-z0-9._-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})$/,
     methods: ["GET", "HEAD", "PUT"],
     fallback: true,
   },
   {
     name: "yank",
     pattern:
-      /^\/v1\/packages\/([a-z0-9_-]+)\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)?)\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})\/yank$/,
+      /^\/v1\/packages\/([a-z0-9._-]+)\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)?)\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})\/yank$/,
     methods: ["POST"],
   },
   {
@@ -311,7 +311,7 @@ export function parseRegistryPath(pathname) {
   if (artifact) return { kind: "get_artifact", sha256: artifact[1] };
 
   const version = path.match(
-    /^\/v1\/packages\/([a-z0-9_-]+)\/([^/]+)\/versions\/([^/]+)$/,
+    /^\/v1\/packages\/([a-z0-9._-]+)\/([^/]+)\/versions\/([^/]+)$/,
   );
   if (
     version &&
@@ -326,7 +326,7 @@ export function parseRegistryPath(pathname) {
     };
   }
 
-  const pkg = path.match(/^\/v1\/packages\/([a-z0-9_-]+)\/([^/]+)$/);
+  const pkg = path.match(/^\/v1\/packages\/([a-z0-9._-]+)\/([^/]+)$/);
   if (pkg && isPackageRoute(pkg[1], pkg[2])) {
     return { kind: "get_package", org: pkg[1], name: pkg[2] };
   }

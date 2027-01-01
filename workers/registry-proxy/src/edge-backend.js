@@ -12,9 +12,11 @@ import { overReadLimit } from "../../shared/read-limit.js";
 import { claimOrg, listChanges, searchPackages } from "../../shared/registry-db.js";
 
 const MAX_ORG_PAGES = 20;
-const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_has_packages: 409, org_taken: 409, org_unproven: 403, too_many_orgs: 429 };
+const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_has_packages: 409, org_taken: 409, ending_taken: 409, org_unproven: 403, domain_unproven: 403, too_many_orgs: 429 };
 const CLAIM_DETAIL = {
-  invalid_org: "an org is 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit",
+  invalid_org:
+    "an org is 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit, " +
+    "or a domain with its ending first, such as `com.acme` for acme.com",
   org_reserved:
     "this name is reserved, so nobody can claim it without a code. If it is your company's or project's own name, " +
     `ask for a code by email or Google Chat: ${OPERATOR_CONTACT}. Write from an address at its own domain`,
@@ -22,6 +24,8 @@ const CLAIM_DETAIL = {
     "this org has packages from before accounts existed, so nobody can claim it. " +
     "If they are yours, ask for it at https://github.com/zed-pkg/zed-infra/issues",
   org_taken: "this org exists already. Ask one of its owners, or choose another name",
+  ending_taken: "this org had its name before it became a domain ending, so names under it cannot be claimed",
+  domain_unproven: "only the owner of this domain can claim it. Show it at https://app.zpkg.net/orgs, then claim within an hour",
   org_unproven:
     "a name takes two proofs: an account or organization of that name on GitHub, GitLab or Bitbucket, and either a domain of that name with any ending or the name on a second of these hosts. " +
     "Show both at https://app.zpkg.net/orgs, then claim within an hour",

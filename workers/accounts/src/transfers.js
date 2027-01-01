@@ -1,6 +1,6 @@
 /** Handing an org to somebody else, on app.zpkg.net. The rules are in shared/org-transfers.js. */
 
-import { isLevel } from "../../shared/package-segment.js";
+import { isOrg } from "../../shared/package-segment.js";
 import { approveTransfer, endTransfer, offerOf, startTransfer, transferFor, transfersOf } from "../../shared/org-transfers.js";
 import { githubPerson } from "./github.js";
 import { problem, redirect } from "./pages.js";
@@ -33,14 +33,14 @@ export async function show({ env, user, params, recent }) {
 /** Step 1: whom? */
 export async function name({ env, url, user, recent }) {
   const org = url.searchParams.get("org");
-  const offer = isLevel(org) && (await offerOf(env.DB, user.id, org));
+  const offer = isOrg(org) && (await offerOf(env.DB, user.id, org));
   return offer ? namePage(user, offer, await recent()) : refused(user, "not_an_owner", "/orgs", 403);
 }
 
 /** Step 2: show who that is and what they get. Changes nothing. */
 export async function confirm({ env, form, user }) {
   const org = form?.get("org");
-  const offer = isLevel(org) && (await offerOf(env.DB, user.id, org));
+  const offer = isOrg(org) && (await offerOf(env.DB, user.id, org));
   if (!offer) return refused(user, "not_an_owner", "/orgs", 403);
   const person = await githubPerson(env, String(form.get("login") ?? "").trim().replace(/^@/, ""));
   return person ? confirmPage(user, offer, person) : unknownPerson(user, org);
@@ -50,7 +50,7 @@ export async function confirm({ env, form, user }) {
 export async function start({ env, form, user, recent }) {
   if (!(await recent())) return signInAgain(user);
   const org = form?.get("org");
-  if (!isLevel(org)) return refused(user, "not_an_owner", "/orgs", 403);
+  if (!isOrg(org)) return refused(user, "not_an_owner", "/orgs", 403);
   const person = await githubPerson(env, form.get("login") ?? "");
   if (!person || String(person.id) !== form.get("id")) return unknownPerson(user, org);
   const result = await startTransfer(env.DB, user.id, org, { provider: "github", subject: String(person.id), login: person.login });
