@@ -129,23 +129,29 @@ test("the most serious comes first, and a flood is cut short", async () => {
   assert.deepEqual([found.level, found.findings[0].rule, found.findings.length], ["high", "crypto-miner", 11]);
 });
 
+/** Work in ms. Not time on the clock, which also passes while a busy machine does something else. */
+const worked = () => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+};
+
 test("files made to keep the scan busy do not", () => {
   const size = MAX_LOOK_BYTES;
   for (const piece of ["\u202e", "sk-", "curl ", "_0x1234 ", "-----BEGIN ", "iwr ", "base64 -d", "a.", "~/.ssh/id_rsa\n", "eval(", "xoxb-123456789-", "aws_secret_access_key ="]) {
     const data = bytes(piece.repeat(Math.ceil(size / piece.length))).subarray(0, size);
-    const start = performance.now();
+    const start = worked();
     scanFile("a.js", data);
-    const took = performance.now() - start;
+    const took = worked() - start;
     assert.ok(took < 4000, `${JSON.stringify(piece)} took ${Math.round(took)} ms`);
   }
 });
 
 test("a small archive that unpacks to very much is not unpacked to its end", async () => {
   for (const length of [MAX_LOOK_BYTES, MAX_LOOK_BYTES + 1]) {
-    const start = performance.now();
+    const start = worked();
     const found = await scanArchive(zip("pkg/a.txt", "a".repeat(length), { copies: 60_000 }), ROUTE);
     assert.deepEqual([found.problem, found.complete], [null, false]);
-    assert.ok(performance.now() - start < 8000, String(length));
+    assert.ok(worked() - start < 8000, String(length));
   }
 });
 

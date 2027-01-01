@@ -32,8 +32,10 @@ import {
   verifiedEmails,
 } from "../../shared/registry-db.js";
 import { authenticatorOf } from "../../shared/second-factor.js";
+import { primaryEmail } from "../../shared/account-emails.js";
 import { AVATARS } from "./avatar.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
+import { canMail } from "./emails.js";
 import { whoCookie } from "./last-sign-in.js";
 import { accountPage, choosePage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providerName, providersFor } from "./providers.js";
@@ -144,8 +146,12 @@ export async function connect({ env, form, user, recent }) {
 export async function account({ env, url, user }) {
   const from = Number(url.searchParams.get("pictures") ?? 0);
   const first = Number.isInteger(from) && from >= 0 && from < AVATARS ? from : 0;
-  const [identities, authenticator] = await Promise.all([identitiesOf(env.DB, user.id), authenticatorOf(env.DB, user.id)]);
-  return accountPage(user, identities, providersFor(env, "person"), first, authenticator);
+  const [identities, authenticator, primary] = await Promise.all([
+    identitiesOf(env.DB, user.id),
+    authenticatorOf(env.DB, user.id),
+    primaryEmail(env.DB, user.id),
+  ]);
+  return accountPage(user, identities, providersFor(env, "person"), { firstAvatar: first, authenticator, primary, canMail: canMail(env) });
 }
 
 export async function pickAvatar({ env, form, user }) {

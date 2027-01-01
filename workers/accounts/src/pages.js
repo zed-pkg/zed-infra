@@ -6,6 +6,7 @@ import { icon } from "./icons.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
+import { EMAIL_PROVIDER } from "../../shared/account-emails.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { providerName } from "./providers.js";
 import { scanSection } from "./scan-section.js";
@@ -153,20 +154,42 @@ export function choosePage({ login }, emails, service, accounts, limit) {
   );
 }
 
-/** Each address once, the main one of the oldest sign-in first, with the services that know it. */
-function addressesOf(identities) {
+/** Each address once, as `[email, services]`. First the chosen one, or the main one of the oldest sign-in. */
+function addressesOf(identities, primary) {
   const found = new Map();
   const all = identities.flatMap(({ provider, emails }) => emails.map((email) => ({ ...email, provider })));
   for (const { email, provider } of [...all.filter(({ main }) => main), ...all.filter(({ main }) => !main)]) {
-    found.set(email, (found.get(email) ?? new Set()).add(providerName(provider)));
+    found.set(email, (found.get(email) ?? new Set()).add(provider === EMAIL_PROVIDER ? "added by you" : providerName(provider)));
   }
-  return [...found].map(([email, services]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...services].join(", "))}</span>`);
+  return [...found].sort(([a], [b]) => Number(b === primary) - Number(a === primary));
 }
 
-export function accountPage(user, identities, providers, firstAvatar, authenticator) {
-  const [primary, ...others] = addressesOf(identities);
+const addressHtml = ([email, services]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...services].join(", "))}</span>`;
+
+/** Adding an address, and choosing the main one of several. */
+function emailsPart([, ...others], hasApp, canMail) {
+  const choose = others.length && hasApp
+    ? `<h3>Change your primary email</h3>
+       <form method="post" action="/account/emails/primary"><label>New primary email <select name="email">${others
+        .map(([email]) => `<option>${escape(email)}</option>`)
+        .join("")}</select></label><label>Code from your authenticator app <input class="code" name="code" required inputmode="numeric"
+        autocomplete="one-time-code" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" title="Six digits"></label><button>Make it the primary email</button></form>`
+    : "";
+  const add = canMail
+    ? `<form method="post" action="/account/emails"><label>Add another address <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+         <button>Send a code to it</button></form>`
+    : `<p class="note">Adding an address with a code is not available yet. You can add a service below that has verified it.</p>`;
+  return `<h2 id="emails">Your email addresses</h2>
+     <p>A sign-in with any service that has verified one of these addresses can open this account, after the code from your authenticator app.</p>${add}${choose}`;
+}
+
+/** `primary` is the address that the person chose, or null, and `canMail` says whether we can send codes. */
+export function accountPage(user, identities, providers, { firstAvatar, authenticator, primary, canMail }) {
+  const addresses = addressesOf(identities, primary);
+  const [first, ...others] = addresses.map(addressHtml);
+  const services = identities.filter(({ provider }) => provider !== EMAIL_PROVIDER);
   const unseen = identities.filter(({ emails }) => emails.length === 0).map(({ provider }) => providerName(provider));
-  const rows = identities.map(
+  const rows = services.map(
     (row) => `<tr><td>${escape(providerName(row.provider))}</td><td>${escape(row.login)}</td>
       <td>${row.added_at === null ? "" : day(row.added_at)}</td></tr>`,
   );
@@ -175,17 +198,17 @@ export function accountPage(user, identities, providers, firstAvatar, authentica
   return page(
     "Your account",
     `<div class="person">${avatar(user, 72)}<div><p><strong>${escape(user.login)}</strong></p>
-       <p>Primary email: ${primary ?? "not known"}</p>
+       <p>Primary email: ${first ?? "not known"}</p>
        ${others.length ? `<p>Other emails:</p><ul>${others.map((one) => `<li>${one}</li>`).join("")}</ul>` : ""}</div></div>
      ${unseen.length ? `<p class="notice">We have no verified email address from ${escape([...new Set(unseen)].join(", "))}. If you have one there, it appears here after your next sign-in with that service.</p>` : ""}
      <p><a href="/login?to=account">Switch to another account</a> or <a href="/signup?other=yes">create another one</a>.</p>
+     ${emailsPart(addresses, Boolean(authenticator), canMail)}
      <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
        .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)
        .join("")}</form><p><a href="/account?pictures=${next}#picture">Show others</a></p>
      ${authenticator ? authenticatorPart(authenticator) : ""}
      <h2>You can sign in with</h2>${table(["Service", "Name there", "Since"], rows)}
-     <p>A sign-in with another service can open this account too when that service has verified one of these email addresses.
-       If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
+     <p>If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
      ${providers.length ? "<h2>Add another</h2><p>For example if you have another email address there. One sign-in can belong to several accounts.</p>" : ""}
      <ul class="buttons providers">${providers
        .map(({ key, name }) => `<li><form method="post" action="/account/connect">${hidden({ with: key })}<button class="button">${icon(key)}Add ${escape(name)}</button></form></li>`)
