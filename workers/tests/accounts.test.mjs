@@ -37,7 +37,6 @@ const givenBack = [];
 /** What each `/owner/repo` says in its verification file. */
 const controlFiles = new Map();
 /** GitHub accounts that can be looked up by name. */
-const people = new Map();
 /** Runs once, while an upload waits for the repository check. */
 let duringUpload = null;
 
@@ -129,11 +128,6 @@ before(async () => {
         const from = (Number(url.searchParams.get("page")) - 1) * 100;
         return Response.json(memberships.slice(from, from + 100));
       }
-      if (url.hostname === "api.github.com" && url.pathname.startsWith("/users/")) {
-        assert.equal(request.headers.get("authorization"), `Basic ${btoa("id:secret")}`);
-        const found = people.get(url.pathname.slice("/users/".length));
-        return Response.json(found ?? {}, { status: found ? 200 : 404 });
-      }
       const what = url.href.match(/^https:\/\/api\.github\.com\/applications\/id\/(token|grant)$/)?.[1];
       if (what && request.method === "DELETE") {
         assert.equal(request.headers.get("authorization"), `Basic ${btoa("id:secret")}`);
@@ -158,6 +152,7 @@ before(async () => {
           name: "registry",
           modules: modules("registry-proxy/src/entry.js"),
           r2Buckets: { ARTIFACTS: "artifacts" },
+          durableObjects: { ORG_LOCK: { className: "OrgLock", useSQLite: true } },
           serviceBindings: { SEARCH: { name: "mcp", entrypoint: "finder" } },
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: { EDGE_PUBLISH_ENABLED: "true", EDGE_PUBLISH_TOKEN: OPERATOR, REGISTRY_BACKEND: "edge", ORIGIN_URL: "" },
@@ -166,6 +161,7 @@ before(async () => {
           ...shared,
           name: "accounts",
           modules: modules("accounts/src/index.js"),
+          durableObjects: { ORG_LOCK: { className: "OrgLock", scriptName: "registry", useSQLite: true } },
           serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" }, SEARCH: { name: "mcp", entrypoint: "finder" }, EMAIL: { name: "mail", entrypoint: "Mail" } },
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: {
@@ -3038,33 +3034,32 @@ test("an org is handed to another person on the website", async () => {
   assert.equal((await claim(await tokenFor(seller), "seller")).status, 201);
   assert.equal((await publish(await tokenFor(seller), "seller", "net.http")).status, 201);
   assert.match(await get("/orgs/seller", seller), /transfers\/new\?org=seller/);
-  people.set("buyer", { id: 881, login: "buyer", type: "User" });
-  people.set("some-org", { id: 882, login: "some-org", type: "Organization" });
+  // The other person has an account already, because its username names it.
+  await signIn(881, "buyer");
 
   const text = async (path, cookie, fields) => {
     const response = await post(path, cookie, fields);
     return [response.status, response.headers.get("location") ?? (await response.text())];
   };
-  assert.match((await text("/transfers/check", seller, { org: "seller", login: "some-org" }))[1], /Nobody was found/);
+  assert.match((await text("/transfers/check", seller, { org: "seller", username: "no-such-name" }))[1], /Nobody was found/);
   const stranger = await signIn(883, "stranger");
-  assert.equal((await text("/transfers/check", stranger, { org: "seller", login: "buyer" }))[0], 403);
-  assert.equal((await text("/transfers", stranger, { org: "seller", login: "buyer", id: "881" }))[0], 409);
-  const [, checked] = await text("/transfers/check", seller, { org: "seller", login: "buyer" });
-  assert.match(checked, /GitHub id 881/);
+  assert.equal((await text("/transfers/check", stranger, { org: "seller", username: "@Buyer" }))[0], 403);
+  assert.equal((await text("/transfers", stranger, { org: "seller", username: "buyer" }))[0], 409);
+  const [, checked] = await text("/transfers/check", seller, { org: "seller", username: "@Buyer" });
+  assert.match(checked, /<svg class="avatar"[^]*<strong>buyer<[^]*name="username" value="buyer"/);
   assert.match(checked, /net\.http/);
-  assert.match((await text("/transfers", seller, { org: "seller", login: "buyer", id: "999" }))[1], /Nobody was found/, "the name moved meanwhile");
   await age("seller");
-  assert.equal((await text("/transfers", seller, { org: "seller", login: "buyer", id: "881" }))[0], 403, "an old session is not enough");
+  assert.equal((await text("/transfers", seller, { org: "seller", username: "buyer" }))[0], 403, "an old session is not enough");
 
   const again = await signIn(880, "seller");
-  const [started, path] = await text("/transfers", again, { org: "seller", login: "buyer", id: "881" });
+  const [started, path] = await text("/transfers", again, { org: "seller", username: "buyer" });
   assert.equal(started, 303);
   assert.match(path, /^\/transfers\/[0-9a-f-]{36}$/);
   const id = path.split("/").at(-1);
   assert.match(await get("/", again), /is offered to/);
   assert.match(await get(path, stranger), /meant for somebody else/);
 
-  // The buyer signs in here for the first time, and proves the name after the account moved to them.
+  // The buyer proves the name after the account at GitHub moved to them.
   const buyer = await signIn(881, "buyer", { to: "transfers" });
   await tokenFor(buyer, { name: "buyer <laptop>" });
   assert.match(await get("/", buyer), /seller wants to hand/);
@@ -3084,6 +3079,26 @@ test("an org is handed to another person on the website", async () => {
   await schedule();
   assert.match(await get("/orgs/seller", again), /Hand this organization/, "still the seller's");
   await db.prepare("UPDATE org_transfers SET finish_at = unixepoch() WHERE id = ?").bind(id).run();
+
+  // It is due, but somebody is publishing. And while it changes hands, nobody publishes.
+  const locks = await mf.getDurableObjectNamespace("ORG_LOCK", "registry");
+  const lock = (action, kind) =>
+    locks.get(locks.idFromName("seller")).fetch("https://org-lock/", { method: "POST", body: JSON.stringify({ action, kind, id: "test" }) });
+  await lock("acquire", "shared");
+  const token = await tokenFor(again);
+  assert.equal((await publish(token, "seller", "net.http", "1.0.5")).status, 201, "publishes do not wait for each other");
+  await schedule();
+  assert.match(await get("/orgs/seller", again), /Hand this organization/, "not in the middle of a publish");
+  await lock("release", "shared");
+  await lock("acquire", "exclusive");
+  const [busy, yank] = await Promise.all([
+    publish(token, "seller", "net.http", "1.0.6"),
+    call("registry", `${REGISTRY}/v1/packages/seller/net.http/versions/1.0.0/yank`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: '{"yanked":true}' }),
+  ]);
+  assert.deepEqual(await status(busy), [503, "org_busy"]);
+  assert.deepEqual(await status(yank), [503, "org_busy"]);
+  assert.equal(await db.prepare("SELECT 1 FROM versions WHERE org = 'seller' AND version = '1.0.6'").first(), null);
+  await lock("release", "exclusive");
   await schedule();
   assert.doesNotMatch(await get("/orgs/seller", again), /<h2>Members|zpkg-verify/, "the seller sees what anybody sees");
   assert.match(await get("/orgs/seller", buyer), /took over the organization/);
@@ -3099,10 +3114,9 @@ test("an org is handed to another person on the website", async () => {
 test("either person can stop a transfer from an old session", async () => {
   const owner = await signIn(890, "keeper");
   assert.equal((await claim(await tokenFor(owner), "keeper")).status, 201);
-  people.set("taker", { id: 891, login: "taker", type: "User" });
-  const { headers } = await post("/transfers", owner, { org: "keeper", login: "taker", id: "891" });
-  const id = headers.get("location").split("/").at(-1);
   const taker = await signIn(891, "taker");
+  const { headers } = await post("/transfers", owner, { org: "keeper", username: "taker" });
+  const id = headers.get("location").split("/").at(-1);
   const page = async () => (await call("app", `${SITE}/transfers/${id}`, { headers: { cookie: taker } })).text();
   assert.doesNotMatch(await page(), /can no longer hand/);
   await db.prepare("UPDATE org_members SET role = 'publisher' WHERE org = 'keeper'").run();

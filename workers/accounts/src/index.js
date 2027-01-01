@@ -32,6 +32,7 @@ import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { isOperator } from "../../shared/org-codes.js";
 import { orgKeys } from "../../shared/org-keys.js";
+import { withOrgLock } from "../../shared/org-lock.js";
 import * as cli from "./cli.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
@@ -96,7 +97,8 @@ export default {
 
   async scheduled(event, env) {
     if (!transfersOn(env)) return holdTransfers(env.DB);
-    console.log(`${await finishTransfers(env.DB)} orgs changed hands`);
+    const locked = (org, work) => withOrgLock(env, org, "exclusive", work);
+    console.log(`${await finishTransfers(env.DB, locked)} orgs changed hands`);
   },
 };
 
