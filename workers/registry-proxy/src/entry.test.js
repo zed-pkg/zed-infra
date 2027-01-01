@@ -100,3 +100,25 @@ test("one address has a budget for installs, and a broken counter stops nobody",
   });
   assert.equal((await worker.fetch(request(path, from("203.0.113.7")), broken)).status, 404);
 });
+
+test("the gateway to other registries counts towards the same budget", async () => {
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response("v0.1.0", { headers: { "content-type": "text/plain" } });
+  };
+  const path = `/v1/native/go-proxy?url=${encodeURIComponent("https://proxy.golang.org/golang.org/x/text/@v/list")}`;
+  const from = { headers: { "cf-connecting-ip": "203.0.113.7" } };
+  const limited = (success) => ({ INSTALL_LIMIT: { limit: async ({ key }) => ({ success: success && key === "203.0.113.7" }) } });
+
+  const refused = await worker.fetch(request(path, from), limited(false));
+  assert.equal(refused.status, 429);
+  assert.equal(refused.headers.get("retry-after"), "60");
+  assert.equal(calls, 0, "nothing is asked upstream");
+
+  const answered = await worker.fetch(request(path, from), limited(true));
+  assert.equal(answered.status, 200);
+  assert.equal(await answered.text(), "v0.1.0");
+  assert.equal(answered.headers.get("x-zed-edge"), "registry");
+  assert.equal(calls, 1);
+});
