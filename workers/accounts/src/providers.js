@@ -4,7 +4,8 @@
  * Each one is off until its client id (a variable) and secret are set.
  *
  * - `person(token)` says who signed in, for `signIn` in registry-db.js. Null
- *   when the service did not say.
+ *   when the service did not say. `email` is the main address, and `moreEmails`
+ *   are all that the service has verified, where it can have several.
  * - `owned(token)` lists the accounts there that this person controls, as
  *   `{ subject, account }`. Only these can prove an org name. Null when the
  *   service did not say.
@@ -30,7 +31,7 @@ const github = {
   async person(token) {
     const [profile, emails] = await Promise.all([
       askJson("https://api.github.com/user", bearer(token)),
-      askJson("https://api.github.com/user/emails", bearer(token)),
+      askJson("https://api.github.com/user/emails?per_page=100", bearer(token)),
     ]);
     // Without the list we could not know that this person has an account already.
     if (!isAccount(profile) || !Array.isArray(emails)) return null;
@@ -41,6 +42,8 @@ const github = {
       login: profile.login,
       account: profile.login,
       ...address(main?.email, main !== undefined),
+      // GitHub's own forwarding addresses say nothing about a person elsewhere.
+      moreEmails: emails.filter((email) => email?.verified === true && !/@users\.noreply\.github\.com$/i.test(email.email)).map(({ email }) => email),
     };
   },
 
@@ -188,6 +191,7 @@ const bitbucket = {
       subject,
       login: shownName(profile.display_name, "Bitbucket"),
       ...address(main?.email, main !== undefined),
+      moreEmails: emails.values.filter((email) => email?.is_confirmed === true).map(({ email }) => email),
     };
   },
 

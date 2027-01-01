@@ -19,6 +19,8 @@ export const PROOF_SECONDS = 3600;
 export const MAX_TOKEN_DAYS = 365;
 export const MAX_ACTIVE_TOKENS = 50;
 export const MAX_ORGS_PER_USER = 10;
+/** How many accounts one sign-in may open before it cannot create more. */
+export const MAX_ACCOUNTS = 5;
 const HOUR = 3600;
 const DAY = 24 * HOUR;
 const WEEK = 7 * DAY;
@@ -68,86 +70,139 @@ function audit(db, now, actor, action, org, subject) {
     .bind(now, actor, action, org, subject);
 }
 
-/** An address as its hash. Anybody can guess addresses and hash them too, so this only keeps them out of sight. */
-const emailHash = (email) => (email ? sha256Text(email.trim().toLowerCase()) : null);
-/** The hash of this person's address. A kept sign-up has only that. */
-const addressOf = async ({ email = null, emailSha256 = null }) => emailSha256 ?? emailHash(email);
+const plain = (email) => email.trim().toLowerCase();
 
-/** SQL for accounts that were never used for anything. `user` is SQL for an id. */
-const isUnused = (user) =>
-  `NOT EXISTS (SELECT 1 FROM org_members WHERE user_id = ${user})
-   AND NOT EXISTS (SELECT 1 FROM orgs WHERE created_by = ${user})
-   AND NOT EXISTS (SELECT 1 FROM tokens WHERE user_id = ${user})
-   AND NOT EXISTS (SELECT 1 FROM versions WHERE published_by = ${user})
-   AND NOT EXISTS (SELECT 1 FROM packages WHERE created_by = ${user})
-   AND NOT EXISTS (SELECT 1 FROM uploads WHERE user_id = ${user})
-   AND NOT EXISTS (SELECT 1 FROM org_transfers WHERE ${user} IN (started_by, to_user))`;
+/** The addresses that the provider has verified, the main one first. */
+function verifiedEmails({ email, emailVerified, moreEmails = [] }) {
+  const all = [...(email && emailVerified ? [email] : []), ...moreEmails];
+  return [...new Set(all.filter((one) => typeof one === "string" && one.includes("@")).map(plain))];
+}
+
+/**
+ * SQL for the ids of accounts that have one of these addresses: `emails` is a
+ * JSON list, and `hashes` has the same ones for sign-ins from before 0011.
+ */
+const withEmail = (emails, hashes) =>
+  `SELECT i.user_id FROM identity_emails e JOIN identities i ON i.provider = e.provider AND i.subject = e.subject
+   WHERE e.email IN (SELECT value FROM json_each(${emails}))
+   UNION SELECT user_id FROM identities WHERE email_sha256 IN (SELECT value FROM json_each(${hashes}))`;
+
+const hashesOf = async (emails) => JSON.stringify(await Promise.all(emails.map(sha256Text)));
+
+/**
+ * SQL for the ids of all accounts of the person behind `user`, which is SQL
+ * too: those that share a sign-in or a verified address with it.
+ */
+const samePerson = (user) =>
+  `SELECT ${user}
+   UNION SELECT other.user_id FROM identities mine
+     JOIN identities other ON other.provider = mine.provider AND other.subject = mine.subject WHERE mine.user_id = ${user}
+   UNION SELECT other.user_id FROM identities mine
+     JOIN identity_emails a ON a.provider = mine.provider AND a.subject = mine.subject
+     JOIN identity_emails b ON b.email = a.email
+     JOIN identities other ON other.provider = b.provider AND other.subject = b.subject WHERE mine.user_id = ${user}`;
+
+/**
+ * The accounts that this sign-in may open, the oldest first: those it has
+ * opened before (`own`), and those with one of its addresses. That needs an
+ * address which the provider has verified, because otherwise anybody could
+ * write somebody else's into a new profile and get their packages.
+ *
+ * `disabled` says that one of them is switched off. Then only those opened
+ * before are left, because another provider is no way around that.
+ */
+export async function accountsFor(db, person) {
+  const emails = verifiedEmails(person);
+  const { results } = await db
+    .prepare(
+      `SELECT u.id, u.login, u.avatar, u.created_at, u.disabled_at,
+         EXISTS (SELECT 1 FROM identities WHERE user_id = u.id AND provider = ?1 AND subject = ?2) AS own
+       FROM users u WHERE u.id IN (
+         SELECT user_id FROM identities WHERE provider = ?1 AND subject = ?2 UNION ${withEmail("?3", "?4")})
+       ORDER BY u.created_at, u.id`,
+    )
+    .bind(person.provider, person.subject, JSON.stringify(emails), await hashesOf(emails))
+    .all();
+  const disabled = results.some((user) => user.disabled_at !== null);
+  return { disabled, accounts: results.filter((user) => user.disabled_at === null && (user.own || !disabled)) };
+}
+
+/** Somebody here uses this address, and the provider does not say that it has verified it. */
+async function isKnownEmail(db, { email, emailVerified }) {
+  if (!email || emailVerified) return false;
+  const found = await db.prepare(`${withEmail("?1", "?2")} LIMIT 1`).bind(JSON.stringify([plain(email)]), await hashesOf([plain(email)])).first();
+  return found !== null;
+}
 
 /**
  * Sign in with what a provider says about a person: `subject` is its permanent
  * id, `login` the name to show, `account` the name it gives them there if that
- * can prove an org name, and `email` an address. Returns `{ userId }`, or
- * `{ error }`: "disabled", "known_email", or "no_account" for somebody new when
- * `create` is false.
- *
- * Sign-ins with the same address are one account. That needs an address which
- * the provider has verified (`emailVerified`), because otherwise anybody could
- * write somebody else's address into a new profile and get their packages.
+ * can prove an org name, and `email` and `moreEmails` are addresses. Returns
+ * `{ userId }`, or `{ error }`: "disabled", "known_email", "choose" when it may
+ * open more than one account, or "no_account" for somebody new when `create`
+ * is false.
  */
 export async function signIn(db, person, { create = true, now = unixNow() } = {}) {
-  const { provider, subject, login } = person;
-  const email = await addressOf(person);
-  let user = await userOf(db, provider, subject);
-  if (!user && email) {
-    // An account that is switched off comes first: another provider is no way around that.
-    user = await db
-      .prepare(
-        `SELECT u.id, u.disabled_at FROM identities i JOIN users u ON u.id = i.user_id
-         WHERE i.email_sha256 = ? ORDER BY u.disabled_at IS NULL, u.created_at, u.id LIMIT 1`,
-      )
-      .bind(email)
-      .first();
-    if (user && !person.emailVerified) return { error: "known_email" };
-    if (user && user.disabled_at === null) await addIdentity(db, user.id, person, now);
-  }
-  if (!user && !create) return { error: "no_account" };
-  if (!user) {
-    const id = crypto.randomUUID();
-    try {
-      await db.batch([
-        db.prepare("INSERT INTO users (id, login, created_at) VALUES (?, ?, ?)").bind(id, login, now),
-        db
-          .prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(provider, subject, id, login, now),
-        audit(db, now, id, "user.create", null, `${provider}:${subject}`),
-      ]);
-    } catch (error) {
-      // Two first sign-ins raced. The batch is one transaction, so the loser
-      // left nothing behind and the winner's row is there to read.
-      user = await userOf(db, provider, subject);
-      if (!user) throw error;
-    }
-    user ??= { id, disabled_at: null };
-  }
-  if (user.disabled_at !== null) return { error: "disabled" };
-  await refresh(db, user.id, person, now);
-  return { userId: user.id };
+  const { accounts, disabled } = await accountsFor(db, person);
+  if (accounts.length > 1) return { error: "choose" };
+  if (accounts.length === 1) return openAccount(db, person, accounts[0].id, now);
+  if (disabled) return { error: "disabled" };
+  if (await isKnownEmail(db, person)) return { error: "known_email" };
+  return create ? createAccount(db, person, now) : { error: "no_account" };
 }
 
-/** Keep what a provider says about somebody new. Only this secret finds it again. */
-export async function keepSignup(db, { email, ...person }, now = unixNow()) {
+/** Sign in to one of the accounts in `accountsFor`. */
+export async function openAccount(db, person, userId, now = unixNow()) {
+  const chosen = (await accountsFor(db, person)).accounts.find(({ id }) => id === userId);
+  if (!chosen) return { error: "no_account" };
+  if (!chosen.own) await addIdentity(db, userId, person, now);
+  await refresh(db, userId, person, now);
+  return { userId };
+}
+
+/** A new account, also for somebody who has one already. */
+export async function createAccount(db, person, now = unixNow()) {
+  const { provider, subject, login } = person;
+  const { accounts, disabled } = await accountsFor(db, person);
+  if (disabled) return { error: "disabled" };
+  if (accounts.length >= MAX_ACCOUNTS) return { error: "too_many_accounts" };
+  const id = crypto.randomUUID();
+  const [created] = await db.batch([
+    // Two clicks at the same time create one account.
+    db
+      .prepare(
+        `INSERT INTO users (id, login, created_at) SELECT ?1, ?2, ?3
+         WHERE (SELECT count(*) FROM identities WHERE provider = ?4 AND subject = ?5) = ?6`,
+      )
+      .bind(id, login, now, provider, subject, accounts.filter(({ own }) => own).length),
+    db
+      .prepare(
+        `INSERT INTO identities (provider, subject, user_id, login, added_at)
+         SELECT ?1, ?2, id, login, created_at FROM users WHERE id = ?3`,
+      )
+      .bind(provider, subject, id),
+    db
+      .prepare("INSERT INTO audit_log (at, actor, action, org, subject) SELECT created_at, id, 'user.create', NULL, ?2 FROM users WHERE id = ?1")
+      .bind(id, `${provider}:${subject}`),
+  ]);
+  if (created.meta.changes === 0) return signIn(db, person, { now });
+  await refresh(db, id, person, now);
+  return { userId: id };
+}
+
+/** Keep what a provider says about somebody who has to decide something first. Only this secret finds it again. */
+export async function keepSignup(db, person, now = unixNow()) {
   const secret = randomSecret();
-  const kept = JSON.stringify({ ...person, emailSha256: await emailHash(email) });
   await db.batch([
     db.prepare("DELETE FROM signups WHERE expires_at <= ?").bind(now),
     db
       .prepare("INSERT INTO signups (token_sha256, person, expires_at) VALUES (?, ?, ?)")
-      .bind(await sha256Text(secret), kept, now + SIGNUP_SECONDS),
+      .bind(await sha256Text(secret), JSON.stringify(person), now + SIGNUP_SECONDS),
   ]);
   return secret;
 }
 
-/** The person for `signIn`, or null when the secret is wrong or too old. */
+/** The person again, or null when the secret is wrong or too old. */
 export async function findSignup(db, secret, now = unixNow()) {
   if (!secret) return null;
   const row = await db
@@ -157,32 +212,22 @@ export async function findSignup(db, secret, now = unixNow()) {
   return row && JSON.parse(row.person);
 }
 
+/** False when it had ended already. */
 export async function endSignup(db, secret) {
-  await db.prepare("DELETE FROM signups WHERE token_sha256 = ?").bind(await sha256Text(secret)).run();
+  const ended = await db.prepare("DELETE FROM signups WHERE token_sha256 = ?").bind(await sha256Text(secret)).run();
+  return ended.meta.changes > 0;
 }
 
 /**
- * Let a signed-in person use one more provider, whatever its email address.
- * False when it already belongs to another account that is in use.
+ * Let a signed-in person use one more sign-in, whatever its address and
+ * whichever other accounts it opens. False when one of those is switched off.
  */
 export async function connectIdentity(db, userId, person, now = unixNow()) {
-  const { provider, subject } = person;
-  await foldUnused(db, userId, "provider = ?2 AND subject = ?3", provider, subject);
-  if (!(await userOf(db, provider, subject))) await addIdentity(db, userId, person, now);
-  // Read again, because somebody else may have been quicker.
-  if ((await userOf(db, provider, subject)).id !== userId) return false;
+  if ((await accountsFor(db, person)).disabled) return false;
+  await addIdentity(db, userId, person, now);
   await refresh(db, userId, person, now);
   return true;
 }
-
-const userOf = (db, provider, subject) =>
-  db
-    .prepare(
-      `SELECT u.id, u.disabled_at FROM identities i JOIN users u ON u.id = i.user_id
-       WHERE i.provider = ? AND i.subject = ?`,
-    )
-    .bind(provider, subject)
-    .first();
 
 const addIdentity = (db, userId, { provider, subject, login }, now) =>
   db.batch([
@@ -192,10 +237,10 @@ const addIdentity = (db, userId, { provider, subject, login }, now) =>
     audit(db, now, userId, "user.link", null, `${provider}:${subject}`),
   ]);
 
-/** Keep what this sign-in says: names, the address, and the account it proves. */
+/** Keep what this sign-in says: names, the addresses, and the account it proves. */
 async function refresh(db, userId, person, now) {
-  const { provider, subject, login, account = null, emailVerified = false } = person;
-  const hash = emailVerified ? await addressOf(person) : null;
+  const { provider, subject, login, account = null } = person;
+  const emails = verifiedEmails(person);
   await db.batch([
     db.prepare("DELETE FROM account_proofs WHERE expires_at <= ?").bind(now),
     ...(account === null ? [] : [
@@ -211,41 +256,58 @@ async function refresh(db, userId, person, now) {
         )
         .bind(userId, provider, subject, account.toLowerCase(), now + PROOF_SECONDS),
     ]),
-    // The account is shown by the name of one of its sign-ins, and follows that one.
+    // An account is shown by the name of one of its sign-ins, and follows that one.
     db
-      .prepare("UPDATE users SET login = ?1 WHERE id = ?2 AND login = (SELECT login FROM identities WHERE provider = ?3 AND subject = ?4)")
-      .bind(login, userId, provider, subject),
+      .prepare(
+        `UPDATE users SET login = ?1 WHERE EXISTS (SELECT 1 FROM identities i
+           WHERE i.provider = ?2 AND i.subject = ?3 AND i.user_id = users.id AND i.login = users.login)`,
+      )
+      .bind(login, provider, subject),
     db
-      .prepare("UPDATE identities SET login = ?, email_sha256 = ? WHERE provider = ? AND subject = ?")
-      .bind(login, hash, provider, subject),
+      .prepare("UPDATE identities SET login = ?, email_sha256 = NULL WHERE provider = ? AND subject = ?")
+      .bind(login, provider, subject),
+    db.prepare("DELETE FROM identity_emails WHERE provider = ? AND subject = ?").bind(provider, subject),
+    db
+      .prepare("INSERT INTO identity_emails (provider, subject, email, is_main) SELECT ?1, ?2, value, value IS ?4 FROM json_each(?3)")
+      .bind(provider, subject, JSON.stringify(emails), person.email && person.emailVerified ? plain(person.email) : null),
   ]);
-  if (hash) await foldUnused(db, userId, "email_sha256 = ?2", hash);
 }
 
 /**
- * Take over the sign-ins of accounts that `match` finds and that were never
- * used. Somebody who has an account from before addresses were kept may get a
- * second, empty one with another provider; this joins the two.
+ * How this person can sign in, each with its addresses. `emails` is null when
+ * the address is known only as a hash, until the next sign-in with it.
  */
-async function foldUnused(db, userId, match, ...values) {
-  const unused = `SELECT u.id FROM users u WHERE u.id <> ?1 AND u.disabled_at IS NULL
-    AND u.id IN (SELECT user_id FROM identities WHERE ${match}) AND ${isUnused("u.id")}`;
-  await db.batch(
-    [
-      `DELETE FROM sessions WHERE user_id IN (${unused})`,
-      `DELETE FROM account_proofs WHERE user_id IN (${unused})`,
-      `UPDATE identities SET user_id = ?1 WHERE user_id IN (${unused})`,
-    ].map((sql) => db.prepare(sql).bind(userId, ...values)),
-  );
-}
-
-/** How this person can sign in. */
 export async function identitiesOf(db, userId) {
   const { results } = await db
-    .prepare("SELECT provider, login, added_at FROM identities WHERE user_id = ? ORDER BY added_at, provider, subject")
+    .prepare(
+      `SELECT provider, login, added_at, email_sha256 IS NOT NULL AS hashed,
+         (SELECT json_group_array(json_object('email', email, 'main', is_main) ORDER BY is_main DESC, email) FROM identity_emails e
+          WHERE e.provider = i.provider AND e.subject = i.subject) AS emails
+       FROM identities i WHERE user_id = ? ORDER BY added_at, rowid`,
+    )
     .bind(userId)
     .all();
-  return results;
+  return results.map(({ hashed, emails, ...row }) => ({ ...row, emails: hashed ? null : JSON.parse(emails) }));
+}
+
+/** What belongs to each of these accounts, to tell them apart. */
+export async function describeAccounts(db, accounts) {
+  const found = await db.batch(
+    accounts.flatMap(({ id }) => [
+      db.prepare("SELECT org, role FROM org_members WHERE user_id = ? ORDER BY org").bind(id),
+      db
+        .prepare(
+          `SELECT p.org, p.name, count(*) OVER () AS total FROM org_members m JOIN packages p ON p.org = m.org
+           WHERE m.user_id = ? ORDER BY p.updated_at DESC, p.org, p.name LIMIT 5`,
+        )
+        .bind(id),
+    ]),
+  );
+  return accounts.map((account, n) => ({ ...account, orgs: found[2 * n].results, packages: found[2 * n + 1].results }));
+}
+
+export async function setAvatar(db, userId, avatar) {
+  await db.prepare("UPDATE users SET avatar = ? WHERE id = ?").bind(avatar, userId).run();
 }
 
 export async function createSession(db, userId, now = unixNow()) {
@@ -263,7 +325,7 @@ export async function sessionUser(db, secret, now = unixNow()) {
   if (!secret) return null;
   return db
     .prepare(
-      `SELECT u.id, u.login FROM sessions s JOIN users u ON u.id = s.user_id
+      `SELECT u.id, u.login, u.avatar FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_sha256 = ? AND s.expires_at > ? AND u.disabled_at IS NULL`,
     )
     .bind(await sha256Text(secret), now)
@@ -507,9 +569,9 @@ export async function reservePackage(db, principal, org, name, now = unixNow()) 
   return holder.name === name ? null : holder.name;
 }
 
-/** SQL: this account is below all of `limits`. ?1 is the account and ?2 the time. */
+/** SQL: this person is below all of `limits`, with all their accounts together. ?1 is one account and ?2 the time. */
 const isBelow = (limits, table, user, at) =>
-  limits.map(([most, seconds]) => `(SELECT count(*) FROM ${table} WHERE ${user} = ?1 AND ${at} > ?2 - ${seconds}) < ${most}`).join(" AND ");
+  limits.map(([most, seconds]) => `(SELECT count(*) FROM ${table} WHERE ${user} IN (${samePerson("?1")}) AND ${at} > ?2 - ${seconds}) < ${most}`).join(" AND ");
 
 /**
  * Count one upload of a new version, and reserve its package if that is new
@@ -528,7 +590,7 @@ export async function countUpload(db, userId, org, name, size, now = unixNow()) 
       .prepare(
         `INSERT INTO uploads (id, user_id, at, size) SELECT ?3, ?1, ?2, ?4
          WHERE ${isBelow(VERSION_LIMITS, "uploads", "user_id", "at")}
-           AND (SELECT coalesce(sum(size), 0) FROM uploads WHERE user_id = ?1 AND at > ?2 - ${DAY}) + ?4 <= ${MAX_DAILY_BYTES}
+           AND (SELECT coalesce(sum(size), 0) FROM uploads WHERE user_id IN (${samePerson("?1")}) AND at > ?2 - ${DAY}) + ?4 <= ${MAX_DAILY_BYTES}
            AND (EXISTS (SELECT 1 FROM packages WHERE org = ?5 AND name = ?6)
              OR (NOT EXISTS (SELECT 1 FROM packages WHERE org = ?5 AND collision_key = ?7)
                AND ${isBelow(NEW_PACKAGE_LIMITS, "packages", "created_by", "created_at")}))`,
@@ -550,14 +612,14 @@ export async function reachedLimit(db, userId, org, name, size, now = unixNow())
     db.prepare("SELECT 1 FROM packages WHERE org = ? AND collision_key = ?").bind(org, collisionKey(name)),
     // A limit of 5 is reached while the fifth newest still counts.
     ...VERSION_LIMITS.map(([most]) =>
-      db.prepare("SELECT at FROM uploads WHERE user_id = ? ORDER BY at DESC LIMIT 1 OFFSET ?").bind(userId, most - 1)),
+      db.prepare(`SELECT at FROM uploads WHERE user_id IN (${samePerson("?1")}) ORDER BY at DESC LIMIT 1 OFFSET ?2`).bind(userId, most - 1)),
     ...NEW_PACKAGE_LIMITS.map(([most]) =>
-      db.prepare("SELECT created_at AS at FROM packages WHERE created_by = ? ORDER BY created_at DESC LIMIT 1 OFFSET ?").bind(userId, most - 1)),
+      db.prepare(`SELECT created_at AS at FROM packages WHERE created_by IN (${samePerson("?1")}) ORDER BY created_at DESC LIMIT 1 OFFSET ?2`).bind(userId, most - 1)),
     // The newest upload that leaves no room for this one, together with those after it.
     db
       .prepare(
-        `SELECT max(at) AS at FROM (SELECT at, sum(size) OVER (ORDER BY at DESC, id) AS used FROM uploads WHERE user_id = ? AND at > ?)
-         WHERE used + ? > ${MAX_DAILY_BYTES}`,
+        `SELECT max(at) AS at FROM (SELECT at, sum(size) OVER (ORDER BY at DESC, id) AS used FROM uploads WHERE user_id IN (${samePerson("?1")}) AND at > ?2)
+         WHERE used + ?3 > ${MAX_DAILY_BYTES}`,
       )
       .bind(userId, now - DAY, size),
   ]);

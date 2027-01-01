@@ -2,8 +2,10 @@
  * Signing in, and the three other reasons to send somebody to a provider.
  *
  * - "sign-in" finds the account and starts a session. Somebody who has none
- *   goes on to the sign-up page, which knows them already.
- * - "sign-up" does the same, and creates the account if there is none.
+ *   goes on to the sign-up page, which knows them already, and somebody with
+ *   several chooses one.
+ * - "sign-up" creates an account. Somebody who has one already chooses between
+ *   that and another one.
  * - "show" notes which accounts there belong to the signed-in person, so that
  *   they can claim an org. It gives nobody access to anything.
  * - "connect" adds a way to sign in to the present account.
@@ -12,23 +14,30 @@
  */
 
 import {
+  accountsFor,
   connectIdentity,
+  createAccount as addAccount,
   createSession,
+  describeAccounts,
   endSession,
   endSignup,
   findSignup,
   identitiesOf,
   keepSignup,
+  MAX_ACCOUNTS,
+  openAccount,
   randomSecret,
   saveProofs,
   SESSION_SECONDS,
+  setAvatar,
   sha256Text,
   signIn,
   SIGNUP_SECONDS,
 } from "../../shared/registry-db.js";
+import { AVATARS } from "./avatar.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
 import { whoCookie } from "./last-sign-in.js";
-import { accountPage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
+import { accountPage, choosePage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providerName, providersFor } from "./providers.js";
 
 const LOGIN_SECONDS = 600;
@@ -73,9 +82,10 @@ export async function signup({ request, env, url, user }) {
     const { href, cookies } = await begin(env, "sign-up", key, to);
     return redirect(href, cookies);
   }
-  if (user) return redirect("/");
+  const other = url.searchParams.has("other");
+  if (user && !other) return redirect("/");
   const [secret] = keptSignup(request);
-  const person = url.searchParams.has("other") ? null : await findSignup(env.DB, secret);
+  const person = other ? null : await findSignup(env.DB, secret);
   if (person) return createAccountPage(person, providerName(person.provider));
   return signUpPage(providersFor(env, "person"), to);
 }
@@ -84,8 +94,38 @@ export async function signup({ request, env, url, user }) {
 export async function createAccount({ request, env }) {
   const [secret, to] = keptSignup(request);
   const person = await findSignup(env.DB, secret);
-  if (!person) return page("Sign-up did not finish", '<p>It expired or was finished already. <a href="/">Start again</a>.</p>', { status: 400, cookies: [clearSignup] });
-  const finished = await finishSignIn(env, { name: providerName(person.provider) }, person, to, true);
+  if (!person) return expired();
+  const result = await signIn(env.DB, person);
+  // They got an account in the meantime.
+  if (result.error === "choose") return redirect("/choose");
+  return finishKept(env, secret, person, to, result);
+}
+
+/** Which account to sign in to, for somebody who has several or wants another one. */
+export async function choose({ request, env }) {
+  const person = await findSignup(env.DB, keptSignup(request)[0]);
+  if (!person) return expired();
+  const { accounts } = await accountsFor(env.DB, person);
+  if (accounts.length === 0) return redirect("/signup");
+  return choosePage(person, providerName(person.provider), await describeAccounts(env.DB, accounts), accounts.length < MAX_ACCOUNTS);
+}
+
+export async function chosen({ request, env, form }) {
+  const [secret, to] = keptSignup(request);
+  const person = await findSignup(env.DB, secret);
+  if (!person) return expired();
+  const id = form?.get("account") ?? "";
+  // A second click must not create a second account.
+  if (id === "new" && !(await endSignup(env.DB, secret))) return expired();
+  const result = id === "new" ? await addAccount(env.DB, person) : await openAccount(env.DB, person, id);
+  if (["no_account", "choose"].includes(result.error)) return redirect("/choose");
+  return finishKept(env, secret, person, to, result);
+}
+
+const expired = () => page("Sign-in did not finish", '<p>It expired or was finished already. <a href="/">Start again</a>.</p>', { status: 400, cookies: [clearSignup] });
+
+async function finishKept(env, secret, person, to, result) {
+  const finished = await finish(env, { name: providerName(person.provider) }, to, result);
   await endSignup(env.DB, secret);
   return finished;
 }
@@ -115,8 +155,17 @@ export async function connect({ env, form, user, recent }) {
   return continuePage(user, provider.name, href, cookies);
 }
 
-export async function account({ env, user }) {
-  return accountPage(user, await identitiesOf(env.DB, user.id), providersFor(env, "person"));
+export async function account({ env, url, user }) {
+  const from = Number(url.searchParams.get("pictures") ?? 0);
+  const first = Number.isInteger(from) && from >= 0 && from < AVATARS ? from : 0;
+  return accountPage(user, await identitiesOf(env.DB, user.id), providersFor(env, "person"), first);
+}
+
+export async function pickAvatar({ env, form, user }) {
+  const picked = form?.get("avatar") ?? "";
+  if (!/^\d{1,3}$/.test(picked) || Number(picked) >= AVATARS) return problem("Nothing was changed", "There is no such picture.", "/account", user);
+  await setAvatar(env.DB, user.id, Number(picked));
+  return redirect("/account");
 }
 
 export async function logout({ request, env }) {
@@ -150,15 +199,17 @@ export async function callback({ request, env, url, user }) {
 const stop = (title, html, status) => page(title, html, { status, cookies: [clearLogin, clearSignup] });
 const unconfirmed = ({ name }) => stop(`${name} did not confirm the sign-in`, '<p>Nothing was changed. <a href="/">Start again</a>.</p>', 502);
 
-/** For the browser to remember. A kept sign-up has no address any more, and the browser got it before that. */
-const remembered = (person) => (person.email === undefined ? [] : [whoCookie(person)]);
+async function finishSignIn(env, provider, person, to, isSignUp) {
+  const has = isSignUp && (await accountsFor(env.DB, person)).accounts.length > 0;
+  const result = has ? { error: "choose" } : await signIn(env.DB, person, { create: isSignUp });
+  const next = { choose: "/choose", no_account: "/signup" }[result.error];
+  if (!next) return finish(env, provider, to, result, [whoCookie(person)]);
+  const secret = await keepSignup(env.DB, person);
+  return redirect(next, [clearLogin, cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS), whoCookie(person)]);
+}
 
-async function finishSignIn(env, { name }, person, to, create) {
-  const { userId, error } = await signIn(env.DB, person, { create });
-  if (error === "no_account") {
-    const secret = await keepSignup(env.DB, person);
-    return redirect("/signup", [clearLogin, cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS), ...remembered(person)]);
-  }
+/** Start the session, or say why not. `cookies` are for the browser to remember who it was. */
+async function finish(env, { name }, to, { userId, error }, cookies = []) {
   if (error === "known_email") {
     return stop(
       "You already have an account",
@@ -168,9 +219,10 @@ async function finishSignIn(env, { name }, person, to, create) {
       409,
     );
   }
+  if (error === "too_many_accounts") return stop("You have too many accounts", `<p>One person can have ${MAX_ACCOUNTS}. <a href="/login">Sign in</a> to one of them.</p>`, 409);
   if (error) return stop("This account is disabled", "<p>Contact the registry operator.</p>", 403);
   const session = await createSession(env.DB, userId);
-  return redirect(TARGETS[to] ?? "/", [clearLogin, clearSignup, cookie(SESSION_COOKIE, session, SESSION_SECONDS), ...remembered(person)]);
+  return redirect(TARGETS[to] ?? "/", [clearLogin, clearSignup, cookie(SESSION_COOKIE, session, SESSION_SECONDS), ...cookies]);
 }
 
 async function finishShow(env, user, provider, key, token, to) {
@@ -185,10 +237,9 @@ async function finishShow(env, user, provider, key, token, to) {
 async function finishConnect(env, user, { name }, person) {
   if (await connectIdentity(env.DB, user.id, person)) return redirect("/account", [clearLogin]);
   return stop(
-    "This belongs to another account",
-    `<p>Somebody already uses this ${name} account here, with organizations or tokens of their own. Nothing was changed.
-       <a href="/account">Go back</a></p>`,
-    409,
+    "This belongs to a disabled account",
+    `<p>So you cannot add this ${name} account. Nothing was changed. <a href="/account">Go back</a></p>`,
+    403,
   );
 }
 
