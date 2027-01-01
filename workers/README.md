@@ -107,6 +107,40 @@ and certificate. It never accepts an arbitrary `next`, `return_to`, or target
 origin. `api`, `registry`, `app`, `user`, and `web` remain Worker Routes in
 front of existing proxied DNS records.
 
+## Mirror of other registries
+
+`registry.zpkg.net/v1/mirror/<registry>/` answers npm, uv, pip, Cargo, Go and
+Maven in their own protocols (`shared/native-mirror.js`):
+
+| Registry | Setting |
+| --- | --- |
+| npm | `registry=https://registry.zpkg.net/v1/mirror/npm/` |
+| PyPI | `--default-index https://registry.zpkg.net/v1/mirror/pypi/simple` |
+| crates.io | `sparse+https://registry.zpkg.net/v1/mirror/crates-io/index/` |
+| Go | `GOPROXY=https://registry.zpkg.net/v1/mirror/go-proxy` |
+| Maven Central | `https://registry.zpkg.net/v1/mirror/maven` |
+
+Lists of versions always come from the registry itself. Published files of up
+to 64 MB are kept in R2. After 24 hours a copy is used again only if the
+registry still has the file, or is down. The mirror does not read D1, takes no
+login, and has public packages only.
+
+It works without a bucket, and then keeps nothing. To keep files, first create
+`zed-pkg-mirror` (`terraform/cloudflare/main.tf`), and only then add this to
+`registry-proxy/wrangler.toml`. A deploy fails while the bucket is missing.
+
+```toml
+[[r2_buckets]]
+binding = "MIRROR"
+bucket_name = "zed-pkg-mirror"
+
+# How many new files one address may add to the mirror.
+[[ratelimits]]
+name = "MIRROR_KEEP_LIMIT"
+namespace_id = "7306"
+simple = { limit = 1000, period = 60 }
+```
+
 ## Deploy
 
 Do **not** run raw `wrangler deploy` against a live script. Read the remote

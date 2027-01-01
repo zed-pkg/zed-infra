@@ -3,6 +3,7 @@ import {
   handleNativeGateway,
   parseNativeGatewayPath,
 } from "../../shared/native-gateway.js";
+import { handleMirror, parseMirrorPath } from "../../shared/native-mirror.js";
 import { overInstallLimit } from "../../shared/read-limit.js";
 
 /**
@@ -29,6 +30,8 @@ export default {
       response = ["GET", "HEAD"].includes(request.method) && (await overInstallLimit(request, env))
         ? tooManyRequests()
         : await handleNativeGateway(request, env);
+    } else if (parseMirrorPath(url.pathname)) {
+      response = (await overInstallLimit(request, env)) ? tooManyRequests() : await handleMirror(request, env);
     } else {
       response = await registryWorker.fetch(request, env, context);
     }
