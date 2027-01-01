@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fixture-only. Always provision fresh databases under a local disposable instance.
 set -euo pipefail
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD
 cd "$(dirname "$0")"
 export LC_ALL=C
 umask 077

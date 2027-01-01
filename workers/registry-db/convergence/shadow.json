@@ -1,0 +1,24 @@
+{
+  "product": "zed-public-shadow-v1",
+  "schema": "zpkg_shadow",
+  "tables": {
+    "versions": {
+      "key": ["org","name","version"],
+      "exhaustive": true,
+      "min_rows": 1,
+      "columns": {
+        "org":"text", "name":"text", "version":"text", "revision":"integer",
+        "state":"text", "digest":"text", "size_bytes":"integer"
+      }
+    },
+    "migrations": {
+      "key": ["name"],
+      "min_rows": 1,
+      "columns": {"name":"text", "sha256":"text"}
+    }
+  },
+  "invariants": [
+    {"rule":"one_of","table":"versions","column":"state","values":["listed","yanked","removed"]},
+    {"rule":"nonnegative","table":"versions","column":"revision"}
+  ]
+}
