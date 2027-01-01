@@ -1,6 +1,6 @@
 # Registry database
 
-One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
+One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts` and `mcp`.
 
 - **D1 decides who may write:** users, sessions, tokens, orgs, members, the package catalogue and an audit log.
 - **R2 decides what exists.** A version is claimed by one create-if-absent write, and installs read only R2. If D1 is down, publishing stops and installs continue.
@@ -9,7 +9,7 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
 
 ## Set it up once
 
-1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts` and `registry-backup`.
+1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts`, `mcp` and `registry-backup`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
 3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
 4. For each other provider you want, make an OAuth app with the same callback. Put its client id into `accounts/wrangler.toml` and its secret into the repository secret. A provider without both is not offered.
@@ -103,7 +103,22 @@ Repository and mirror addresses must be `https` with a public host name, or `git
 
 Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.
 
-A token may do only what was ticked when it was made: `upload`, `yank` or `claim`.
+A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
+
+## Search for AI tools
+
+`mcp` serves `https://mcp.zpkg.net/mcp` with three tools: `search_packages`, `get_package` and `my_packages`. One account may send 60 requests a minute, with all its tokens together (`ACCOUNT_LIMIT`).
+
+A search joins two lists: the text search of the registry, and the packages nearest in meaning in the Vectorize index `zpkg-packages`. A package's vector comes from its name, its description and the start of its README. What the index finds is looked up in D1 before it is shown, so a withdrawn version never appears. When the model or the index is down, the text search answers alone and says so.
+
+Publishing knows nothing of the index. Every five minutes the Worker looks for packages whose newest version is not in `package_vectors`, 20 at a time. What fails waits five minutes, then twice as long each time, up to a day.
+
+Another model in `mcp/src/embed.js` indexes everything again. Vectors of two models cannot be compared, so make a new index for it and change `index_name` too. To rebuild the index, empty `package_vectors`.
+
+Set it up once, before the first deploy of `mcp`, which fails otherwise:
+
+1. `npx wrangler vectorize create zpkg-packages --dimensions=768 --metric=cosine`
+2. Check that the deploy token may bind Vectorize and Workers AI, and may create the hostname `mcp.zpkg.net`.
 
 ## Versions from before accounts
 
@@ -115,7 +130,7 @@ aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<a
 
 ## Backups
 
-`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs` and `uploads`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads` and `package_vectors`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
 
 To restore, create a new database, apply the migrations, and then:
 

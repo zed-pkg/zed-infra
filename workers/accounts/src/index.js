@@ -42,6 +42,7 @@ import {
   tokensPage,
 } from "./pages.js";
 import { providersFor } from "./providers.js";
+import { mcpPage } from "./mcp-page.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
 import { account, callback, connect, login, logout, show, welcome } from "./sign-in.js";
@@ -97,7 +98,7 @@ function toSite(url, env) {
   return redirect(`${env.PUBLIC_URL}/`);
 }
 
-const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse };
+const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse, "GET /mcp": mcpPage };
 const SIGNED_IN = {
   "GET /orgs": orgs,
   "POST /orgs": claimOrg,
@@ -222,9 +223,9 @@ function notYours(user) {
   return problem("Not found", "It does not exist, or it belongs to an organization that you are not in.", "/", user, 404);
 }
 
-async function tokens({ env, user }) {
+async function tokens({ env, url, user }) {
   const overview = await accountOverview(env.DB, user.id);
-  return tokensPage(user, overview.orgs, overview.tokens);
+  return tokensPage(user, overview.orgs, overview.tokens, { forMcp: url.searchParams.get("for") === "mcp" });
 }
 
 async function newToken({ request, env, user }) {

@@ -1141,6 +1141,22 @@ test("a person claims an org, and withdraws and restores a version on the websit
   }
 });
 
+test("anybody can read how to connect an AI tool, and a token for it may only read", async () => {
+  const open = await view("/mcp");
+  assert.equal(open.status, 200);
+  assert.match(open.html, /claude mcp add --transport http zpkg https:\/\/mcp\.zpkg\.net\/mcp/);
+  assert.match(open.html, /You need an account/);
+  const ann = await signIn(9001, "site-ann");
+  assert.doesNotMatch((await view("/mcp", ann)).html, /You need an account/);
+  const ticked = (html) => [...html.matchAll(/name="scope" value="(\w+)" checked/g)].map(([, scope]) => scope);
+  assert.deepEqual(ticked((await view("/tokens?for=mcp", ann)).html), ["read"]);
+  assert.deepEqual(ticked((await view("/tokens", ann)).html), ["upload"]);
+
+  const made = await (await post("/tokens", ann, { name: "AI tool", org: "", days: "90", scope: "read" })).text();
+  const [token] = /zpkg_[\w-]{43}/.exec(made);
+  assert.deepEqual(await status(publish(token, "site-acme", "net.http", "9.0.0")), [403, "token_scope"]);
+});
+
 test("a person publishes a file on the website", async () => {
   const ann = await signIn(9001, "site-ann");
   assert.match((await view("/publish?org=site-acme", ann)).html, /<option value="site-acme" selected>/);

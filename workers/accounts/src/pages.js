@@ -32,11 +32,11 @@ export function redirect(location, cookies = []) {
 export function page(title, body, { status = 200, cookies = [], user = null, open = false } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
   for (const value of cookies) headers.append("set-cookie", value);
-  const visitor = open ? '<nav><a href="/packages">All packages</a> <a href="/">Sign in</a></nav>' : "";
+  const visitor = open ? '<nav><a href="/packages">All packages</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a></nav>' : "";
   const nav =
     user &&
     `<nav><a href="/">Packages</a> <a href="/orgs">Organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a>
-     <a href="/account">Account</a> <a href="/packages">All packages</a>
+     <a href="/account">Account</a> <a href="/packages">All packages</a> <a href="/mcp">AI tools</a>
      <form method="post" action="/logout"><button>Sign out ${escape(user.login)}</button></form></nav>`;
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -242,7 +242,8 @@ export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize =
   );
 }
 
-export function tokensPage(user, orgs, tokens) {
+/** `forMcp` offers a token for an AI tool, which only needs to read. */
+export function tokensPage(user, orgs, tokens, { forMcp = false } = {}) {
   const rows = tokens.map(
     (token) => `<tr><td>${escape(token.name)}</td>
       <td>${token.org ? `<code>@${escape(token.org)}</code>` : "all your organizations"}</td>
@@ -254,15 +255,16 @@ export function tokensPage(user, orgs, tokens) {
     `${rows.length ? table(["Name", "Works for", "May", "Until", ""], rows) : "<p>None yet.</p>"}
      <h2>New token</h2>
      <form method="post" action="/tokens">
-       <label>Name <input name="name" required maxlength="64" placeholder="My laptop"></label>
+       <label>Name <input name="name" required maxlength="64" placeholder="My laptop"${forMcp ? ' value="AI tool"' : ""}></label>
        <label>Works for <select name="org"><option value="">All my organizations</option>
          ${orgs.map(({ org }) => `<option value="${escape(org)}">@${escape(org)}</option>`).join("")}</select></label>
        <label>Lasts <select name="days">
          ${TOKEN_DAYS.map((days) => `<option value="${days}"${days === 90 ? " selected" : ""}>${days} days</option>`).join("")}</select></label>
        <fieldset><legend>May</legend>
-         <label><input type="checkbox" name="scope" value="upload" checked> Publish new versions</label>
+         <label><input type="checkbox" name="scope" value="upload"${forMcp ? "" : " checked"}> Publish new versions</label>
          <label><input type="checkbox" name="scope" value="yank"> Withdraw and restore versions</label>
-         <label><input type="checkbox" name="scope" value="claim"> Claim new organizations</label></fieldset>
+         <label><input type="checkbox" name="scope" value="claim"> Claim new organizations</label>
+         <label><input type="checkbox" name="scope" value="read"${forMcp ? " checked" : ""}> Search and read from an <a href="/mcp">AI tool</a></label></fieldset>
        <button>Create token</button></form>`,
     { user },
   );
@@ -272,7 +274,7 @@ export function newTokenPage(user, secret) {
   return page(
     "Copy your token now",
     `<p>It is shown only once.</p><pre>${escape(secret)}</pre>
-     <p>Run <code>zed auth import-token</code> and paste it. In CI, store it as a secret instead.</p>
+     <p>Run <code>zed auth import-token</code> and paste it. In CI, store it as a secret instead. For an AI tool, <a href="/mcp">follow these steps</a>.</p>
      <p><a href="/tokens">Done</a></p>`,
     { user },
   );
