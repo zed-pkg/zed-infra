@@ -283,13 +283,13 @@ async function yank({ request, env, user }) {
   return problem("Nothing was changed", body.detail ?? "Try again shortly.", packageHref(org, name), user, status);
 }
 
-async function orgs({ env, user }) {
+async function orgs({ env, url, user }) {
   const [{ orgs: held }, proofs, operator] = await Promise.all([
     accountOverview(env.DB, user.id),
     freshProofs(env.DB, user.id),
     isOperator(env.DB, user.id, env.OPERATORS),
   ]);
-  return orgsPage(user, held, proofs, providersFor(env, "owned"), operator);
+  return orgsPage(user, held, proofs, providersFor(env, "owned"), operator, url.searchParams.get("tab"));
 }
 
 async function oneOrg(context) {

@@ -66,6 +66,8 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}.qr{width:15rem;max-width:100%}.qr svg{display:block}.code{font-size:1.4rem;letter-spacing:.2em;width:9em}
 .providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
 .providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem;width:100%;background:none;cursor:pointer}.providers form{margin:0}.providers .used{border-width:2px;font-weight:600}
+.tabs{gap:0;border-bottom:1px solid #8888}.tabs a{padding:.5rem .9rem;color:inherit;text-decoration:none;border-bottom:3px solid #0000;margin-bottom:-1px}.tabs a:hover{border-color:#8888}.tabs [aria-current]{font-weight:600;border-color:#FF7A1A}
+.ways{list-style:none;padding:0}.ways li{border:1px solid #8888;border-radius:.3rem;padding:.8rem 1rem;margin:.6rem 0}
 .mark a{display:inline-flex;align-items:center;gap:.5rem;font-weight:700;text-decoration:none;color:inherit}
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
@@ -323,41 +325,58 @@ export function notClaimedPage(user, org, { error, detail }, status) {
   );
 }
 
-export function orgsPage(user, orgs, proofs, providers, operator = false) {
+/** The tabs of "Your organizations": one for each way to claim. Each is a link, `/orgs?tab=`, and the first one is plain `/orgs`. */
+const ORG_TABS = { yours: "Yours", domain: "Claim with a domain", name: "Claim a short name", code: "Use a code" };
+
+/** `tab` is a key of ORG_TABS. Anything else shows the first. */
+export function orgsPage(user, orgs, proofs, providers, operator = false, tab = "yours") {
   const rows = orgs.map(
     ({ org, role, verified_by: proof }) =>
       `<tr><td><a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
   );
-  return page(
-    "Your organizations",
-    `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
-     <h2>Claim an organization</h2>
-     <p>Every package belongs to one. There are two kinds.</p>
-     <p><strong>With your domain:</strong> if you show that acme.com is yours, you can claim <code>com.acme</code> at once. Its packages have
-       names such as <code>com.acme.net.http</code>, without an <code>@</code>.</p>
-     <p><strong>With a short name:</strong> the packages of <code>@acme</code> have names such as <code>@acme.net.http</code>.
-       To claim it, show that the name is yours in one of these ways:</p>
-     <ul><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code>, and an account or organization
-       <code>acme</code> on GitHub, GitLab or Bitbucket</li>
-       <li>an account or organization <code>acme</code> on two of GitHub, GitLab and Bitbucket</li></ul>
-     <p>Short names of well-known companies, other package registries and domain endings are reserved. If one is yours, write to ${askForName()},
+  const shown = Object.hasOwn(ORG_TABS, tab) ? tab : "yours";
+  const tabs = Object.entries(ORG_TABS).map(
+    ([key, label]) => `<a href="/orgs${key === "yours" ? "" : `?tab=${key}`}"${key === shown ? ' aria-current="page"' : ""}>${label}</a>`,
+  );
+  const bodies = {
+    yours: () => `${claims(orgs, proofs)}${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : WAYS_TO_CLAIM}`,
+    domain: () => `<p>If <code>acme.com</code> is yours, you can claim <code>com.acme</code>. The domain is the only proof you need.
+       Its packages have names such as <code>com.acme.net.http</code>, without an <code>@</code>.</p>${DOMAIN_FORM}`,
+    name: () => shortName(providers),
+    code: () => `<p>Short names of well-known companies, other package registries and domain endings are reserved. If one is yours, write to ${askForName()},
        from an address at its own domain. You get a code to enter here.</p>
      <form method="post" action="/codes/use"><label>Code <input name="code" required maxlength="64" autocomplete="off" spellcheck="false"></label>
        <button>Use code</button></form>
-     ${operator ? '<p><a href="/codes">Give a name to its owner</a></p>' : ""}
-     ${claims(orgs, proofs)}
-     <h2>Show a domain</h2>
-     <form method="get" action="/domains"><label>Domain <input name="domain" required maxlength="253" placeholder="acme.org" autocomplete="off"></label>
-       <button>Continue</button></form>
-     <h2>Show an account</h2>
+     ${operator ? '<p><a href="/codes">Give a name to its owner</a></p>' : ""}`,
+  };
+  return page("Your organizations", `<nav class="tabs" aria-label="Your organizations">${tabs.join("")}</nav>${bodies[shown]()}`, { user });
+}
+
+const WAYS_TO_CLAIM = `<p>You are in no organization yet. Every package belongs to one, so claim one first. What do you have?</p>
+     <ul class="ways"><li><a href="/orgs?tab=domain"><strong>A domain</strong></a><br>
+       With <code>acme.com</code> you get <code>com.acme</code>.</li>
+     <li><a href="/orgs?tab=name"><strong>An account on GitHub, GitLab or Bitbucket</strong></a><br>
+       With an account <code>acme</code> and one more proof you get <code>@acme</code>.</li>
+     <li><a href="/orgs?tab=code"><strong>A code from us</strong></a><br>
+       For names that are reserved.</li></ul>`;
+
+const DOMAIN_FORM = `<form method="get" action="/domains"><label>Domain <input name="domain" required maxlength="253" placeholder="acme.org" autocomplete="off"></label>
+       <button>Continue</button></form>`;
+
+/** A short name takes an account, and then a second account or a domain. */
+const shortName = (providers) => `<p>For <code>@acme</code>, with packages such as <code>@acme.net.http</code>, show two things that have that name,
+       both within an hour.</p>
+     <h2>1. Show an account</h2>
+     <p>Your own account or an organization that you own, named <code>acme</code>.</p>
      <ul class="buttons providers">${providers
        .map(({ key, name }) => `<li><a class="button" href="/show?with=${key}">${icon(key)}Show my ${escape(name)} names</a></li>`)
        .join("")}</ul>
      <p class="note">The service asks whether zpkg may read your organizations. We read once which ones you own. If a GitHub organization
-       is missing, allow zpkg for it on GitHub's page, under "Organization access". A GitLab group has to be public.</p>`,
-    { user },
-  );
-}
+       is missing, allow zpkg for it on GitHub's page, under "Organization access". A GitLab group has to be public.</p>
+     <h2>2. Show a second account, or a domain</h2>
+     <p>Either use another of the buttons above, or a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code>.</p>
+     ${DOMAIN_FORM}
+     <p class="note">Is the name reserved? Then you need <a href="/orgs?tab=code">a code</a>.</p>`;
 
 /** What this person has shown in the last hour, by name, and what each name still needs. */
 function claims(orgs, proofs) {
@@ -378,11 +397,14 @@ function claims(orgs, proofs) {
       ? "cannot be claimed, because only letters, digits and hyphens count"
       : hosts > 1 || (domain && hosts === 1)
         ? claim
-        : domain ? "needs an account of this name" : "needs a domain of this name, or an account on a second host";
+        : domain ? `needs an account of this name. ${GO_ON}` : `needs a domain of this name, or an account on a second host. ${GO_ON}`;
     return row(next);
   });
-  return `<h2>Shown in the last hour</h2>${table(["Name", "Yours", ""], rows)}`;
+  return `<h2>Names you started to claim</h2>${table(["Name", "You showed", ""], rows)}
+     <p class="note">What you showed counts for an hour.</p>${orgs.length ? "<h2>Your organizations</h2>" : ""}`;
 }
+
+const GO_ON = '<a href="/orgs?tab=name">Continue</a>';
 
 const placeOf = ({ provider, subject, account }) => (["dns", "domain"].includes(provider) ? subject : `${HOSTS[provider] ?? provider}/${account}`);
 const HOSTS = { github: "github.com", gitlab: "gitlab.com", bitbucket: "bitbucket.org" };
