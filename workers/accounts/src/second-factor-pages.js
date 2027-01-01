@@ -82,7 +82,7 @@ export function recoveryPage(codes, { user = null, next, cookies = [] }) {
 
 export function authenticatorPart({ label, added_at: since, recovery }) {
   return `<h2 id="authenticator">Your authenticator app</h2>
-     <p>Every sign-in takes a code from it. The app shows it as <strong>zpkg: ${escape(label)}</strong>. Connected on ${day(since)}.</p>
+     <p>Every sign-in with a service takes a code from it. The app shows it as <strong>zpkg: ${escape(label)}</strong>. Connected on ${day(since)}.</p>
      <p${recovery < 3 ? ' class="notice"' : ""}>You have ${recovery} of ${RECOVERY_CODES} recovery codes left, for when you do not have your phone.</p>
      <div class="buttons"><form method="post" action="/account/authenticator"><button>Connect another app instead</button></form>
        <form method="post" action="/account/recovery"><button>Make new recovery codes</button></form></div>`;

@@ -13,7 +13,7 @@ const PAUSE_MS = 250;
 /** How long a page that was loaded is shown again without asking for it. */
 const KEPT_MS = 60_000;
 
-export const SEARCH_SCRIPT = `(() => {
+const TEXT = `(() => {
   const form = document.getElementById("search"), box = form.elements.q, status = document.getElementById("search-status");
   const kept = new Map();
   let results = document.getElementById("results"), shown = box.defaultValue.trim();
@@ -99,4 +99,4 @@ export const SEARCH_SCRIPT = `(() => {
   watch();
 })();`;
 
-export const SEARCH_HASH = `'sha256-${createHash("sha256").update(SEARCH_SCRIPT).digest("base64")}'`;
+export const SEARCH_SCRIPT = { text: TEXT, hash: `'sha256-${createHash("sha256").update(TEXT).digest("base64")}'`, connects: true };

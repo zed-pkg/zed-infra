@@ -9,6 +9,7 @@ import { findOrgs, nearInMeaning, packagesAt } from "../../shared/catalogue-sear
 import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
 import { overBrowseLimit, overReadLimit } from "../../shared/read-limit.js";
 import { filesHref } from "./package-files.js";
+import { SEARCH_SCRIPT } from "./live-search.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { scanSection } from "./scan-section.js";
@@ -67,7 +68,7 @@ export const browse = limited(async ({ env, url, user, offset }) => {
        ${items.length + similar.length ? "" : `<p>${query ? "Nothing matches." : "Nothing has been published yet."}</p>`}`,
        !query && after < total && `/packages?after=${after}`,
      )}`,
-    { user, open: true, search: true },
+    { user, open: true, script: SEARCH_SCRIPT },
   );
 }, overBrowseLimit);
 
@@ -88,7 +89,7 @@ export const browseOrgs = limited(async ({ env, url, user, offset }) => {
        rows.length ? table(["Organization", "Packages", "Updated"], rows) : `<p>${query ? "Nothing matches." : "No organization has published a package yet."}</p>`,
        more && `/organizations?after=${offset + PACKAGES_PER_PAGE}`,
      )}`,
-    { user, open: true, search: true },
+    { user, open: true, script: SEARCH_SCRIPT },
   );
 }, overBrowseLimit);
 

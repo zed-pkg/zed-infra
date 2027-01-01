@@ -48,6 +48,7 @@ before(async () => {
   await run("INSERT INTO sessions VALUES ('session-hash', 'u1', 1, 2, 1)");
   await run("INSERT INTO authenticators VALUES ('u1', 'iv.sealed', 'o''brien', 9, 0, 0, 1, NULL)");
   await run("INSERT INTO recovery_codes VALUES ('u1', 'recovery-hash')");
+  await run("INSERT INTO passkeys VALUES ('credential', 'u1', 'public-key', -7, 'laptop', 0, 1, NULL)");
   await run("INSERT INTO orgs VALUES ('acme', 'org-1', 'acme', 'u1', 1, NULL)");
   await run("INSERT INTO org_members VALUES ('acme', 'u1', 'owner')");
   await run("INSERT INTO tokens VALUES ('t1', 'u1', 'token-hash', 'ci', 'acme', 'upload', 1, 2, NULL)");
@@ -75,7 +76,7 @@ test("every table is copied, apart from sessions, proofs, counted uploads, unfin
   const { results } = await db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf_%' ESCAPE '\\'")
     .all();
-  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "domain_codes", "email_codes", "package_vectors", "reserved_orgs", "sessions", "signups", "uploads", "version_scans"].sort());
+  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "domain_codes", "email_codes", "package_vectors", "passkey_challenges", "reserved_orgs", "sessions", "signups", "uploads", "version_scans"].sort());
 });
 
 test("a backup restores into an empty database", async () => {

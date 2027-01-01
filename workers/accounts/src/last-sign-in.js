@@ -3,7 +3,7 @@
  * local storage of their browser and nowhere else.
  *
  * This script is the same on every page, and the content security policy names
- * its hash. Only the one in live-search.js can run besides it. The sign-in
+ * its hash. Other scripts run only on the pages that name theirs too. The sign-in
  * hands it the details in a cookie that it removes at once.
  */
 
