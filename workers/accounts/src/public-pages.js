@@ -6,12 +6,14 @@
  */
 
 import { findOrgs, nearInMeaning, packagesAt } from "../../shared/catalogue-search.js";
+import { orgKeys } from "../../shared/org-keys.js";
 import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
 import { overBrowseLimit, overReadLimit } from "../../shared/read-limit.js";
 import { filesHref } from "./package-files.js";
-import { SEARCH_SCRIPT } from "./live-search.js";
+import { MIN_MEANING_LENGTH, SEARCH_SCRIPT } from "./live-search.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
 import { scanOf } from "../../shared/version-scans.js";
+import { keysSection } from "./key-pages.js";
 import { scanSection } from "./scan-section.js";
 import { movedNote } from "./move-pages.js";
 import { day, escape, packageHref, packageList, page, problem, repositoryLink, size, table } from "./pages.js";
@@ -20,8 +22,6 @@ const MAX_QUERY_LENGTH = 200;
 const MAX_SIMILAR = 20;
 /** A search shows its best results at once, and no more than these. */
 const MAX_FOUND = 100;
-/** One or two letters mean nothing yet, and people type them on the way to a word. */
-const MIN_MEANING_LENGTH = 3;
 
 const queryOf = (url) => (url.searchParams.get("q") ?? "").trim().slice(0, MAX_QUERY_LENGTH);
 
@@ -32,7 +32,8 @@ const searchForm = (path, label, hint, query) =>
 /** What `live-search.js` replaces, and where it adds rows. */
 const results = (content, next) => `<div id="results">${content}${next ? `<p id="more"><a href="${next}">More</a></p>` : ""}</div>`;
 
-const meaningOf = (env, query) => (query.length < MIN_MEANING_LENGTH ? null : nearInMeaning(env, query));
+/** `by=text` is the quick answer for `live-search.js`, which also asks for the whole one. */
+const meaningOf = (env, url, query) => (query.length < MIN_MEANING_LENGTH || url.searchParams.get("by") === "text" ? null : nearInMeaning(env, query));
 
 /** Runs `show` unless this address has asked too often. */
 export const limited = (show, over = overReadLimit) => async (context) =>
@@ -47,7 +48,7 @@ export const browse = limited(async ({ env, url, user, offset }) => {
   const query = queryOf(url);
   const [{ items, total }, near] = await Promise.all([
     query ? searchPackages(env.DB, query, MAX_FOUND) : searchPackages(env.DB, "", PACKAGES_PER_PAGE, offset),
-    meaningOf(env, query),
+    meaningOf(env, url, query),
   ]);
   const segmentOf = ({ project, name }) => (project ? `${project}.${name}` : name);
   const shown = new Set(items.map((item) => `${item.org}/${segmentOf(item)}`));
@@ -76,7 +77,7 @@ export const browse = limited(async ({ env, url, user, offset }) => {
 export const browseOrgs = limited(async ({ env, url, user, offset }) => {
   const query = queryOf(url);
   const { items, more } = query
-    ? { items: await findOrgs(env.DB, query, await meaningOf(env, query), MAX_FOUND), more: false }
+    ? { items: await findOrgs(env.DB, query, await meaningOf(env, url, query), MAX_FOUND), more: false }
     : await publicOrgs(env.DB, offset);
   const rows = items.map(
     ({ slug, verified, packages, updated_at: updated, near = [] }) =>
@@ -100,7 +101,8 @@ export const showOrg = limited(async ({ env, user, params, offset }) => {
   return page(
     orgName(org.slug),
     `${org.verified ? "<p>This name is verified.</p>" : ""}
-     <h2>Packages</h2>${packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE)}`,
+     <h2>Packages</h2>${packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE)}
+     ${keysSection(await orgKeys(env.DB, org.slug))}`,
     { user, open: true },
   );
 });
