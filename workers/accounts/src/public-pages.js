@@ -7,6 +7,7 @@
 
 import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
 import { overReadLimit } from "../../shared/read-limit.js";
+import { filesHref } from "./package-files.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
 import { movedNote } from "./move-pages.js";
 import { day, escape, packageHref, packageList, page, problem, repositoryLink, size, table } from "./pages.js";
@@ -14,7 +15,7 @@ import { day, escape, packageHref, packageList, page, problem, repositoryLink, s
 const MAX_QUERY_LENGTH = 200;
 
 /** Runs `show` unless this address has asked too often. */
-const limited = (show) => async (context) =>
+export const limited = (show) => async (context) =>
   (await overReadLimit(context.request, context.env))
     ? problem("Too many requests", "Try again in a minute.", "/packages", context.user, 429)
     : show(context);
@@ -77,7 +78,7 @@ export const showPackage = limited(async ({ env, user, params: { org, name } }) 
   const found = isPackageCoordinate(org, name) ? await publicPackage(env.DB, org, name) : null;
   if (!found) return notFound(user);
   const rows = found.versions.map(
-    (row) => `<tr><td><code>${escape(row.version)}</code></td><td>${day(row.received_at)}</td><td>${size(row.size)}</td></tr>`,
+    (row) => `<tr><td><code>${escape(row.version)}</code> <a href="${filesHref(org, name, row.version)}">Files</a></td><td>${day(row.received_at)}</td><td>${size(row.size)}</td></tr>`,
   );
   return page(
     packageName(org, name),

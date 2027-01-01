@@ -7,9 +7,11 @@ import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { movedNote, moveLinks, openMoves } from "./move-pages.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
+import { EMAIL_PROVIDER } from "../../shared/account-emails.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { MAX_USERNAME, MIN_USERNAME } from "../../shared/usernames.js";
 import { providerName } from "./providers.js";
+import { filesHref } from "./package-files.js";
 import { authenticatorPart } from "./second-factor-pages.js";
 
 const TOKEN_DAYS = [30, 90, 365];
@@ -56,7 +58,7 @@ pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}.qr{width:15rem;max-width:100%}.qr svg{display:block}.code{font-size:1.4rem;letter-spacing:.2em;width:9em}
 .providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
-.providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}.providers .used{border-width:2px;font-weight:600}
+.providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem;width:100%;background:none;cursor:pointer}.providers form{margin:0}.providers .used{border-width:2px;font-weight:600}
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
@@ -184,20 +186,42 @@ export function choosePage({ login }, emails, service, accounts, limit) {
   );
 }
 
-/** Each address once, the main one of the oldest sign-in first, with the services that know it. */
-function addressesOf(identities) {
+/** Each address once, as `[email, services]`. First the chosen one, or the main one of the oldest sign-in. */
+function addressesOf(identities, primary) {
   const found = new Map();
   const all = identities.flatMap(({ provider, emails }) => emails.map((email) => ({ ...email, provider })));
   for (const { email, provider } of [...all.filter(({ main }) => main), ...all.filter(({ main }) => !main)]) {
-    found.set(email, (found.get(email) ?? new Set()).add(providerName(provider)));
+    found.set(email, (found.get(email) ?? new Set()).add(provider === EMAIL_PROVIDER ? "added by you" : providerName(provider)));
   }
-  return [...found].map(([email, services]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...services].join(", "))}</span>`);
+  return [...found].sort(([a], [b]) => Number(b === primary) - Number(a === primary));
 }
 
-export function accountPage(user, identities, providers, firstAvatar, authenticator) {
-  const [primary, ...others] = addressesOf(identities);
+const addressHtml = ([email, services]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...services].join(", "))}</span>`;
+
+/** Adding an address, and choosing the main one of several. */
+function emailsPart([, ...others], hasApp, canMail) {
+  const choose = others.length && hasApp
+    ? `<h3>Change your primary email</h3>
+       <form method="post" action="/account/emails/primary"><label>New primary email <select name="email">${others
+        .map(([email]) => `<option>${escape(email)}</option>`)
+        .join("")}</select></label><label>Code from your authenticator app <input class="code" name="code" required inputmode="numeric"
+        autocomplete="one-time-code" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" title="Six digits"></label><button>Make it the primary email</button></form>`
+    : "";
+  const add = canMail
+    ? `<form method="post" action="/account/emails"><label>Add another address <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+         <button>Send a code to it</button></form>`
+    : `<p class="note">Adding an address with a code is not available yet. You can add a service below that has verified it.</p>`;
+  return `<h2 id="emails">Your email addresses</h2>
+     <p>A sign-in with any service that has verified one of these addresses can open this account, after the code from your authenticator app.</p>${add}${choose}`;
+}
+
+/** `primary` is the address that the person chose, or null, and `canMail` says whether we can send codes. */
+export function accountPage(user, identities, providers, { firstAvatar, authenticator, primary, canMail }) {
+  const addresses = addressesOf(identities, primary);
+  const [first, ...others] = addresses.map(addressHtml);
+  const services = identities.filter(({ provider }) => provider !== EMAIL_PROVIDER);
   const unseen = identities.filter(({ emails }) => emails.length === 0).map(({ provider }) => providerName(provider));
-  const rows = identities.map(
+  const rows = services.map(
     (row) => `<tr><td>${escape(providerName(row.provider))}</td><td>${escape(row.login)}</td>
       <td>${row.added_at === null ? "" : day(row.added_at)}</td></tr>`,
   );
@@ -207,21 +231,21 @@ export function accountPage(user, identities, providers, firstAvatar, authentica
     "Your account",
     `<div class="person">${avatar(user, 72)}<div><p><strong>${escape(user.login)}</strong>
          <a href="/account/username">${user.username ? "Change username" : "Pick a username"}</a></p>
-       <p>Primary email: ${primary ?? "not known"}</p>
+       <p>Primary email: ${first ?? "not known"}</p>
        ${others.length ? `<p>Other emails:</p><ul>${others.map((one) => `<li>${one}</li>`).join("")}</ul>` : ""}</div></div>
      ${unseen.length ? `<p class="notice">We have no verified email address from ${escape([...new Set(unseen)].join(", "))}. If you have one there, it appears here after your next sign-in with that service.</p>` : ""}
      <p><a href="/login?to=account">Switch to another account</a> or <a href="/signup?other=yes">create another one</a>.</p>
+     ${emailsPart(addresses, Boolean(authenticator), canMail)}
      <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
        .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)
        .join("")}</form><p><a href="/account?pictures=${next}#picture">Show others</a></p>
      ${authenticator ? authenticatorPart(authenticator) : ""}
      <h2>You can sign in with</h2>${table(["Service", "Name there", "Since"], rows)}
-     <p>A sign-in with another service can open this account too when that service has verified one of these email addresses.
-       If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
+     <p>If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
      ${providers.length ? "<h2>Add another</h2><p>For example if you have another email address there. One sign-in can belong to several accounts.</p>" : ""}
-     <div class="buttons">${providers
-       .map(({ key, name }) => `<form method="post" action="/account/connect">${hidden({ with: key })}<button>Add ${escape(name)}</button></form>`)
-       .join("")}</div>`,
+     <ul class="buttons providers">${providers
+       .map(({ key, name }) => `<li><form method="post" action="/account/connect">${hidden({ with: key })}<button class="button">${icon(key)}Add ${escape(name)}</button></form></li>`)
+       .join("")}</ul>`,
     { user },
   );
 }
@@ -257,7 +281,7 @@ export const repositoryLink = (url) =>
 export function packagePage(user, found) {
   const { org, name } = found;
   const rows = found.versions.map(
-    (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ""}</td>
+    (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ` <a href="${filesHref(org, name, row.version)}">Files</a>`}</td>
       <td>${day(row.received_at)}</td><td>${size(row.size)}</td><td>${row.publisher === null ? "" : escape(row.publisher)}</td>
       <td><form method="post" action="/packages/yank">${hidden({ org, name, version: row.version, yanked: row.yanked ? "no" : "yes" })}
         <button>${row.yanked ? "Restore" : "Withdraw"}</button></form></td></tr>`,
@@ -319,9 +343,9 @@ export function orgsPage(user, orgs, proofs, providers, operator = false) {
      <form method="get" action="/domains"><label>Domain <input name="domain" required maxlength="253" placeholder="acme.org" autocomplete="off"></label>
        <button>Continue</button></form>
      <h2>Show an account</h2>
-     <p class="buttons">${providers
-       .map(({ key, name }) => `<a class="button" href="/show?with=${key}">Show my ${escape(name)} names</a>`)
-       .join(" ")}</p>
+     <ul class="buttons providers">${providers
+       .map(({ key, name }) => `<li><a class="button" href="/show?with=${key}">${icon(key)}Show my ${escape(name)} names</a></li>`)
+       .join("")}</ul>
      <p class="note">The service asks whether zpkg may read your organizations. We read once which ones you own. If a GitHub organization
        is missing, allow zpkg for it on GitHub's page, under "Organization access". A GitLab group has to be public.</p>`,
     { user },

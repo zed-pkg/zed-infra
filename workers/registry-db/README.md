@@ -35,9 +35,13 @@ People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face
 
 Somebody who signs up and has an account already may create another one. There are two limits, each counted by itself (`MAX_ACCOUNTS`): five accounts for one verified email address, whichever services it comes from, and five for one account at a service, such as one GitHub account, whichever addresses that has. They hold for creating an account and for adding a service under "Account". Somebody who opens an account by its address is stopped only by the second one, because the account exists already. Nobody loses an account that they have: when a service reports a new address, an address can get more than five, and then it creates no others. The publishing limits count all accounts that share a sign-in or an address together, so this gives nobody more room.
 
-`identity_emails` keeps the verified addresses as text, to show them under "Account". The primary one is the main address of the oldest sign-in. Before 0011 we kept only hashes: such a sign-in still finds its account, and its addresses appear after the next sign-in with it. An unverified address never leads to an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
+`identity_emails` keeps the verified addresses as text, to show them under "Account". The primary one is the main address of the oldest sign-in, unless the person chose another. Before 0011 we kept only hashes: such a sign-in still finds its account, and its addresses appear after the next sign-in with it. An unverified address never leads to an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
 
 Whoever controls an email address, also by buying an expired domain, can choose its accounts, but needs the code to get in. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one. If one of the accounts is switched off, the sign-in opens only accounts that it has opened before, and creates none.
+
+A person can add an address that none of their services has (`shared/account-emails.js`). We mail six digits to it, which work for ten minutes, five tries and only in the account that asked. Asking needs a sign-in from the last 10 minutes. We send at most 5 a day for one person, 3 to one address and 200 in all. The address becomes a row in `identities` with the provider `email`, so it counts like the verified address of a service and under the same limits, but it is no way to sign in by itself. Messages need `DOMAIN_MAIL_FROM` ("Domain codes" below); without it the page says that this is not available yet.
+
+Choosing another primary address takes a code from the authenticator app. A recovery code does not do. `users.primary_email` holds the choice, which stops counting when the account no longer has that address.
 
 ### Usernames
 
@@ -163,6 +167,8 @@ One address may search, or open the public pages of app.zpkg.net, 60 times a min
 Installing takes no account. One address may make 3,000 requests a minute to the registry and the CDN together (`INSTALL_LIMIT` in both `wrangler.toml` files), which is some 1,000 packages. It is this large because an office, a VPN or a CI service can share one address, and we cannot tell which addresses those are. For IPv6, a /64 counts as one address. Cloudflare counts in each of its locations separately and not exactly. If counting fails, installs go on.
 
 The public pages show an org once it has a version that can be installed: its packages, and whether its name was proved. Before that it looks like a name that does not exist. Members, changes, publishers and the proofs themselves are shown only to members.
+
+"Files" next to a version shows what is inside it, without signing in. It covers packages of up to 1 MB, or 5 MB unpacked, and shows UTF-8 files of up to 256 kB as plain text. Invisible characters and those that turn the direction of text are written out, such as `U+202E`. A withdrawn version shows nothing. The registry Worker reads the archive (`registry-proxy/src/package-files.js`).
 
 Repository and mirror addresses must be `https` with a public host name, or `git@github.com:owner/repo`.
 
