@@ -33,10 +33,13 @@ import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../.
 import { finishMoves, moveNotices } from "../../shared/package-moves.js";
 import { isOperator } from "../../shared/org-codes.js";
 import { orgKeys } from "../../shared/org-keys.js";
+import { forgetExpired } from "../../shared/cli-requests.js";
 import { withOrgLock } from "../../shared/org-lock.js";
 import * as cli from "./cli.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
+import { saveIcon, showIcon } from "./icon-pages.js";
+import { logosOf } from "./logos.js";
 import { checkCode, checkRecord, sendCode, showRecord } from "./domains.js";
 import { confirmChange, startChange } from "./emails.js";
 import {
@@ -68,6 +71,7 @@ import * as transfers from "./transfers.js";
 const MAX_FORM_BYTES = 4096;
 /** How long ago somebody may have signed in to hand over an org or to add a way to sign in. */
 const RECENT_SECONDS = 600;
+const SHA256 = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Handing over orgs is off unless this says so. Off also holds transfers that are under way. */
@@ -104,6 +108,7 @@ export default {
   },
 
   async scheduled(event, env) {
+    await forgetExpired(env.DB).run();
     const locked = (org, work) => withOrgLock(env, org, "exclusive", work);
     console.log(`${await finishMoves(env.DB, locked)} packages moved`);
     if (!transfersOn(env)) return holdTransfers(env.DB);
@@ -194,6 +199,7 @@ const SIGNED_IN = {
   "POST /moves/reopen": withForm(moves.reopen),
   "GET /publish": publishForm,
   "POST /publish": sendToRegistry,
+  "POST /icons": saveIcon,
 };
 const TRANSFERS = {
   "GET /transfers": transfers.list,
@@ -232,6 +238,7 @@ function findRoute(method, pathname) {
   if (area === "orgs" && name === undefined && isOrg(org)) {
     return { handler: oneOrg, signedIn: false, params: { org } };
   }
+  if (area === "icons" && name === undefined && SHA256.test(org)) return { handler: showIcon, signedIn: false, params: { sha256: org } };
   if (area === "transfers" && name === undefined && UUID.test(org)) return transferRoute(transfers.show, { id: org });
   if (area === "moves" && name === undefined && UUID.test(org)) {
     return { handler: withForm(moves.show), signedIn: true, params: { id: org } };
@@ -245,7 +252,8 @@ function findRoute(method, pathname) {
 async function home({ env, url, user }) {
   if (!user) return welcome(env);
   const offset = offsetOf(url);
-  return packagesPage(user, await packagesOfUser(env.DB, user.id, offset), offset, PACKAGES_PER_PAGE);
+  const found = await packagesOfUser(env.DB, user.id, offset);
+  return packagesPage(user, found, await logosOf(env.DB, found.items), offset, PACKAGES_PER_PAGE);
 }
 
 /** The place in a long list: `?after=50`. */
@@ -270,7 +278,8 @@ async function onePackage(context) {
   const newest = found.versions[0];
   // Members also see where secrets are.
   const scan = newest && (await scanOf(env.DB, { ...params, version: newest.version }, { all: true }));
-  return packagePage(user, found, scan);
+  const [logos, role] = await Promise.all([logosOf(env.DB, [params]), memberRole(env.DB, user.id, params.org)]);
+  return packagePage(user, found, scan, logos, role === "owner");
 }
 
 async function yank({ request, env, user }) {
@@ -289,7 +298,7 @@ async function orgs({ env, url, user }) {
     freshProofs(env.DB, user.id),
     isOperator(env.DB, user.id, env.OPERATORS),
   ]);
-  return orgsPage(user, held, proofs, providersFor(env, "owned"), operator, url.searchParams.get("tab"));
+  return orgsPage(user, held, proofs, providersFor(env, "owned"), await logosOf(env.DB, held), operator, url.searchParams.get("tab"));
 }
 
 async function oneOrg(context) {
@@ -297,9 +306,13 @@ async function oneOrg(context) {
   const offset = offsetOf(url);
   const found = user && (await orgOfUser(env.DB, user.id, params.org, offset));
   if (!found) return open.showOrg({ ...context, offset });
-  const isOwner = (await memberRole(env.DB, user.id, params.org)) === "owner";
-  const signing = await orgKeys(env.DB, params.org);
-  return orgPage(user, found, { isOwner, canTransfer: isOwner && transfersOn(env), keys: signing, offset, pageSize: PACKAGES_PER_PAGE });
+  const [logos, role, signing] = await Promise.all([
+    logosOf(env.DB, [params, ...found.packages.items]),
+    memberRole(env.DB, user.id, params.org),
+    orgKeys(env.DB, params.org),
+  ]);
+  const isOwner = role === "owner";
+  return orgPage(user, found, logos, { isOwner, canTransfer: isOwner && transfersOn(env), keys: signing, offset, pageSize: PACKAGES_PER_PAGE });
 }
 
 async function claimOrg({ request, env, user }) {
@@ -358,6 +371,6 @@ async function readForm(request) {
   const length = Number(request.headers.get("content-length") ?? NaN);
   if (!(length <= MAX_FORM_BYTES)) return null;
   const form = await request.formData().catch(() => null);
-  // No form of ours sends a file.
+  // The forms that send a file read it themselves.
   return form && [...form.values()].every((value) => typeof value === "string") ? form : null;
 }

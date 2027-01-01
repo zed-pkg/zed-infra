@@ -8,6 +8,8 @@ import { runInNewContext } from "node:vm";
 
 import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 
+import { crc32, deflateSync } from "node:zlib";
+
 import { codeAt, openSecret } from "../shared/second-factor.js";
 import { gift, mistakeIn, questions, refusal } from "../scripts/give-org.mjs";
 import { crawlModules } from "./crawl-modules.mjs";
@@ -909,7 +911,7 @@ test("the owner of a domain can claim it without anything else, and publish", as
   assert.equal((await db.prepare("SELECT verified_by FROM orgs WHERE slug = 'com.dom-co'").first()).verified_by, "dns:dom-co.com");
   const page = await view("/orgs/com.dom-co", cookie);
   assert.match(page.html, /proved with the domain dom-co\.com/);
-  assert.match(page.html, /<h1>com\.dom-co<\/h1>/);
+  assert.match(page.html, /<h1><svg class="logo".*<\/svg>com\.dom-co<\/h1>/);
 
   controlFiles.set("/dom/x", `zpkg-verify=${(await db.prepare("SELECT id FROM orgs WHERE slug = 'com.dom-co'").first()).id}`);
   assert.equal((await publish(token, "com.dom-co", "net.http", "1.0.0", undefined, "https://github.com/dom/x")).status, 201);
@@ -919,7 +921,7 @@ test("the owner of a domain can claim it without anything else, and publish", as
   for (const query of ["com.dom-co.net.http", "com.dom-co/net"]) {
     assert.match((await view(`/packages?q=${query}`)).html, /href="\/packages\/com\.dom-co\/net\.http"><code>com\.dom-co\.net\.http</, query);
   }
-  assert.match((await view("/packages/com.dom-co/net.http")).html, /<h1>com\.dom-co\.net\.http<\/h1>/);
+  assert.match((await view("/packages/com.dom-co/net.http")).html, /<h1><svg class="logo".*<\/svg>com\.dom-co\.net\.http<\/h1>/);
 
   // A reserved or taken short name says nothing about the domain.
   await show("stripe.dev");
@@ -1137,6 +1139,7 @@ test("the browser remembers who signed in last, and shows them above the buttons
     for (const { classList } of buttons) classList.remove = classList.delete;
     runInNewContext(script, {
       decodeURIComponent,
+      addEventListener() {},
       localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
       document: {
         get cookie() { return [...cookies].map((pair) => pair.join("=")).join("; "); },
@@ -2158,6 +2161,77 @@ test("a passkey belongs to one account, which has ten at most and can remove the
   assert.deepEqual(log.map(({ action }) => action), ["user.passkey.add", "user.passkey.remove"]);
 });
 
+test("the mark turns while the next page loads, and only then", async () => {
+  const { html } = await view("/login");
+  const script = html.match(/<script>([^]*?)<\/script>/)[1];
+  const storage = new Map();
+  let now = 1e12;
+  /** A page that runs the script, on the few things it uses. */
+  const open = () => {
+    const [style, listeners] = [{}, {}];
+    const mark = { hidden: true, className: "", style: { setProperty: (name, value) => { style[name] = value; } }, removeAttribute() {} };
+    const page = { mark, style, listeners, later: null };
+    runInNewContext(script, {
+      document: { cookie: "", getElementById: (id) => (id === "loading" ? mark : null) },
+      location: { href: "https://app.zpkg.net/packages?q=a#top" },
+      localStorage: { getItem: () => null },
+      sessionStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
+      addEventListener: (name, run) => { listeners[name] = run; },
+      setTimeout: (run, ms) => { page.later = { run, ms }; },
+      clearTimeout() {},
+      Date: { now: () => now },
+    });
+    return page;
+  };
+  const after = (name, event = {}) => {
+    now += 60_000;
+    const { mark, listeners } = open();
+    assert.ok(mark.hidden);
+    listeners[name]({ defaultPrevented: false, ...event });
+    return !mark.hidden;
+  };
+  const click = (href, { download = false, target = "", ...event } = {}) => {
+    const { protocol, hash, href: full } = new URL(href, "https://app.zpkg.net/packages?q=a");
+    return after("click", { target: { closest: () => ({ protocol, hash, href: full, target, hasAttribute: () => download }) }, ...event });
+  };
+  const submit = (target, event) => after("submit", { target: { getAttribute: () => target }, ...event });
+  for (const href of ["/orgs", "/packages?q=a", "/packages?q=b#top", "https://github.com/x"]) assert.ok(click(href), href);
+  for (const href of ["#top", "mailto:x@x.test"]) assert.ok(!click(href), href);
+  for (const more of [{ download: true }, { target: "_blank" }, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { defaultPrevented: true }]) {
+    assert.ok(!click("/orgs", more), JSON.stringify(more));
+  }
+  assert.ok(!after("click", { target: {} }), "no link");
+  assert.ok(submit(null) && submit("_self") && !submit("_blank") && !submit(null, { defaultPrevented: true }));
+  assert.ok(after("beforeunload"), "a refresh, or a form that a script sends");
+
+  // The next page goes on where this one was, up to the end of the half turn.
+  now += 60_000;
+  const first = open();
+  first.listeners.submit({ target: { getAttribute: () => null } });
+  const { ms } = first.later;
+  first.listeners.beforeunload();
+  assert.equal(first.later.ms, ms, "leaving does not start it again");
+  now += 150 + 1000;
+  const second = open();
+  assert.deepEqual([second.mark.hidden, second.mark.className, second.style], [false, "ends", { "--from": "-1000ms", "--end": "600ms" }]);
+  second.later.run();
+  assert.ok(second.mark.hidden);
+  assert.ok(open().mark.hidden, "only the next page");
+  for (const waited of [100, 60_000]) {
+    open().listeners.beforeunload();
+    now += waited;
+    assert.ok(open().mark.hidden, `after ${waited} ms`);
+  }
+  // Back to a page that the browser kept, and a load that never ends.
+  for (const end of [(page) => page.listeners.pageshow({ persisted: true }), (page) => page.later.run()]) {
+    const page = open();
+    page.listeners.beforeunload();
+    assert.ok(!page.mark.hidden);
+    end(page);
+    assert.ok(page.mark.hidden && storage.size === 0);
+  }
+});
+
 test("the passkey pages run our two scripts and nothing else", async () => {
   const response = await call("app", `${SITE}/passkey`);
   const html = await response.text();
@@ -2254,6 +2328,16 @@ test("one network cannot keep the others from asking", async () => {
   const answers = [];
   for (let n = 0; n < 62; n += 1) answers.push((await asks("/cli/token", { device_code: "x" }, "192.0.2.77")).error);
   assert.deepEqual([answers[0], answers.at(-1)], ["expired_token", "slow_down"]);
+});
+
+test("requests that are over go away every hour, also when nobody asks again", async () => {
+  const [old, open] = [await asks("/cli/start", { name: "old", scopes: ["upload"], days: 1 }), await asks("/cli/start", { name: "open", scopes: ["upload"], days: 1 })];
+  await db.prepare("UPDATE cli_requests SET expires_at = unixepoch() WHERE code = ?").bind(old.user_code).run();
+  for (const worker of ["accounts", "accounts-as-deployed"]) {
+    assert.equal((await (await mf.getWorker(worker)).scheduled({ scheduledTime: new Date(), cron: "41 * * * *" })).outcome, "ok");
+    const { results } = await db.prepare("SELECT code FROM cli_requests WHERE code IN (?, ?)").bind(old.user_code, open.user_code).all();
+    assert.deepEqual(results, [{ code: open.user_code }], worker);
+  }
 });
 
 test("a program can ask only for what a token can have", async () => {
@@ -2982,7 +3066,7 @@ test("anybody can go from all packages to an org and its packages", async () => 
   assert.match((await view("/packages?q=no-such-thing")).html, /Nothing matches/);
 
   const orgs = await view("/organizations");
-  assert.match(orgs.html, /href="\/orgs\/open-org"><code>@open-org<\/code><\/a>.*Verified name<\/span><\/td>\s*<td>1<\/td>/);
+  assert.match(orgs.html, /href="\/orgs\/open-org"><code>@open-org<\/code><\/a>.*Verified name<\/span><\/div><\/div><\/td>\s*<td>1<\/td>/);
   assert.doesNotMatch(orgs.html, /open-pat/);
   for (const { html } of [orgs, await view("/"), await view("/organizations", pat)]) {
     assert.match(html, /<nav><a href="\/packages">Packages<\/a> <a href="\/organizations">Organizations<\/a>/);
@@ -3004,6 +3088,120 @@ test("anybody can go from all packages to an org and its packages", async () => 
   assert.doesNotMatch((await view("/packages/open-org/net.http")).html, /1\.1\.0/, "a version that was taken down");
   await db.prepare("UPDATE versions SET removed_at = NULL WHERE org = 'open-org'").run();
   assert.match((await view("/orgs/open-org", pat)).html, /<h2>Members/, "a member still sees everything");
+});
+
+/** A square PNG of one grey. */
+function png(side, grey = 0) {
+  const chunk = (name, body) => {
+    const data = Buffer.concat([Buffer.from(name), body]);
+    const [head, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    head.writeUInt32BE(body.length);
+    sum.writeUInt32BE(crc32(data));
+    return Buffer.concat([head, data, sum]);
+  };
+  const size = Buffer.alloc(13);
+  size.writeUInt32BE(side);
+  size.writeUInt32BE(side, 4);
+  size[8] = 8;
+  const rows = Buffer.concat(Array.from({ length: side }, () => Buffer.concat([Buffer.alloc(1), Buffer.alloc(side, grey)])));
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", size), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+async function sendIcon(cookie, fields, file, origin = SITE) {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.set(name, value);
+  if (file) form.set("file", new File([file], "logo.png", { type: "image/png" }));
+  const encoded = new Response(form);
+  const body = Buffer.from(await encoded.arrayBuffer());
+  return call("browser", `${SITE}/icons`, {
+    method: "POST",
+    body,
+    headers: { cookie, "x-test-origin": origin, "content-type": encoded.headers.get("content-type"), "content-length": String(body.length) },
+  });
+}
+
+test("orgs and packages have pictures, also in the search", async () => {
+  const ida = await signIn(9070, "icon-ida");
+  await proveLogin("icon-ida", "icon-org");
+  await post("/orgs", ida, { org: "icon-org" });
+  const token = await tokenFor(ida);
+  assert.equal((await publish(token, "icon-org", "net.hub")).status, 201);
+  const mirrors = [{ kind: "github-release", repository: "https://gitlab.com/icon-org/x", serves: {} }];
+  assert.equal((await publish(token, "icon-org", "net.both", "1.0.0", undefined, undefined, { mirrors })).status, 201);
+  // As from before we kept the hosts.
+  await db.prepare("UPDATE packages SET hosts = NULL WHERE org = 'icon-org' AND name = 'net.hub'").run();
+
+  const rowOf = ({ html }, name) => html.match(new RegExp(`<tr>(?:(?!</tr>)[^])*>${name}</code>[^]*?</tr>`))?.[0];
+  const search = () => view("/packages?q=icon-org");
+  const before = await search();
+  assert.match(rowOf(before, "@icon-org.net.hub"), /aria-label="GitHub"/);
+  assert.match(rowOf(before, "@icon-org.net.both"), /aria-label="GitHub, GitLab"/);
+  assert.match(rowOf(before, "@icon-org.net.hub"), /fill="#FF7A1A"/, "the mark of zed for the org");
+  assert.match(before.headers.get("content-security-policy"), /img-src 'self';/);
+  assert.match(rowOf(await view("/organizations?q=icon-org"), "@icon-org"), /fill="#FF7A1A"/);
+
+  assert.match((await view("/orgs/icon-org", ida)).html, /action="\/icons"/);
+  assert.doesNotMatch((await view("/orgs/icon-org")).html, /action="\/icons"/);
+  const [logo, icon] = [png(64, 10), png(64, 200)];
+  const saved = await sendIcon(ida, { org: "icon-org" }, logo);
+  assert.deepEqual([saved.status, saved.headers.get("location")], [303, "/orgs/icon-org"]);
+  assert.equal((await sendIcon(ida, { org: "icon-org", name: "net.hub" }, icon)).headers.get("location"), "/packages/icon-org/net.hub");
+
+  const addressOf = (bytes) => `/icons/${createHash("sha256").update(bytes).digest("hex")}`;
+  const row = rowOf(await search(), "@icon-org.net.hub");
+  assert.ok(row.includes(`src="${addressOf(icon)}"`) && row.includes(`src="${addressOf(logo)}"`), row);
+  for (const path of ["/organizations?q=icon-org", "/organizations", "/orgs/icon-org", "/packages/icon-org/net.hub"]) {
+    assert.ok((await view(path)).html.includes(addressOf(logo)), path);
+  }
+  for (const path of ["/", "/orgs"]) assert.match((await view(path, ida)).html, /src="\/icons\//, path);
+  assert.match((await view("/orgs/icon-org", ida)).html, /changed the icon of <code>net\.hub<\/code>[^]*changed the logo/);
+
+  const shown = await call("app", `${SITE}${addressOf(logo)}`);
+  assert.deepEqual([shown.status, shown.headers.get("content-type"), shown.headers.get("x-content-type-options")], [200, "image/png", "nosniff"]);
+  assert.match(shown.headers.get("content-security-policy"), /sandbox/);
+  assert.deepEqual(Buffer.from(await shown.arrayBuffer()), logo);
+
+  // Who may not, and what is no picture.
+  const eve = await signIn(9071, "icon-eve");
+  const held = () => db.prepare("SELECT icon FROM orgs WHERE slug = 'icon-org'").first("icon");
+  const was = await held();
+  assert.equal((await sendIcon(eve, { org: "icon-org" }, icon)).status, 404);
+  assert.equal((await sendIcon(eve, { org: "icon-org", remove: "yes" })).status, 404);
+  assert.equal((await sendIcon("", { org: "icon-org" }, icon)).headers.get("location"), "/");
+  assert.equal((await sendIcon(ida, { org: "icon-org" }, icon, "https://evil.test")).status, 403);
+  await db.prepare("INSERT INTO org_members SELECT 'icon-org', id, 'publisher' FROM users WHERE login = 'icon-eve'").run();
+  assert.equal((await sendIcon(eve, { org: "icon-org" }, icon)).status, 404, "a publisher is no owner");
+  assert.doesNotMatch((await view("/orgs/icon-org", eve)).html, /action="\/icons"/);
+  for (const bad of ["<svg/>", png(16), Buffer.alloc(200 * 1024)]) assert.equal((await sendIcon(ida, { org: "icon-org" }, bad)).status, 400);
+  assert.equal((await sendIcon(ida, { org: "icon-org" })).status, 400);
+  assert.equal((await sendIcon(ida, { org: "icon-org", name: "net.none" }, icon)).status, 404);
+  assert.equal(await held(), was);
+
+  // One picture for both, until nobody uses it.
+  const count = async () => (await db.prepare("SELECT count(*) AS n FROM icons").first()).n;
+  assert.equal((await sendIcon(ida, { org: "icon-org" }, icon)).status, 303);
+  assert.equal(await count(), 1, "the old one is gone");
+  await db.prepare("INSERT INTO audit_log (at, actor, action, org, subject) SELECT unixepoch(), 'x', 'org.icon', 'icon-org', 'icon-org' FROM json_each(?)").bind(JSON.stringify(Array(50).fill(0))).run();
+  assert.match(await (await sendIcon(ida, { org: "icon-org" }, logo)).text(), /very often today/);
+  assert.equal((await sendIcon(ida, { org: "icon-org", remove: "yes" })).status, 303);
+  assert.equal(await count(), 1, "the package has it still");
+  assert.equal((await sendIcon(ida, { org: "icon-org", name: "net.hub", remove: "yes" })).status, 303);
+  assert.equal(await count(), 0);
+  assert.equal((await call("app", `${SITE}${addressOf(icon)}`)).status, 404);
+  assert.match(rowOf(await search(), "@icon-org.net.hub"), /aria-label="GitHub"/);
+});
+
+test("a company that got its reserved name has its logo, and nobody else has", async () => {
+  const mia = await signIn(9072, "icon-mia");
+  await db.batch([
+    db.prepare("INSERT INTO orgs (slug, id, collision_key, created_at, verified_by) VALUES ('duo-lingo', 'icon-duo-lingo', 'duo-lingo', 1, 'operator')"),
+    db.prepare("INSERT INTO org_members SELECT 'duo-lingo', id, 'owner' FROM users WHERE login = 'icon-mia'"),
+  ]);
+  assert.equal((await publish(await tokenFor(mia), "duo-lingo", "net.http")).status, 201);
+  const search = async () => (await view("/organizations?q=duo-lingo")).html;
+  assert.match(await search(), /<img class="logo" src="\/brands\/duolingo\.svg"/);
+  await db.prepare("UPDATE orgs SET verified_by = 'github:1 dns:duo-lingo.test' WHERE slug = 'duo-lingo'").run();
+  assert.doesNotMatch(await search(), /brands/);
 });
 
 test("packages and orgs are found by what they do", async () => {
@@ -3058,7 +3256,7 @@ test("the lists go on page by page, and a search shows its best 100", async () =
     db.prepare(`INSERT INTO versions SELECT p.org, p.name, '1.0.0', v.sha256, v.size, v.org_id, v.repo_check, v.repo_id, v.published_by, v.token_id, v.received_at, 0, NULL
       FROM packages p JOIN versions v ON v.org = 'long-org' AND v.name = 'zz.first' WHERE p.org = 'long-org' AND p.name <> 'zz.first'`),
   ]);
-  const names = ({ html }) => [...html.matchAll(/<tr><td><a href="\/packages\/long-org\/([\w.]+)"/g)].map(([, name]) => name);
+  const names = ({ html }) => [...html.matchAll(/<a href="\/packages\/long-org\/([\w.]+)"/g)].map(([, name]) => name);
 
   const first = await view("/packages");
   assert.deepEqual([names(first).length, names(first)[0]], [50, "zz.p209"], "the newest first");

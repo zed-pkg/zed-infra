@@ -85,7 +85,7 @@ Every sign-in with a service takes six digits from an authenticator app, such as
 
 - **A passkey** replaces both the service and the code (`shared/passkeys.js`). The device keeps the key and checks a fingerprint, face or PIN before it signs; we insist on that. Adding one takes a code from the app, not a recovery code, and removing one a sign-in from the last 10 minutes. An account can have ten. Whoever signed in with one cannot replace the authenticator app or make recovery codes (`sessions.second_factor` is 2), because that would also open what takes the app, such as the primary email. Each signature is for a challenge that works once, for five minutes and for one purpose. Passkeys belong to the host in `PUBLIC_URL`: if that changes, nobody can use theirs any more.
 
-- **A program** such as `zed` gets a token that its person allows in the browser (`shared/cli-requests.js`, after RFC 8628). `POST /cli/start` names it and what it asks for: permissions, one organization or all, and up to 365 days. The person opens `/cli`, compares the code, and confirms with a passkey or a code from the app, because a session alone would let a stranger's link do it. One network can have ten requests open (`cli_requests.network_sha256`). The program asks `POST /cli/token` until then, and the token is made when it is fetched. A passkey always needs a person, so what runs on its own uses such a token.
+- **A program** such as `zed` gets a token that its person allows in the browser (`shared/cli-requests.js`, after RFC 8628). `POST /cli/start` names it and what it asks for: permissions, one organization or all, and up to 365 days. The person opens `/cli`, compares the code, and confirms with a passkey or a code from the app, because a session alone would let a stranger's link do it. One network can have ten requests open (`cli_requests.network_sha256`), and requests that are over are deleted every hour. The program asks `POST /cli/token` until then, and the token is made when it is fetched. A passkey always needs a person, so what runs on its own uses such a token.
 
 `authenticators.secret` is encrypted with the Worker secret `TOTP_KEY` (AES-GCM), so the database or a backup alone gives nobody a code.
 
@@ -266,6 +266,23 @@ The operator token published these without a repository check. They have no `rec
 
 ```sh
 aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<account id>.r2.cloudflarestorage.com
+```
+
+## Logos of orgs and packages
+
+Owners upload a square PNG, JPEG or WebP on the page of their org or package (`accounts/src/icon-pages.js`). `shared/icon-image.js` checks it without decoding and keeps only the parts that make up the picture. It is stored in `icons` under its SHA-256 and served at `/icons/<sha256>`, which browsers keep for a day. The search and all lists show it.
+
+Without an upload, `accounts/src/logos.js` decides:
+
+- **An org** has the mark of zed. If an operator gave it a name from `reserved_orgs`, it has that company's logo from `accounts/public/brands/`. Those files come from `scripts/brand-logos.mjs`; look at each new one before you commit it. The logos are trademarks of their owners, so no other org may show them.
+- **A package** shows where its source and its mirrors are: GitHub, GitLab, Bitbucket, Codeberg, Gitea, SourceHut, SourceForge, Hugging Face, another Git host, or any set of these in one picture. `packages.hosts` holds the set, written with each version. It is NULL for packages from before, and then `repo_url` says it.
+
+To take a picture down everywhere, clear it and then delete it:
+
+```sql
+UPDATE orgs SET icon = NULL WHERE icon = '<sha256>';
+UPDATE packages SET icon = NULL WHERE icon = '<sha256>';
+DELETE FROM icons WHERE sha256 = '<sha256>';
 ```
 
 ## Backups

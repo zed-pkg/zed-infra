@@ -43,6 +43,9 @@ export function networkOf(address) {
   return all.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":");
 }
 
+/** Requests that are over. They hold a hash of a network address, so they go away also when nobody asks again. */
+export const forgetExpired = (db, now = unixNow()) => db.prepare("DELETE FROM cli_requests WHERE expires_at <= ?").bind(now);
+
 /** `{ secret, code }`, or `{ error }` in words for the person at the program. `address` is where the program is. */
 export async function askForToken(db, asked, address, now = unixNow()) {
   const { name, org = null, scopes, days } = asked ?? {};
@@ -55,7 +58,7 @@ export async function askForToken(db, asked, address, now = unixNow()) {
   if (org !== null && scopes.includes("claim")) return { error: "Only a token for all organizations can claim a new one." };
   const [secret, code] = [randomSecret(), newCode()];
   const [, added] = await db.batch([
-    db.prepare("DELETE FROM cli_requests WHERE expires_at <= ?").bind(now),
+    forgetExpired(db, now),
     db
       .prepare(
         `INSERT INTO cli_requests (device_sha256, code, name, org, scopes, days, expires_at, network_sha256) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
