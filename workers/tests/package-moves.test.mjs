@@ -26,7 +26,7 @@ const first = (sql, ...values) => db.prepare(sql).bind(...values).first();
 const all = async (sql, ...values) => (await db.prepare(sql).bind(...values).all()).results;
 const person = async (n) => {
   const login = `p-${count}-${n}`;
-  return (await createAccount(db, { provider: "github", subject: `${count}${n}`, login, account: login }, null, T0)).userId;
+  return (await createAccount(db, { provider: "github", subject: `${count}${n}`, login, account: login, email: `${login}@x.test`, emailVerified: true }, null, T0)).userId;
 };
 async function ownedOrg(slug, owner) {
   await run("INSERT INTO orgs (slug, id, collision_key, created_at) VALUES (?1, 'id-' || ?1, ?1, 1)", slug);
