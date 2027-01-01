@@ -46,7 +46,7 @@ export function keysPage(user, org, keys, recent) {
            <li>Enter the name and the public key that it shows. The private key stays on your computer. Keep a copy in a safe place.</li></ol>
          <form method="post" action="/keys">${hidden({ org })}
            <label>Name <input name="key_id" required maxlength="64" autocomplete="off" placeholder="my-laptop"></label>
-           <label>Public key <input name="public_key" required maxlength="65" size="50" autocomplete="off" placeholder="z6Mk..."></label>
+           <label>Public key <input name="public_key" required maxlength="65" size="50" autocomplete="off" placeholder="z4j4CKhxv1K5..."></label>
            <button>Add this key</button></form>
          <p class="note">Enter only a key that you made yourself. Somebody who sends you one wants to publish in your name.</p>`
       : `<p>Changing keys needs a sign-in from the last 10 minutes.</p><p><a class="button" href="/login?to=orgs">Sign in again</a></p>`}
