@@ -1201,14 +1201,19 @@ test("an address that is known only as a hash still finds its account, and is sh
     db.prepare("DELETE FROM identity_emails WHERE subject = '597'"),
     db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = '597'").bind(createHash("sha256").update("hashed@x.test").digest("hex")),
   ]);
-  assert.match((await view("/account", cookie)).html, /Primary email: not known[^]*We do not know your address at GitHub yet/);
+  const unknown = /Primary email: not known[^]*We have no verified email address from GitHub\./;
+  assert.match((await view("/account", cookie)).html, unknown);
+  // From before hashes were kept.
+  await db.prepare("UPDATE identities SET email_sha256 = NULL WHERE subject = '597'").run();
+  assert.match((await view("/account", cookie)).html, unknown);
+  await db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = '597'").bind(createHash("sha256").update("hashed@x.test").digest("hex")).run();
   claims.atlassian = { account_id: "5f:597", name: "Evil", email: "hashed@x.test" };
   assert.equal((await signInWith("atlassian")).status, 409);
   claims.google = { sub: "g-597", name: "Hashed", email: "Hashed@x.test", email_verified: true };
   const { cookie: same } = await signInWith("google");
   assert.match((await view("/account", same)).html, /Sign out hashed<[^]*Primary email: <strong>hashed@x\.test/);
   await signIn(597, "hashed", { email: "hashed@x.test" });
-  assert.doesNotMatch((await view("/account", cookie)).html, /We do not know your address/);
+  assert.doesNotMatch((await view("/account", cookie)).html, /no verified email address/);
 });
 
 test("every account has a picture, and its holder picks another", async () => {
