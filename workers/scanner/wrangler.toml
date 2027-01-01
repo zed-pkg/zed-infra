@@ -1,0 +1,26 @@
+name = "zpkg-scanner"
+main = "src/index.js"
+compatibility_date = "2026-08-28"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+
+# Scans published versions that have no scan by the current rules. Publishing
+# scans new ones by itself. It has no route, so only the schedule can start it.
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zpkg-registry"
+database_id = "481f00a2-dcfc-4ab7-8e4f-aabde85e116d"
+migrations_dir = "../registry-db/migrations"
+
+# Published files, read as everybody reads them.
+[[services]]
+binding = "CDN"
+service = "zpkg-cdn"
+
+[observability]
+enabled = true
+head_sampling_rate = 1

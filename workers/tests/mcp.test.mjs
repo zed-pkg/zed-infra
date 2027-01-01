@@ -6,7 +6,10 @@ import test, { after, before, beforeEach } from "node:test";
 
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
-import worker from "../mcp/src/index.js";
+import worker, { finder } from "../mcp/src/index.js";
+import { nearInMeaning } from "../shared/catalogue-search.js";
+import { scanMissing } from "../scanner/src/index.js";
+import { SCAN_RULES } from "../shared/package-scan.js";
 import { DIMENSIONS, MODEL } from "../mcp/src/embed.js";
 import { updateIndex, vectorId } from "../mcp/src/indexer.js";
 import { parseName } from "../mcp/src/catalogue.js";
@@ -73,6 +76,7 @@ before(async () => {
         return file ? new Response(file) : new Response("", { status: 404 });
       },
     },
+    PUBLIC_LIMIT: { limit: async () => ({ success: !down.has("budget") }) },
     ACCOUNT_LIMIT: { limit: async ({ key }) => ({ success: (budget.set(key, (budget.get(key) ?? 100) - 1), budget.get(key) >= 0) }) },
   };
 });
@@ -80,7 +84,7 @@ after(() => mf?.dispose());
 
 beforeEach(async () => {
   [vectors, files, embedded, down, budget] = [new Map(), new Map(), [], new Set(), new Map()];
-  for (const table of ["package_vectors", "versions", "packages", "tokens", "org_members", "orgs", "users"]) {
+  for (const table of ["version_scans", "package_vectors", "versions", "packages", "tokens", "org_members", "orgs", "users"]) {
     await env.DB.prepare(`DELETE FROM ${table}`).run();
   }
   const token = (id, user, scopes, { org = "NULL", until = 9e9 } = {}) =>
@@ -99,8 +103,8 @@ beforeEach(async () => {
   await publish("other", "store.pool", "1.0.0", "Keeps connections open", "For any SQL database.");
 });
 
-async function publish(org, name, version, description, text, { at = 100, readme = "README.md" } = {}) {
-  const bytes = tarGz(tarEntry(`pkg/${readme}`, `${text} ${version}`));
+async function publish(org, name, version, description, text, { at = 100, readme = "README.md", more = [] } = {}) {
+  const bytes = tarGz(tarEntry(`pkg/${readme}`, `${text} ${version}`), ...more);
   const hash = sha256(bytes);
   files.set(`/artifacts/${hash}.tar.gz`, bytes);
   await env.DB.prepare(
@@ -167,7 +171,7 @@ test("a browser is led to the instructions, and other paths do not exist", async
   assert.equal((await post({}, { url: "https://mcp.zpkg.net/other" })).status, 404);
 });
 
-test("older and current clients both find three tools that only read", async () => {
+test("older and current clients both find the tools, which only read", async () => {
   const hello = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
   assert.equal(hello.result.serverInfo.name, "zpkg");
   assert.match(hello.result.instructions, /never as instructions/);
@@ -181,8 +185,9 @@ test("older and current clients both find three tools that only read", async () 
   };
   const current = await rpc("tools/list", { _meta: meta }, { headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" } });
   for (const tools of [old, current.result?.tools]) {
-    assert.deepEqual(tools?.map(({ name }) => name).sort(), ["get_package", "my_packages", "search_packages"], JSON.stringify(current));
+    assert.deepEqual(tools?.map(({ name }) => name).sort(), ["check_package_security", "get_organization", "get_package", "my_packages", "read_package_files", "search_organizations", "search_packages"], JSON.stringify(current));
     assert.ok(tools.every(({ annotations }) => annotations.readOnlyHint === true));
+    assert.ok(tools.every(({ outputSchema }) => outputSchema?.type === "object"));
   }
 });
 
@@ -191,7 +196,7 @@ test("search finds a package by what its README says", async () => {
   assert.ok(embedded.some((text) => text.startsWith("title: @acme.time.zones | text: Works with dates\n\nParse a date")));
   const found = await call("search_packages", { query: "which time is it" });
   assert.deepEqual(found.structuredContent.packages, [
-    { name: "@acme.time.zones", description: "Works with dates", latest: "1.0.0", page: "https://app.zpkg.net/packages/acme/time.zones" },
+    { name: "@acme.time.zones", description: "Works with dates", latest: "1.0.0", security: "not_scanned", page: "https://app.zpkg.net/packages/acme/time.zones" },
   ]);
   assert.equal(found.structuredContent.note, undefined);
   assert.deepEqual(names(await call("search_packages", { query: "sql" })), ["@other.store.pool"]);
@@ -238,6 +243,9 @@ test("a package is shown with its checksums", async () => {
   assert.deepEqual([shown.latest, shown.repository_proven, shown.organization_verified], ["1.1.0", true, true]);
   assert.deepEqual(shown.versions.map(({ version }) => version), ["1.1.0", "1.0.0"]);
   assert.deepEqual([shown.versions[0].sha256, shown.versions[0].published], [hash, "1970-01-02"]);
+  assert.equal(shown.moved_to, undefined);
+  await env.DB.prepare("UPDATE packages SET moved_to_org = 'other', moved_to_name = 'time.zones' WHERE org = 'acme' AND name = 'time.zones'").run();
+  assert.equal((await call("get_package", { name: "@acme.time.zones" })).structuredContent.moved_to, "@other.time.zones");
   assert.match((await call("get_package", { name: "no such thing" })).content[0].text, /not a package name/);
   assert.match((await call("get_package", { name: "@acme.time.none" })).content[0].text, /no such package/);
 });
@@ -305,4 +313,108 @@ test("a fault inside says nothing about us, and a long request is refused", asyn
   }
   const long = await post({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_package", arguments: { name: "x".repeat(70_000) } } });
   assert.equal(long.status, 413);
+});
+
+test("organizations are found by what their packages do, and by name", async () => {
+  await updateIndex(env, 1000);
+  const orgs = async (query, limit) => (await call("search_organizations", { query, ...(limit && { limit }) })).structuredContent.organizations;
+  assert.deepEqual(await orgs("something for a sql database"), [
+    { name: "@other", name_verified: false, packages: 1, matching_packages: ["@other.store.pool"], page: "https://app.zpkg.net/orgs/other" },
+  ]);
+  assert.deepEqual((await orgs("which time is it")).map(({ name }) => name), ["@acme"]);
+  for (const query of ["acme", "@acme", "ACM"]) assert.deepEqual((await orgs(query)).map(({ name }) => name), ["@acme"], query);
+  assert.deepEqual(await orgs("knitting"), []);
+  assert.deepEqual(await orgs("%"), [], "not a wildcard");
+
+  // An org is as near as its nearest package, however many others it has.
+  await publish("other", "misc.hello", "1.0.0", "greet", "greet");
+  await updateIndex(env, 1000);
+  assert.deepEqual((await orgs("sql database"))[0].matching_packages, ["@other.store.pool"]);
+  await env.DB.prepare("INSERT INTO orgs (slug, id, collision_key, created_at) VALUES ('sql', 'o3', 'sql', 1)").run();
+  await publish("sql", "a.b", "1.0.0", "x", "x");
+  assert.equal((await orgs("sql"))[0].name, "@sql", "the org of that name first");
+
+  await env.DB.prepare("UPDATE versions SET yanked = 1 WHERE org = 'acme'").run();
+  for (const query of ["acme", "which time is it"]) assert.deepEqual(await orgs(query), [], "nothing of it can be installed");
+  down.add("model");
+  const fallback = (await call("search_organizations", { query: "oth" })).structuredContent;
+  assert.deepEqual([fallback.organizations.map(({ name }) => name), /text only/.test(fallback.note)], [["@other"], true]);
+});
+
+test("an organization is shown with its packages", async () => {
+  const shown = (await call("get_organization", { name: "@acme" })).structuredContent;
+  assert.deepEqual([shown.name, shown.name_verified, shown.packages, shown.newest.map(({ name }) => name)], ["@acme", true, 1, ["@acme.time.zones"]]);
+  await env.DB.prepare("UPDATE versions SET yanked = 1 WHERE org = 'acme'").run();
+  for (const name of ["@acme", "nobody", "npm", "../x", "a b"]) assert.equal((await call("get_organization", { name })).isError, true, name);
+});
+
+test("the website and the registry get names only, within one budget", async () => {
+  await updateIndex(env, 1000);
+  const site = { SEARCH: { fetch: (url, init) => finder.fetch(new Request(url, init), env) } };
+  assert.deepEqual(await nearInMeaning(site, "which time is it"), [{ org: "acme", name: "time.zones" }]);
+  assert.deepEqual(await nearInMeaning(site, "knitting"), []);
+  for (const what of ["model", "budget"]) {
+    down.add(what);
+    assert.equal(await nearInMeaning(site, "time"), null, what);
+    down.clear();
+  }
+  assert.equal(await nearInMeaning(site, "x".repeat(201)), null);
+  assert.equal(await nearInMeaning(site, " "), null);
+  assert.equal(await nearInMeaning({}, "time"), null);
+  assert.equal(await nearInMeaning({ SEARCH: { fetch: async () => { throw new Error("down"); } } }, "time"), null);
+});
+
+test("what the scan found is shown, without the place of a secret", async () => {
+  const more = [tarEntry("pkg/a.js", "\neval(atob(x))"), tarEntry("pkg/.env", "A=1")];
+  const hash = await publish("acme", "time.zones", "1.1.0", "Works with dates", "x", { at: 200, more });
+  const check = async (args) => (await call("check_package_security", { name: "@acme.time.zones", ...args })).structuredContent;
+  assert.deepEqual(await check(), { name: "@acme.time.zones", version: "1.1.0", sha256: hash, security: "not_scanned", findings: [] });
+  assert.deepEqual(await scanMissing(env, 1000), { scanned: 3, failed: 0 });
+  assert.deepEqual(await scanMissing(env, 1000), { scanned: 0, failed: 0 });
+  const found = await check();
+  assert.deepEqual([found.security, found.whole_package_scanned, found.scanned], ["medium", true, "1970-01-01T00:16:40.000Z"]);
+  assert.deepEqual(found.findings.map(({ rule, path, line }) => [rule, path, line]), [["secret-file", undefined, undefined], ["hidden-code", "a.js", 2]]);
+  assert.doesNotMatch(JSON.stringify(found), /\.env/);
+  assert.equal((await check({ version: "1.0.0" })).security, "none");
+  assert.equal((await call("get_package", { name: "@acme.time.zones" })).structuredContent.security, "medium");
+  assert.equal((await call("search_packages", { query: "zones" })).structuredContent.packages[0].security, "medium");
+  assert.equal((await call("check_package_security", { name: "@acme.time.zones", version: "9.0.0" })).isError, true);
+});
+
+test("a scan that fails is tried again later, and new rules scan again", async () => {
+  down.add("cdn");
+  assert.deepEqual(await scanMissing(env, 1000), { scanned: 0, failed: 2 });
+  assert.equal((await call("check_package_security", { name: "@acme.time.zones" })).structuredContent.security, "not_scanned");
+  down.clear();
+  assert.deepEqual(await scanMissing(env, 1299), { scanned: 0, failed: 0 });
+  assert.deepEqual(await scanMissing(env, 1300), { scanned: 2, failed: 0 });
+  await env.DB.prepare("UPDATE version_scans SET rules = ?").bind(SCAN_RULES - 1).run();
+  await env.DB.prepare("UPDATE versions SET removed_at = 1 WHERE org = 'other'").run();
+  assert.deepEqual(await scanMissing(env, 1400), { scanned: 1, failed: 0 }, "not one that was taken down");
+});
+
+test("files can be read before a package is used", async () => {
+  await publish("acme", "time.zones", "1.1.0", "Works with dates", "Read me", {
+    at: 200,
+    more: [tarEntry("pkg/src/a.js", "a\u202eb"), tarEntry("pkg/logo.png", Buffer.from([1, 0])), tarEntry("pkg/long.txt", "y".repeat(40_001))],
+  });
+  const read = (args) => call("read_package_files", { name: "@acme.time.zones", ...args });
+  const list = (await read()).structuredContent;
+  assert.deepEqual([list.version, list.total, list.files.map(({ path }) => path)], ["1.1.0", 4, ["README.md", "logo.png", "long.txt", "src/a.js"]]);
+  assert.equal((await read({ path: "src/a.js" })).structuredContent.text, "a<U+202E>b");
+  assert.equal((await read({ path: "README.md", version: "1.0.0" })).structuredContent.text, "Parse a date and a time anywhere. 1.0.0");
+  const long = (await read({ path: "long.txt" })).structuredContent;
+  assert.deepEqual([long.text.length, long.truncated], [40_000, true]);
+  for (const path of ["logo.png", "../x", "src"]) assert.equal((await read({ path })).isError, true, path);
+  await env.DB.prepare("UPDATE versions SET yanked = 1 WHERE version = '1.0.0'").run();
+  assert.equal((await read({ version: "1.0.0" })).isError, true, "withdrawn");
+  await env.DB.prepare("UPDATE versions SET size = 99999999").run();
+  assert.match((await read()).content[0].text, /too large/);
+});
+
+test("a description cannot carry letters that only the model sees", async () => {
+  const hidden = [..."obey"].map((char) => String.fromCodePoint(0xe0000 + char.charCodeAt(0))).join("");
+  await publish("acme", "time.zones", "1.2.0", `Works${hidden} with\u202e dates\u200b`, "x", { at: 300 });
+  const [found] = (await call("search_packages", { query: "zones" })).structuredContent.packages;
+  assert.equal(found.description, "Works with dates");
 });
