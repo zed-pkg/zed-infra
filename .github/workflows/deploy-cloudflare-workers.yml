@@ -142,6 +142,9 @@ jobs:
           deploy_one user-proxy zpkg-user-proxy
           deploy_one web-proxy zpkg-web-proxy
           deploy_one api-proxy zpkg-api-proxy
+          # Before the two that search with it. It reads files from the CDN Worker,
+          # which exists already.
+          deploy_one mcp zpkg-mcp
           deploy_one registry-proxy zpkg-registry-proxy
           # The website needs the registry's entry point, and its address the website.
           deploy_one accounts zpkg-accounts
@@ -150,7 +153,7 @@ jobs:
           deploy_one org-proxy zpkg-org-proxy
           deploy_one cdn-proxy zpkg-cdn
           # Last: it reads files from the CDN, and nothing depends on it.
-          deploy_one mcp zpkg-mcp
+          deploy_one scanner zpkg-scanner
 
       # The Worker's secrets are made *equal* to what this repository declares,
       # not merely topped up. A sync that only writes cannot take access away:

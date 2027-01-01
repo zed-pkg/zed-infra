@@ -1,6 +1,6 @@
 # Registry database
 
-One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts` and `mcp`.
+One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts`, `mcp` and `scanner`.
 
 - **D1 decides who may write:** users, sessions, tokens, orgs, members, the package catalogue and an audit log.
 - **R2 decides what exists.** A version is claimed by one create-if-absent write, and installs read only R2. If D1 is down, publishing stops and installs continue.
@@ -9,7 +9,7 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts` and `mc
 
 ## Set it up once
 
-1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts`, `mcp` and `registry-backup`.
+1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts`, `mcp`, `scanner` and `registry-backup`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
 3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
 4. For each other provider you want, make an OAuth app with the same callback. Put its client id into `accounts/wrangler.toml` and its secret into the repository secret. A provider without both is not offered.
@@ -31,7 +31,7 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
-`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. `/choose` shows each with its picture, its name and those of its addresses that this person has just shown, and the person confirms one, also when there is only one. It shows nothing else, because no code was entered yet, and whoever controls one address must not learn the others. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Then `/verify` asks for a code ("Second step" below). Until that is done, `signups` keeps what the provider said and what the person chose, for ten minutes after each step.
+`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. `/choose` shows each with its picture, its name and those of its addresses that this person has just shown, and the person confirms one, also when there is only one. It shows nothing else, because no code was entered yet, and whoever controls one address must not learn the others. Without any, `/signup` shows who they are at that provider and asks for a username for the new account. Then `/verify` asks for a code ("Second step" below). Until that is done, `signups` keeps what the provider said and what the person chose, for ten minutes after each step.
 
 Somebody who signs up and has an account already may create another one. There are two limits, each counted by itself (`MAX_ACCOUNTS`): five accounts for one verified email address, whichever services it comes from, and five for one account at a service, such as one GitHub account, whichever addresses that has. They hold for creating an account and for adding a service under "Account". Somebody who opens an account by its address is stopped only by the second one, because the account exists already. Nobody loses an account that they have: when a service reports a new address, an address can get more than five, and then it creates no others. The publishing limits count all accounts that share a sign-in or an address together, so this gives nobody more room.
 
@@ -42,6 +42,15 @@ Whoever controls an email address, also by buying an expired domain, can choose 
 A person can add an address that none of their services has (`shared/account-emails.js`). We mail six digits to it, which work for ten minutes, five tries and only in the account that asked. Asking needs a sign-in from the last 10 minutes. We send at most 5 a day for one person, 3 to one address and 200 in all. The address becomes a row in `identities` with the provider `email`, so it counts like the verified address of a service and under the same limits, but it is no way to sign in by itself. Messages need `DOMAIN_MAIL_FROM` ("Domain codes" below); without it the page says that this is not available yet.
 
 Choosing another primary address takes a code from the authenticator app. A recovery code does not do. `users.primary_email` holds the choice, which stops counting when the account no longer has that address.
+
+### Usernames
+
+Every new account picks a username, such as `alex-work` (`shared/usernames.js`). An account from before is asked after its next sign-in, and shows its name at the service until then.
+
+- **It proves nothing.** An org still takes the proofs below. So that nobody takes a username for an org, the name of an org is left to its members, and reserved names are left to nobody.
+- **Names that differ only in `-` are the same one.** `usernames` keeps every name that an account has had, so nobody can take an old one and pass for its holder.
+- **It can be changed** once in 30 days. The first choice does not count.
+- Authenticator apps show the username from when they were connected.
 
 Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avatar` says which of 120 the person picked.
 
@@ -156,9 +165,36 @@ Every version carries `checks`. `checks.repository` is `proven` when the reposit
 
 A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
 
+## Security scan
+
+The registry scans every new version while it is published (`shared/package-scan.js`). The rules are fixed patterns: nothing is run and no model is asked, so a package cannot talk its way out. They look at the first 2 MB of each file, and at 48 MB in all; if that leaves something out, the result says so.
+
+| Level | What |
+|---|---|
+| high | a live token; a program that is named like a picture or a text; the address of a mining pool; an npm install script that downloads something; code that names both stored credentials and a place where stolen data is often sent |
+| medium | a private key, or a file that usually holds secrets; invisible or direction-changing characters; code that is unpacked and run, or downloaded and run; stored credentials or such a place alone |
+| low | any other npm install script; a compiled program |
+
+**Only a live token stops a publish** (`secret_in_package`, 422), because a version can never be changed and everybody could read it. It has to fit the exact form of a token of GitHub, npm, zpkg, GitLab, PyPI, Anthropic, OpenAI, Stripe, Slack or AWS, for GitHub and npm with its checksum. Everything else can have a good reason, so it is only shown: on the package's page and by the MCP server. Nothing is withdrawn by itself.
+
+`version_scans` keeps the findings: the rule, the file and the line, and never the secret. Where a secret is, only members of the org can see; others see only that there is one.
+
+`scanner` scans every five minutes what has no scan by the current rules, 20 versions at a time and the newest first: versions from before there were scans, and those whose scan could not be saved. After a change of the rules, raise `SCAN_RULES`, and it scans everything again.
+
+To see what needs a look: `SELECT org, name, version, findings FROM version_scans WHERE level = 'high'`.
+
+## Search by meaning
+
+The website, `/v1/search` at the registry and the MCP server find packages and orgs by what they do. Only `mcp` has the model and the index. The other two ask it through the entry point `finder`, which has no address. They get names back and look each up in D1, so a withdrawn version never appears. All of them together may ask 600 times a minute (`PUBLIC_LIMIT`). Above that, after 2.5 seconds, or when `mcp` is down, they show what matches the text.
+
+- **Packages:** `/packages` on the website and `/v1/search` list first what matches the text, in the order as before, and then what is near in meaning. In `/v1/search` those are only on the first page, and only as many as `limit` leaves room for.
+- **Orgs:** an org has no description of its own, so it is as near as its nearest package (`findOrgs` in `shared/catalogue-search.js`). There are no vectors of orgs. The website and the MCP server say which packages were the reason.
+
+`LEAST_SCORE` in `mcp/src/search.js` decides what is near enough. It was measured with the real model; measure it again with another one.
+
 ## Search for AI tools
 
-`mcp` serves `https://mcp.zpkg.net/mcp` with three tools: `search_packages`, `get_package` and `my_packages`. One account may send 60 requests a minute, with all its tokens together (`ACCOUNT_LIMIT`).
+`mcp` serves `https://mcp.zpkg.net/mcp` with seven tools that only read: `search_packages`, `search_organizations`, `get_organization`, `get_package`, `check_package_security`, `read_package_files` and `my_packages`. Descriptions and files come from strangers and go to a model, so characters that people cannot see are taken out of descriptions, and written out as `<U+202E>` in files. One account may send 60 requests a minute, with all its tokens together (`ACCOUNT_LIMIT`).
 
 A search joins two lists: the text search of the registry, and the packages nearest in meaning in the Vectorize index `zpkg-packages`. A package's vector comes from its name, its description and the start of its README. What the index finds is looked up in D1 before it is shown, so a withdrawn version never appears. When the model or the index is down, the text search answers alone and says so.
 
@@ -181,7 +217,7 @@ aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<a
 
 ## Backups
 
-`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads`, `package_vectors` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads`, `package_vectors`, `version_scans` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
 
 To restore, create a new database, apply the migrations, and then:
 
@@ -193,7 +229,7 @@ npx wrangler d1 execute <new database> --remote --file restore.sql
 
 The restore marks every token revoked, because a token revoked after the backup would otherwise work again. People create new ones.
 
-Before you point the three `wrangler.toml` files at the new database id, repeat what happened after the backup was taken. The old database's `audit_log` lists token, org and publishing changes; disabled accounts are only in its `users.disabled_at`:
+Before you point the `wrangler.toml` files at the new database id, repeat what happened after the backup was taken. The old database's `audit_log` lists token, org and publishing changes; disabled accounts are only in its `users.disabled_at`:
 
 - disable the accounts that were disabled since (`UPDATE users SET disabled_at = ... WHERE id = ...`);
 - copy `authenticators` and `recovery_codes` from the old database, or a replaced app and used recovery codes work again;

@@ -4,10 +4,10 @@
  * that is down never stops a publish, and what failed is tried again.
  */
 
-import { readArchive } from "../../shared/archive-files.js";
+import { NEWEST } from "../../shared/catalogue-search.js";
 import { packageName } from "../../shared/package-segment.js";
-import { NEWEST } from "./catalogue.js";
 import { embedPackage, MODEL } from "./embed.js";
+import { archiveFiles } from "./files.js";
 
 const PER_RUN = 20;
 const MAX_GONE = 100;
@@ -15,7 +15,7 @@ const MAX_GONE = 100;
 const MAX_ARCHIVE_BYTES = 5 * 1024 * 1024;
 /** The model reads 8,192 tokens, and in some languages a character is one. */
 const MAX_README_CHARS = 6000;
-const README = /^pkg\/readme(?:\.(?:md|markdown|rst|txt))?$/i;
+const README = /^readme(?:\.(?:md|markdown|rst|txt))?$/i;
 const FIRST_RETRY = 300;
 const LAST_RETRY = 24 * 3600;
 
@@ -28,19 +28,8 @@ export async function vectorId(org, name) {
 /** The README in the archive, or "" when it has none that we can read. */
 async function readme(env, { sha256, size }) {
   if (size > MAX_ARCHIVE_BYTES) return "";
-  for (const extension of ["tar.gz", "zip"]) {
-    const response = await env.CDN.fetch(`https://cdn.zpkg.net/artifacts/${sha256}.${extension}`);
-    if (response.status === 404) continue;
-    if (!response.ok) throw new Error(`the CDN answered ${response.status}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    try {
-      const file = readArchive(bytes).find(({ path }) => README.test(path));
-      return file ? new TextDecoder().decode(file.data).slice(0, MAX_README_CHARS) : "";
-    } catch {
-      return "";
-    }
-  }
-  throw new Error("the CDN does not have the file");
+  const file = (await archiveFiles(env, sha256))?.find(({ path }) => README.test(path));
+  return file ? new TextDecoder().decode(file.data).slice(0, MAX_README_CHARS) : "";
 }
 
 async function addOne(env, row, now) {

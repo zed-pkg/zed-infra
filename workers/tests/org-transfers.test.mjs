@@ -25,7 +25,7 @@ const first = (sql, ...values) => db.prepare(sql).bind(...values).first();
 async function user(subject, login, now = T0) {
   const person = { provider: "github", subject: String(subject), login, account: login };
   const [known] = (await accountsFor(db, person)).accounts;
-  return (await (known ? openAccount(db, person, known.id, now) : createAccount(db, person, now))).userId;
+  return (await (known ? openAccount(db, person, known.id, now) : createAccount(db, person, null, now))).userId;
 }
 const claim = (person, name, now = T0) => claimOrg(db, person, name, async () => false, now);
 const outcome = async (id) => (await first("SELECT outcome FROM org_transfers WHERE id = ?", id)).outcome;

@@ -1,6 +1,6 @@
 # zpkg.net edge workers
 
-Nine Cloudflare Workers, one hostname each. A proxied (orange-cloud) DNS
+Nine Cloudflare Workers with one hostname each, and two without any: `registry-backup` and `scanner`. A proxied (orange-cloud) DNS
 record already gives WAF and DDoS; these Workers add *logic* the DNS record
 cannot: GitHub and *public* native registries as a read-only backup when
 `registry.zpkg.net` / R2 is down.
@@ -15,7 +15,8 @@ cannot: GitHub and *public* native registries as a read-only backup when
 | `user-proxy` | `user.zpkg.net` | Redirects to `app.zpkg.net`. |
 | `accounts` | `auth.zpkg.net` | The website `app.zpkg.net`: sign in with GitHub, GitLab, Google or Atlassian and a code from an authenticator app, packages, organizations and tokens. Anybody can look at `/packages`, `/orgs/<org>` and `/packages/<org>/<name>` without signing in. It reads the `zpkg-registry` D1 database and has no access to R2. To claim an organization, publish or withdraw a version it asks `registry-proxy` through the entry point `site`, which has no address. `auth.zpkg.net` only leads to the website, and is where the providers return to. |
 | `org-proxy` | `org.zpkg.net` | Originless Custom Domain for organization login. `/zed-pkg`, `/orgs/zed-pkg`, and `/login?org=zed-pkg` redirect only to `https://app.zpkg.net/orgs`. Unknown paths and untrusted redirect input fail before I/O. |
-| `mcp` | `mcp.zpkg.net` | The registry for AI tools, over the Model Context Protocol at `/mcp`. Needs a token that may `read`, and changes nothing. Searches by meaning with Workers AI and Vectorize. `app.zpkg.net/mcp` explains it to users. |
+| `mcp` | `mcp.zpkg.net` | The registry for AI tools, over the Model Context Protocol at `/mcp`. Needs a token that may `read`, and changes nothing. Searches by meaning with Workers AI and Vectorize, also for the website and the registry. `app.zpkg.net/mcp` explains it to users. |
+| `scanner` | none | Scans published versions for leaked secrets and hidden code, on a schedule. Publishing scans new versions by itself. |
 
 `cdn.zpkg.net` uses its existing proxied DNS record plus the exact
 `cdn.zpkg.net/*` Worker Route declared in `cdn-proxy/wrangler.toml`. The R2
