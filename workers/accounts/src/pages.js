@@ -310,10 +310,11 @@ function claims(orgs, proofs) {
 const placeOf = ({ provider, subject, account }) => (provider === "dns" ? subject : `${HOSTS[provider] ?? provider}/${account}`);
 const HOSTS = { github: "github.com", gitlab: "gitlab.com", bitbucket: "bitbucket.org" };
 
-export function domainPage(user, { domain, name }, { host, text }, reason = null) {
+export function domainPage(user, { domain, name }, { host, text }, { notice, mailboxes = [] } = {}) {
   return page(
     `Show that ${domain} is yours`,
-    `${reason ? `<p class="notice">${escape(reason)}</p>` : ""}
+    `${notice ? `<p class="notice">${escape(notice)}</p>` : ""}
+     ${mailboxes.length ? byMail(domain, mailboxes) : ""}
      <p>Add this TXT record where you manage the domain's DNS:</p>
      ${table(["Type", "Name", "Value"], [`<tr><td>TXT</td><td><code>${escape(host)}</code></td><td><code>${escape(text)}</code></td></tr>`])}
      <p class="note">Some providers add the domain by themselves. There the name is only <code>_zpkg</code>.</p>
@@ -323,6 +324,15 @@ export function domainPage(user, { domain, name }, { host, text }, reason = null
     { user },
   );
 }
+
+const byMail = (domain, mailboxes) =>
+  `<h2>With an email</h2><p>We send a code to an address that belongs to whoever runs the domain. Other addresses do not count.</p>
+     <form method="post" action="/domains/mail">${hidden({ domain })}<label>Address <select name="mailbox">${mailboxes
+       .map((mailbox) => `<option value="${mailbox}">${mailbox}@${escape(domain)}</option>`)
+       .join("")}</select></label> <button>Send a code</button></form>
+     <form method="post" action="/domains/code">${hidden({ domain })}<label>Code <input name="code" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+       <button>Use code</button></form>
+     <h2>With a DNS record</h2>`;
 
 export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize = 50 } = {}) {
   const members = org.members.map(({ login, role }) => `<tr><td>${escape(login)}</td><td>${escape(role)}</td></tr>`);

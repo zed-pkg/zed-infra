@@ -30,6 +30,10 @@ OPERATORS = "github:2148448"
 # new owner. "true" switches on the pages and the schedule below.
 TRANSFERS_ENABLED = "false"
 
+# Who mails the codes that show a domain. Empty hides it. Before setting it, see
+# "Domain codes" in ../registry-db/README.md.
+DOMAIN_MAIL_FROM = ""
+
 # Completes transfers whose waiting time is over.
 [triggers]
 crons = ["41 * * * *"]
@@ -45,6 +49,10 @@ migrations_dir = "../registry-db/migrations"
 binding = "REGISTRY"
 service = "zpkg-registry-proxy"
 entrypoint = "site"
+
+[[send_email]]
+name = "EMAIL"
+allowed_sender_addresses = ["codes@mail.zpkg.net"]
 
 # How often one address may open the public pages. The same budget as searching
 # at the registry, because the id is the same.

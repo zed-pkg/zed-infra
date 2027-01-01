@@ -45,7 +45,7 @@ Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avat
 The name `foo` takes two proofs, shown by one person within an hour:
 
 - an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`);
-- either a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` (`accounts/src/domains.js`), or the name `foo` on a second of these hosts. Subdomains such as foo.github.io do not count, and neither do two domains.
+- either a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` or a code mailed to its administrator (`accounts/src/domains.js`), or the name `foo` on a second of these hosts. Subdomains such as foo.github.io do not count, and neither do two domains.
 
 One alone is not enough, because foo.com, foo.org and github.com/foo can be three different owners. With two, the org is plain `foo`, whatever the ending of the domain. If two people each have two, the first to claim gets it. Two hosts are the weaker way: a name that is still free on both costs nothing to register. `verified_by` shows which way was used. npm cannot be a proof, because it has no sign-in for other sites.
 
@@ -56,6 +56,10 @@ We read the list of organizations once, and GitHub's and GitLab's access is give
 The table `reserved_orgs` adds well-known companies and projects. The list is in `migrations/0006_reserved_orgs.sql`, without `-` and `_`, so `red-hat` is as reserved as `redhat`. It leaves out companies whose name is an ordinary word that many projects use. To change it, add a migration. An org that has an owner already keeps its name.
 
 **Codes.** The owner of a reserved name writes to the operator (`shared/contact.js`), from an address at the company's own domain. Anybody can write any sender into an email, so always answer to that address and never to another one they mention. An operator makes a code at https://app.zpkg.net/codes and sends it there. Whoever signs in and enters it under "Your organizations" gets the name. It works once and for 20 days, a newer code replaces it, and it never takes a name from somebody who has it (`shared/org-codes.js`). We keep only the hash. `OPERATORS` in `accounts/wrangler.toml` lists who can make codes.
+
+**Domain codes.** Instead of the TXT record, a person can have a code sent to `admin@`, `administrator@`, `webmaster@`, `hostmaster@` or `postmaster@` at the domain, the addresses that certificate authorities use for the same purpose. No other address counts, because it may belong to any user of the domain. The code works for a day, and only for the person who asked and that domain (`shared/domain-codes.js`). We send at most 5 a day for one person, 3 to one domain and 200 in all.
+
+This is off while `DOMAIN_MAIL_FROM` in `accounts/wrangler.toml` is empty. To switch it on, the Cloudflare account needs the Workers Paid plan, because the free one sends only to addresses that confirmed it. Then add `mail.zpkg.net` under Email Service, Email Sending, and set `DOMAIN_MAIL_FROM = "codes@mail.zpkg.net"`, the one sender that the binding allows. The records for zpkg.net itself, which refuse all mail, stay as they are.
 
 There is an older way without a code, for a person who has signed in with GitHub: an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. A reviewer of the environment `registry-operator` has to approve each run. That environment holds `CLOUDFLARE_D1_TOKEN`, which can only change D1.
 
