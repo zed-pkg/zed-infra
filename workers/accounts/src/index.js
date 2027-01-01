@@ -49,7 +49,7 @@ import { providersFor } from "./providers.js";
 import { mcpPage } from "./mcp-page.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
-import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, show, signup, welcome } from "./sign-in.js";
+import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, pickUsername, show, signup, username, welcome } from "./sign-in.js";
 import * as factor from "./second-factor.js";
 import * as transfers from "./transfers.js";
 
@@ -107,7 +107,7 @@ const OPEN = {
   "GET /": home,
   "GET /login": login,
   "GET /signup": signup,
-  "POST /signup": createAccount,
+  "POST /signup": withForm(createAccount),
   "GET /choose": choose,
   "POST /choose": withForm(chosen),
   "GET /verify": factor.verify,
@@ -129,6 +129,8 @@ const SIGNED_IN = {
   "GET /account": account,
   "POST /account/connect": withForm(connect),
   "POST /account/avatar": withForm(pickAvatar),
+  "GET /account/username": username,
+  "POST /account/username": withForm(pickUsername),
   "GET /account/authenticator": withForm(factor.replacement),
   "POST /account/authenticator": withForm(factor.startReplacement),
   "POST /account/authenticator/check": withForm(factor.replaced),
