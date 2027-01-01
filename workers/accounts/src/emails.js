@@ -140,26 +140,34 @@ export async function startChange(context) {
 
 async function mailAndAsk(env, user, change) {
   for (const email of change.inboxes) {
-    const code = await newEmailCode(env.DB, user.id, email, change.purpose);
-    if (!code) return stop(user, "Enough messages were sent today. Try again tomorrow.", 429);
-    try {
-      await env.EMAIL.send({ to: email, from: { email: env.DOMAIN_MAIL_FROM, name: "zpkg" }, subject: "Your code for zpkg", text: message(env, change.what, code) });
-    } catch (error) {
-      console.error("email code failed", error.code ?? error);
-      return stop(user, `We could not send a message to ${email}.`, 502);
-    }
+    const failed = await mailCode(env, user.id, email, change.purpose, `Somebody who signed in at ${env.PUBLIC_URL} wants to ${change.what}.`);
+    if (failed === "limit") return stop(user, "Enough messages were sent today. Try again tomorrow.", 429);
+    if (failed) return stop(user, `We could not send a message to ${email}.`, 502);
   }
   return askPage(env, user, change);
 }
 
+/** Mail a new code for this purpose. Returns null, or why not: "limit" or "failed". `why` is the first line of the message. */
+export async function mailCode(env, userId, email, purpose, why) {
+  const code = await newEmailCode(env.DB, userId, email, purpose);
+  if (!code) return "limit";
+  try {
+    await env.EMAIL.send({ to: email, from: { email: env.DOMAIN_MAIL_FROM, name: "zpkg" }, subject: "Your code for zpkg", text: message(why, code) });
+    return null;
+  } catch (error) {
+    console.error("email code failed", error.code ?? error);
+    return "failed";
+  }
+}
+
 /** It does not name the account, because people choose their own names, and those could say anything. */
-const message = (env, what, code) => `Somebody who signed in at ${env.PUBLIC_URL} wants to ${what}.
+const message = (why, code) => `${why}
 
 If that is you, this is the code:
 
 ${code}
 
-It works for ${EMAIL_CODE_SECONDS / 60} minutes, and only for this change.
+It works for ${EMAIL_CODE_SECONDS / 60} minutes, and only for this.
 
 If you do not know about this, do nothing and do not pass the code on. Nothing happens without it.
 `;

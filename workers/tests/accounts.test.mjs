@@ -281,9 +281,25 @@ async function codeFor(signup) {
   return codeAt(await openSecret(TOTP_KEY, (app ?? choice).secret), present());
 }
 
+/** Enters the code from the message that was sent last, where a service opens an account for the first time. */
+async function enterInboxCode(signup) {
+  const [message] = (await mails()).slice(-1);
+  assert.match(message.text, /wants to open your account/);
+  return post("/verify/email", signup, { code: message.text.match(/^\d{6}$/m)[0] });
+}
+
 /** Enters the code, and goes on past the recovery codes of a new app. */
 async function enterCode(signup) {
-  const entered = await post("/verify", signup, { code: await codeFor(signup) });
+  // An account without an app takes the code from the inbox first.
+  if ((await view("/verify", signup)).headers.get("location") === "/verify/email") {
+    assert.equal((await post("/verify/email/send", signup)).status, 303);
+    assert.equal((await enterInboxCode(signup)).headers.get("location"), "/verify");
+  }
+  let entered = await post("/verify", signup, { code: await codeFor(signup) });
+  if (entered.headers.get("location") === "/verify/email") {
+    assert.equal(cookieFrom(entered, "__Host-zpkg_session"), undefined, "the inbox is still to come");
+    entered = await enterInboxCode(signup);
+  }
   const html = await entered.text();
   const next = html.match(/href="([^"]+)">I have saved them/)?.[1];
   return { status: next ? 303 : entered.status, location: next ?? entered.headers.get("location"), cookie: cookieFrom(entered, "__Host-zpkg_session"), html };
@@ -1442,6 +1458,175 @@ test("wrong codes in a row make everybody wait longer each time, and a recovery 
   assert.ok(await signIn(7020, "guessed"));
   const { tries, retry_at: wait } = await appOf("guessed");
   assert.deepEqual([tries, wait], [0, 0], "the right code starts over");
+});
+
+/** A Google account opens an account here, and then GitHub names the same address for the first time. */
+async function firstTime(id, { more = [], gmail = `inbox-${id}@x.test` } = {}) {
+  await db.prepare("DELETE FROM email_codes").run();
+  claims.google = { sub: `g-${id}`, name: `Inbox ${id}`, email: gmail, email_verified: true };
+  const { cookie } = await signInWith("google");
+  const account = await userIdOf(`Inbox ${id} (Google)`);
+  await mails();
+  const again = async () => {
+    profile = { id, login: `inbox-${id}`, email: gmail, more };
+    const { signup } = await offered("/login?with=github");
+    assert.equal((await post("/choose", signup, { account })).headers.get("location"), "/verify");
+    return signup;
+  };
+  const linked = async () => (await db.prepare("SELECT 1 FROM identities WHERE provider = 'github' AND subject = ?").bind(String(id)).first()) !== null;
+  return { cookie, account, again, linked, email: gmail };
+}
+const inbox = async (signup, code) => {
+  const answer = await post("/verify/email", signup, { code });
+  return { status: answer.status, location: answer.headers.get("location"), cookie: cookieFrom(answer, "__Host-zpkg_session"), html: await answer.text() };
+};
+const codeIn = ({ text }) => text.match(/^\d{6}$/m)[0];
+
+test("a service that opens an account for the first time takes a code from its inbox, once", async () => {
+  const { again, linked, email } = await firstTime(17600);
+  const signup = await again();
+  // Nothing is mailed before the code from the app.
+  assert.equal((await view("/verify/email", signup)).headers.get("location"), "/verify");
+  assert.equal((await post("/verify/email/send", signup)).headers.get("location"), "/verify");
+  assert.equal((await inbox(signup, "000000")).location, "/verify");
+  const right = await codeFor(signup);
+  assert.equal((await enters(signup, wrongFor(right))).status, 400);
+  assert.deepEqual(await mails(), []);
+
+  const entered = await enters(signup, await codeFor(signup));
+  assert.deepEqual([entered.status, entered.location, entered.cookie], [303, "/verify/email", undefined]);
+  const [message, ...others] = await mails();
+  assert.deepEqual([message.to, others.length], [email, 0]);
+  assert.match(message.text, /open your account at https:\/\/app\.zpkg\.net with a GitHub account/);
+  for (let n = 0; n < 2; n += 1) assert.match((await view("/verify/email", signup)).html, /inbox-17600@x\.test/);
+  assert.equal((await view("/verify", signup)).headers.get("location"), "/verify/email");
+  assert.deepEqual(await mails(), [], "opening a page sends nothing");
+  assert.equal(await linked(), false);
+
+  const wrong = await inbox(signup, wrongFor(codeIn(message)));
+  assert.deepEqual([wrong.status, wrong.cookie], [400, undefined]);
+  assert.equal((await post("/verify/email", signup, { code: codeIn(message) }, "https://evil.example")).status, 403);
+  assert.equal(await linked(), false);
+  const both = await Promise.all([inbox(signup, codeIn(message)), inbox(signup, codeIn(message))]);
+  assert.equal(both.filter(({ cookie }) => cookie).length, 1, "it works once");
+  assert.equal(await linked(), true);
+
+  // From then on the app is enough.
+  const next = await enters(...(await again().then(async (one) => [one, await codeFor(one)])));
+  assert.deepEqual([next.location, Boolean(next.cookie)], ["/", true]);
+  assert.deepEqual(await mails(), []);
+});
+
+test("the inbox is that of the primary address, and its code is for one service and one account", async () => {
+  const { again, linked, cookie, account } = await firstTime(17601, { more: [] });
+  // The account gets another address and makes it the primary one.
+  claims.gitlab = { sub: "17601", nickname: "main-17601", email: "main-17601@x.test", email_verified: true };
+  await db.batch([
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('gitlab', '17601', ?, 'main-17601 (GitLab)', 1)").bind(account),
+    db.prepare("INSERT INTO identity_emails (provider, subject, email, is_main) VALUES ('gitlab', '17601', 'main-17601@x.test', 1)"),
+    db.prepare("UPDATE users SET primary_email = 'main-17601@x.test' WHERE id = ?").bind(account),
+  ]);
+  assert.match((await view("/account", cookie)).html, /Primary email: <strong>main-17601@x\.test/);
+  const signup = await again();
+  await enters(signup, await codeFor(signup));
+  const [message] = await mails();
+  assert.equal(message.to, "main-17601@x.test", "not the address that led here");
+
+  // A code for a change of addresses does not do, nor one for another service.
+  const other = async (purpose) => {
+    const hash = createHash("sha256").update(JSON.stringify(["zpkg-email", account, "main-17601@x.test", purpose, "123456"])).digest("hex");
+    await db.prepare("UPDATE email_codes SET tries = 0, code_sha256 = ?").bind(hash).run();
+    return inbox(signup, "123456");
+  };
+  for (const purpose of ["add:main-17601@x.test", "open:gitlab:17601", "open:github:176010"]) assert.equal((await other(purpose)).status, 400, purpose);
+  assert.equal(await linked(), false);
+  assert.equal((await other("open:github:17601")).status, 303);
+  assert.equal(await linked(), true);
+});
+
+test("an account without an app takes the inbox first, and does not name an address that was not shown", async () => {
+  const { again, linked, account } = await firstTime(17602);
+  await db.batch([
+    db.prepare("DELETE FROM recovery_codes WHERE user_id = ?").bind(account),
+    db.prepare("DELETE FROM authenticators WHERE user_id = ?").bind(account),
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('gitlab', '17602', ?, 'x (GitLab)', 1)").bind(account),
+    db.prepare("INSERT INTO identity_emails (provider, subject, email, is_main) VALUES ('gitlab', '17602', 'secret-17602@x.test', 1)"),
+    db.prepare("UPDATE users SET primary_email = 'secret-17602@x.test' WHERE id = ?").bind(account),
+  ]);
+  const signup = await again();
+  // Whoever has only an old address cannot connect their own app.
+  assert.equal((await view("/verify", signup)).headers.get("location"), "/verify/email");
+  assert.equal((await enters(signup, await codeFor(signup))).location, "/verify/email");
+  assert.equal(await db.prepare("SELECT 1 FROM authenticators WHERE user_id = ?").bind(account).first(), null);
+  const { html } = await view("/verify/email", signup);
+  assert.match(html, /the primary address of this account/);
+  assert.match(html, /Send me a code/);
+  assert.doesNotMatch(html, /name="code"/);
+  assert.deepEqual(await mails(), [], "only the button sends");
+  await post("/verify/email/send", signup);
+  const [message] = await mails();
+  assert.equal(message.to, "secret-17602@x.test");
+  assert.doesNotMatch((await view("/verify/email", signup)).html, /secret-17602/);
+  const wrong = await inbox(signup, wrongFor(codeIn(message)));
+  assert.equal(wrong.status, 400);
+  assert.doesNotMatch(wrong.html, /secret-17602/);
+  assert.deepEqual([(await inbox(signup, codeIn(message))).location, await linked()], ["/verify", false]);
+  assert.match((await view("/verify", signup)).html, /otpauth/);
+  assert.ok((await enterCode(signup)).cookie);
+  assert.equal(await linked(), true);
+});
+
+test("messages for a sign-in are counted apart, and a message that fails opens nothing", async () => {
+  const { again, linked, account, cookie } = await firstTime(17603);
+  const signup = await again();
+  await enters(signup, await codeFor(signup));
+  for (let n = 0; n < 4; n += 1) assert.equal((await post("/verify/email/send", signup)).status, 303);
+  const fifth = (await mails()).at(-1);
+  const full = await post("/verify/email/send", signup);
+  assert.equal(full.status, 429);
+  assert.match(await full.text(), /Enough messages were sent today/);
+  assert.equal((await sendTo("new-17603@mail.test", cookie)).status, 200, "the person can still change addresses");
+  await mails();
+  assert.equal((await inbox(signup, codeIn(fifth))).status, 303, "a code for a change does not replace it");
+  assert.equal(await linked(), true);
+
+  // The other way round: all messages for changes are used up.
+  const next = await firstTime(17604);
+  const row = db.prepare("INSERT INTO email_codes (user_id, email, code_sha256, sent_at) VALUES (?, ?, '', unixepoch())");
+  await db.batch(Array.from({ length: 200 }, (_, n) => row.bind(account, `x-${n}@x.test`)));
+  assert.equal((await sendTo("more-17603@mail.test", cookie)).status, 429);
+  const open = await next.again();
+  assert.equal((await enters(open, await codeFor(open))).location, "/verify/email");
+  assert.equal((await enterInboxCode(open)).status, 303);
+  assert.equal(await next.linked(), true);
+
+  const failing = await firstTime(17605, { gmail: "hostmaster@inbox-17605.test" });
+  const stuck = await failing.again();
+  const answer = await enters(stuck, await codeFor(stuck));
+  assert.deepEqual([answer.status, answer.cookie], [502, undefined]);
+  assert.match(answer.html, /could not send the message/);
+  assert.equal(await failing.linked(), false);
+});
+
+test("a recovery code needs the inbox too, and another app in the meantime asks again", async () => {
+  const { again, linked, account } = await firstTime(17606);
+  const recovery = "abcd-efgh-ijkl-mnop";
+  await db.prepare("INSERT INTO recovery_codes (user_id, code_sha256) VALUES (?, ?)").bind(account, createHash("sha256").update(recovery.replaceAll("-", "")).digest("hex")).run();
+  const signup = await again();
+  assert.equal((await enters(signup, recovery)).location, "/verify/email");
+  const [message] = await mails();
+  await db.prepare("UPDATE authenticators SET added_at = added_at + 1 WHERE user_id = ?").bind(account).run();
+  assert.equal((await inbox(signup, codeIn(message))).location, "/verify");
+  assert.equal(await linked(), false);
+  await db.prepare("UPDATE authenticators SET added_at = added_at - 1 WHERE user_id = ?").bind(account).run();
+  const opened = await inbox(signup, codeIn(message));
+  assert.deepEqual([opened.location, Boolean(opened.cookie)], ["/account#authenticator", true]);
+  // Choosing again starts over.
+  const second = await firstTime(17607);
+  const one = await second.again();
+  await enters(one, await codeFor(one));
+  await post("/choose", one, { account: second.account });
+  assert.equal((await view("/verify/email", one)).headers.get("location"), "/verify");
 });
 
 test("an account from before gets its app at the next sign-in, and only one person can add it", async () => {
