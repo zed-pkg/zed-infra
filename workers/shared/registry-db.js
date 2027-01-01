@@ -12,7 +12,7 @@ import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
 export const SESSION_SECONDS = 14 * 24 * 3600;
-/** How long somebody new may take to agree to an account. */
+/** How long somebody may take to choose an account, and then to enter a code. */
 export const SIGNUP_SECONDS = 600;
 /** How long after signing in a person may claim with that proof. */
 export const PROOF_SECONDS = 3600;
@@ -135,23 +135,21 @@ async function isKnownEmail(db, { email, emailVerified }) {
 }
 
 /**
- * Sign in with what a provider says about a person: `subject` is its permanent
- * id, `login` the name to show, `account` the name it gives them there if that
- * can prove an org name, and `email` and `moreEmails` are addresses. Returns
- * `{ userId }`, or `{ error }`: "disabled", "known_email", "choose" when it may
- * open more than one account, or "no_account" for somebody new when `create`
- * is false.
+ * Who this is, from what a provider says about a person: `subject` is its
+ * permanent id, `login` the name to show, `account` the name it gives them
+ * there if that can prove an org name, and `email` and `moreEmails` are
+ * addresses. Returns `{ accounts }`, which is empty for somebody new, or
+ * `{ error }`: "disabled" or "known_email". This alone signs nobody in: a code
+ * from their authenticator app is still to come.
  */
-export async function signIn(db, person, { create = true, now = unixNow() } = {}) {
+export async function findPerson(db, person) {
   const { accounts, disabled } = await accountsFor(db, person);
-  if (accounts.length > 1) return { error: "choose" };
-  if (accounts.length === 1) return openAccount(db, person, accounts[0].id, now);
+  if (accounts.length > 0) return { accounts };
   if (disabled) return { error: "disabled" };
-  if (await isKnownEmail(db, person)) return { error: "known_email" };
-  return create ? createAccount(db, person, now) : { error: "no_account" };
+  return (await isKnownEmail(db, person)) ? { error: "known_email" } : { accounts };
 }
 
-/** Sign in to one of the accounts in `accountsFor`. */
+/** Let this sign-in into one of the accounts in `accountsFor`. Only after the second step, because it is lasting. */
 export async function openAccount(db, person, userId, now = unixNow()) {
   const chosen = (await accountsFor(db, person)).accounts.find(({ id }) => id === userId);
   if (!chosen) return { error: "no_account" };
@@ -185,7 +183,7 @@ export async function createAccount(db, person, now = unixNow()) {
       .prepare("INSERT INTO audit_log (at, actor, action, org, subject) SELECT created_at, id, 'user.create', NULL, ?2 FROM users WHERE id = ?1")
       .bind(id, `${provider}:${subject}`),
   ]);
-  if (created.meta.changes === 0) return signIn(db, person, { now });
+  if (created.meta.changes === 0) return { error: "created_already" };
   await refresh(db, id, person, now);
   return { userId: id };
 }
@@ -202,14 +200,26 @@ export async function keepSignup(db, person, now = unixNow()) {
   return secret;
 }
 
-/** The person again, or null when the secret is wrong or too old. */
+/**
+ * Note what the person chose: `account` is the id of one, or "new", and `label`
+ * and `secret` are for a new authenticator app. They get the whole time again,
+ * to install one.
+ */
+export async function keepChoice(db, secret, choice, now = unixNow()) {
+  await db
+    .prepare("UPDATE signups SET choice = ?, expires_at = ? WHERE token_sha256 = ?")
+    .bind(JSON.stringify(choice), now + SIGNUP_SECONDS, await sha256Text(secret))
+    .run();
+}
+
+/** `{ person, choice }` again, or null when the secret is wrong or too old. */
 export async function findSignup(db, secret, now = unixNow()) {
   if (!secret) return null;
   const row = await db
-    .prepare("SELECT person FROM signups WHERE token_sha256 = ? AND expires_at > ?")
+    .prepare("SELECT person, choice FROM signups WHERE token_sha256 = ? AND expires_at > ?")
     .bind(await sha256Text(secret), now)
     .first();
-  return row && JSON.parse(row.person);
+  return row && { person: JSON.parse(row.person), choice: JSON.parse(row.choice) };
 }
 
 /** False when it had ended already. */
@@ -310,12 +320,13 @@ export async function setAvatar(db, userId, avatar) {
   await db.prepare("UPDATE users SET avatar = ? WHERE id = ?").bind(avatar, userId).run();
 }
 
+/** Only for somebody who has just given a code (`second-factor.js`). */
 export async function createSession(db, userId, now = unixNow()) {
   const secret = randomSecret();
   await db.batch([
     db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
     db
-      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
+      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at, second_factor) VALUES (?, ?, ?, ?, 1)")
       .bind(await sha256Text(secret), userId, now, now + SESSION_SECONDS),
   ]);
   return secret;
@@ -326,7 +337,7 @@ export async function sessionUser(db, secret, now = unixNow()) {
   return db
     .prepare(
       `SELECT u.id, u.login, u.avatar FROM sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.token_sha256 = ? AND s.expires_at > ? AND u.disabled_at IS NULL`,
+       WHERE s.token_sha256 = ? AND s.expires_at > ? AND s.second_factor = 1 AND u.disabled_at IS NULL`,
     )
     .bind(await sha256Text(secret), now)
     .first();

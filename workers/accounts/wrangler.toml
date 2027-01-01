@@ -6,7 +6,8 @@ workers_dev = false
 
 # The website app.zpkg.net, which reaches it through `app-proxy`. It has no
 # storage binding: the registry Worker makes every change to a package.
-# Secrets: a <NAME>_CLIENT_SECRET for each client id below.
+# Secrets: a <NAME>_CLIENT_SECRET for each client id below, and TOTP_KEY, which
+# encrypts the secrets of authenticator apps. Nobody can sign in without it.
 
 [vars]
 PUBLIC_URL = "https://app.zpkg.net"

@@ -1,53 +1,48 @@
 /**
  * Signing in, and the three other reasons to send somebody to a provider.
  *
- * - "sign-in" finds the account and starts a session. Somebody who has none
- *   goes on to the sign-up page, which knows them already, and somebody with
- *   several chooses one.
- * - "sign-up" creates an account. Somebody who has one already chooses between
- *   that and another one.
+ * - "sign-in" leads to /choose, where the person confirms which account they
+ *   mean. Somebody who has none goes on to the sign-up page, which knows them
+ *   already.
+ * - "sign-up" is for an account that does not exist yet. Somebody who has one
+ *   already chooses between that and another one.
  * - "show" notes which accounts there belong to the signed-in person, so that
  *   they can claim an org. It gives nobody access to anything.
  * - "connect" adds a way to sign in to the present account.
  *
  * The cookie says which one it was, and holds what only this browser knows.
+ *
+ * The first two end at /verify (second-factor.js). Only a code from the
+ * person's authenticator app creates an account or starts a session.
  */
 
 import {
-  accountsFor,
   connectIdentity,
-  createAccount as addAccount,
-  createSession,
   describeAccounts,
   endSession,
-  endSignup,
-  findSignup,
+  findPerson,
   identitiesOf,
   keepSignup,
   MAX_ACCOUNTS,
-  openAccount,
   randomSecret,
   saveProofs,
-  SESSION_SECONDS,
   setAvatar,
   sha256Text,
-  signIn,
   SIGNUP_SECONDS,
 } from "../../shared/registry-db.js";
+import { authenticatorOf } from "../../shared/second-factor.js";
 import { AVATARS } from "./avatar.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
 import { whoCookie } from "./last-sign-in.js";
 import { accountPage, choosePage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providerName, providersFor } from "./providers.js";
+import { clearSignup, expired, keptSignup, refuse, secondStep, TARGETS } from "./second-factor.js";
 
 const LOGIN_SECONDS = 600;
-/** Where it may lead: `?to=...`. */
-const TARGETS = { orgs: "/orgs", transfers: "/transfers", account: "/account" };
 const WHAT = { "sign-in": "person", "sign-up": "person", connect: "person", show: "owned" };
 /** Only somebody who is signed in comes back from these. */
 const FOR_USERS = ["connect", "show"];
 const clearLogin = cookie(LOGIN_COOKIE, "", 0);
-const clearSignup = cookie(SIGNUP_COOKIE, "", 0);
 
 const targetOf = (url) => {
   const to = url.searchParams.get("to") ?? "";
@@ -84,53 +79,41 @@ export async function signup({ request, env, url, user }) {
   }
   const other = url.searchParams.has("other");
   if (user && !other) return redirect("/");
-  const [secret] = keptSignup(request);
-  const person = other ? null : await findSignup(env.DB, secret);
-  if (person) return createAccountPage(person, providerName(person.provider));
+  const kept = other ? null : await keptSignup(request, env);
+  if (kept) return createAccountPage(kept.person, providerName(kept.person.provider));
   return signUpPage(providersFor(env, "person"), to);
 }
 
-/** The person agreed to an account. */
+/** The person agreed to an account. It is created once they have an authenticator app. */
 export async function createAccount({ request, env }) {
-  const [secret, to] = keptSignup(request);
-  const person = await findSignup(env.DB, secret);
-  if (!person) return expired();
-  const result = await signIn(env.DB, person);
+  const kept = await keptSignup(request, env);
+  if (!kept) return expired();
+  const { accounts, error } = await findPerson(env.DB, kept.person);
+  if (error) return refuse(error, kept.person);
   // They got an account in the meantime.
-  if (result.error === "choose") return redirect("/choose");
-  return finishKept(env, secret, person, to, result);
+  return accounts.length > 0 ? redirect("/choose") : secondStep(env, kept, accounts, "new");
 }
 
-/** Which account to sign in to, for somebody who has several or wants another one. */
+/** Which account to sign in to. Everybody confirms it, also with only one. */
 export async function choose({ request, env }) {
-  const person = await findSignup(env.DB, keptSignup(request)[0]);
-  if (!person) return expired();
-  const { accounts } = await accountsFor(env.DB, person);
+  const kept = await keptSignup(request, env);
+  if (!kept) return expired();
+  const { accounts, error } = await findPerson(env.DB, kept.person);
+  if (error) return refuse(error, kept.person);
   if (accounts.length === 0) return redirect("/signup");
-  return choosePage(person, providerName(person.provider), await describeAccounts(env.DB, accounts), accounts.length < MAX_ACCOUNTS);
+  return choosePage(kept.person, providerName(kept.person.provider), await describeAccounts(env.DB, accounts), accounts.length < MAX_ACCOUNTS);
 }
 
 export async function chosen({ request, env, form }) {
-  const [secret, to] = keptSignup(request);
-  const person = await findSignup(env.DB, secret);
-  if (!person) return expired();
+  const kept = await keptSignup(request, env);
+  if (!kept) return expired();
+  const { accounts, error } = await findPerson(env.DB, kept.person);
+  if (error) return refuse(error, kept.person);
   const id = form?.get("account") ?? "";
-  // A second click must not create a second account.
-  if (id === "new" && !(await endSignup(env.DB, secret))) return expired();
-  const result = id === "new" ? await addAccount(env.DB, person) : await openAccount(env.DB, person, id);
-  if (["no_account", "choose"].includes(result.error)) return redirect("/choose");
-  return finishKept(env, secret, person, to, result);
+  if (id === "new" && accounts.length >= MAX_ACCOUNTS) return refuse("too_many_accounts", kept.person);
+  if (id !== "new" && !accounts.some((account) => account.id === id)) return redirect("/choose");
+  return secondStep(env, kept, accounts, id);
 }
-
-const expired = () => page("Sign-in did not finish", '<p>It expired or was finished already. <a href="/">Start again</a>.</p>', { status: 400, cookies: [clearSignup] });
-
-async function finishKept(env, secret, person, to, result) {
-  const finished = await finish(env, { name: providerName(person.provider) }, to, result);
-  await endSignup(env.DB, secret);
-  return finished;
-}
-
-const keptSignup = (request) => (readCookie(request, SIGNUP_COOKIE) ?? "").split(".");
 
 export async function show({ env, url, user }) {
   const key = url.searchParams.get("with");
@@ -158,7 +141,8 @@ export async function connect({ env, form, user, recent }) {
 export async function account({ env, url, user }) {
   const from = Number(url.searchParams.get("pictures") ?? 0);
   const first = Number.isInteger(from) && from >= 0 && from < AVATARS ? from : 0;
-  return accountPage(user, await identitiesOf(env.DB, user.id), providersFor(env, "person"), first);
+  const [identities, authenticator] = await Promise.all([identitiesOf(env.DB, user.id), authenticatorOf(env.DB, user.id)]);
+  return accountPage(user, identities, providersFor(env, "person"), first, authenticator);
 }
 
 export async function pickAvatar({ env, form, user }) {
@@ -189,7 +173,7 @@ export async function callback({ request, env, url, user }) {
     if (!person) return unconfirmed(provider);
     return mode === "connect"
       ? await finishConnect(env, user, provider, person)
-      : await finishSignIn(env, provider, person, to, mode === "sign-up");
+      : await finishSignIn(env, person, to, mode === "sign-up");
   } finally {
     // We never use this access again, so nobody else should be able to. It is no error if this fails.
     await provider.giveBack?.(env, token, mode === "show");
@@ -199,30 +183,13 @@ export async function callback({ request, env, url, user }) {
 const stop = (title, html, status) => page(title, html, { status, cookies: [clearLogin, clearSignup] });
 const unconfirmed = ({ name }) => stop(`${name} did not confirm the sign-in`, '<p>Nothing was changed. <a href="/">Start again</a>.</p>', 502);
 
-async function finishSignIn(env, provider, person, to, isSignUp) {
-  const has = isSignUp && (await accountsFor(env.DB, person)).accounts.length > 0;
-  const result = has ? { error: "choose" } : await signIn(env.DB, person, { create: isSignUp });
-  const next = { choose: "/choose", no_account: "/signup" }[result.error];
-  if (!next) return finish(env, provider, to, result, [whoCookie(person)]);
-  const secret = await keepSignup(env.DB, person);
-  return redirect(next, [clearLogin, cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS), whoCookie(person)]);
-}
-
-/** Start the session, or say why not. `cookies` are for the browser to remember who it was. */
-async function finish(env, { name }, to, { userId, error }, cookies = []) {
-  if (error === "known_email") {
-    return stop(
-      "You already have an account",
-      `<p>Somebody uses your email address here, and ${name} does not tell us that it has verified the address.
-         If that is you, <a href="/login?to=account">sign in the way you did before</a>. Then you can add ${name}
-         under "Account", and use either of them.</p>`,
-      409,
-    );
-  }
-  if (error === "too_many_accounts") return stop("You have too many accounts", `<p>One person can have ${MAX_ACCOUNTS}. <a href="/login">Sign in</a> to one of them.</p>`, 409);
-  if (error) return stop("This account is disabled", "<p>Contact the registry operator.</p>", 403);
-  const session = await createSession(env.DB, userId);
-  return redirect(TARGETS[to] ?? "/", [clearLogin, clearSignup, cookie(SESSION_COOKIE, session, SESSION_SECONDS), ...cookies]);
+async function finishSignIn(env, person, to, isSignUp) {
+  const { accounts, error } = await findPerson(env.DB, person);
+  if (error) return refuse(error, person, [clearLogin]);
+  const kept = { person, to, secret: await keepSignup(env.DB, person) };
+  const cookies = [clearLogin, whoCookie(person)];
+  if (isSignUp && accounts.length === 0) return secondStep(env, kept, accounts, "new", cookies);
+  return redirect(accounts.length > 0 ? "/choose" : "/signup", [...cookies, cookie(SIGNUP_COOKIE, `${kept.secret}.${to}`, SIGNUP_SECONDS)]);
 }
 
 async function finishShow(env, user, provider, key, token, to) {

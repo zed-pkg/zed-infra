@@ -8,6 +8,7 @@ import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { providerName } from "./providers.js";
+import { authenticatorPart } from "./second-factor-pages.js";
 
 const TOKEN_DAYS = [30, 90, 365];
 
@@ -51,7 +52,8 @@ nav{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin-bottom:2rem}n
 h1{overflow-wrap:anywhere}label{display:block;margin:.75rem 0}form{margin:.5rem 0}td form{margin:0}
 pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:1px solid;padding:.5rem 1rem}.wide{overflow-x:auto}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
-.buttons{display:flex;flex-wrap:wrap;gap:.5rem}.providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
+.buttons{display:flex;flex-wrap:wrap;gap:.5rem}.qr{width:15rem;max-width:100%}.qr svg{display:block}.code{font-size:1.4rem;letter-spacing:.2em;width:9em}
+.providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
 .providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}.providers .used{border-width:2px;font-weight:600}
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
@@ -98,7 +100,7 @@ export function signUpPage(providers, to) {
   return page(
     "Sign up for zpkg",
     `<p>An account lets you publish packages and claim an organization. There is no password: you sign in with a service that you
-       use already.</p>
+       use already, and enter a code from an authenticator app such as Authy on your phone.</p>
      ${serviceButtons(providers, "/signup", "Sign up", to)}
      <p>Do you have an account? <a href="/login${to && `?to=${escape(to)}`}">Sign in</a>.</p>
      <p class="note">You can add more services later. ${WHAT_WE_READ}</p>`,
@@ -111,6 +113,7 @@ export function createAccountPage({ login }, service) {
   return page(
     "Create your account",
     `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>, and there is no zpkg account for that yet.</p>
+     <p>Next you connect an authenticator app on your phone. Every sign-in takes a code from it.</p>
      <form method="post" action="/signup"><button>Create account</button></form>
      <p>Do you have an account already? <a href="/login">Sign in the way you did before</a>. Then you can add ${escape(service)} under
        "Account". Or <a href="/signup?other=yes">sign up with another service</a>.</p>
@@ -128,8 +131,8 @@ export function continuePage(user, name, href, cookies) {
   );
 }
 
-/** Where a sign-in may open more than one account. `accounts` are from `describeAccounts`. */
-export function choosePage({ login }, service, accounts, canCreate) {
+/** Which account to sign in to. `accounts` are from `describeAccounts`. */
+export function choosePage({ login, email, emailVerified }, service, accounts, canCreate) {
   const several = (items, total, one) =>
     items.length ? `${items.map(one).join(", ")}${total > items.length ? ` and ${total - items.length} more` : ""}` : "none";
   const cards = accounts.map(
@@ -141,9 +144,11 @@ export function choosePage({ login }, service, accounts, canCreate) {
   );
   return page(
     "Choose an account",
-    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>. ${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."}</p>
+    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>${email && emailVerified ? ` with ${escape(email)}` : ""}.
+       ${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."} Next we ask for a code from your authenticator app.</p>
      ${cards.join("")}
-     ${canCreate ? `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>` : ""}`,
+     ${canCreate ? `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>` : ""}
+     <p>Not the one you are looking for? <a href="/login">Use another service</a>.</p>`,
   );
 }
 
@@ -157,7 +162,7 @@ function addressesOf(identities) {
   return [...found].map(([email, services]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...services].join(", "))}</span>`);
 }
 
-export function accountPage(user, identities, providers, firstAvatar) {
+export function accountPage(user, identities, providers, firstAvatar, authenticator) {
   const [primary, ...others] = addressesOf(identities);
   const unseen = identities.filter(({ emails }) => emails === null).map(({ provider }) => providerName(provider));
   const rows = identities.map(
@@ -176,6 +181,7 @@ export function accountPage(user, identities, providers, firstAvatar) {
      <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
        .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)
        .join("")}</form><p><a href="/account?pictures=${next}#picture">Show others</a></p>
+     ${authenticator ? authenticatorPart(authenticator) : ""}
      <h2>You can sign in with</h2>${table(["Service", "Name there", "Since"], rows)}
      <p>A sign-in with another service can open this account too when that service has verified one of these email addresses.
        If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
