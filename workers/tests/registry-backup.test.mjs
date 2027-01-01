@@ -45,6 +45,7 @@ before(async () => {
   await run("INSERT INTO usernames VALUES ('obrien', 'o-brien', 'u1', 1)");
   await run("INSERT INTO identities VALUES ('github', '7', 'u1', 'o''brien', 'address-hash', 1)");
   await run("INSERT INTO identity_emails VALUES ('github', '7', 'o''brien@x.test', 1)");
+  await run("INSERT INTO held_emails VALUES ('u1', 'o''brien@home.test', 1)");
   await run("INSERT INTO sessions VALUES ('session-hash', 'u1', 1, 2, 1)");
   await run("INSERT INTO authenticators VALUES ('u1', 'iv.sealed', 'o''brien', 9, 0, 0, 1, NULL)");
   await run("INSERT INTO recovery_codes VALUES ('u1', 'recovery-hash')");
@@ -59,6 +60,7 @@ before(async () => {
     `INSERT INTO org_transfers (id, org, org_id, started_by, to_provider, to_subject, to_login, started_at, expires_at)
      VALUES ('x1', 'acme', 'org-1', 'u1', 'github', '8', 'bo', 1, 2)`,
   );
+  await run("INSERT INTO org_keys VALUES ('acme', 'laptop', 'z6Mk', 'active', 1, 'u1', NULL)");
   await run(
     `INSERT INTO package_moves (id, org, name, to_org, to_name, org_id, to_org_id, started_by, started_at, expires_at)
      VALUES ('m1', 'acme', 'net.http', 'acme', 'net.web', 'org-1', 'org-1', 'u1', 1, 2)`,

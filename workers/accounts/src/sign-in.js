@@ -20,12 +20,14 @@
 
 import {
   accountLimit,
-  connectIdentity,
+  connectProblem,
   describeAccounts,
   endSession,
   findPerson,
   identitiesOf,
   keepSignup,
+  openAccount,
+  opensAccount,
   randomSecret,
   saveProofs,
   setAvatar,
@@ -39,11 +41,11 @@ import { cleanUsername, nextChange, setUsername, suggestUsername, usernameRefusa
 import { primaryEmail } from "../../shared/account-emails.js";
 import { AVATARS } from "./avatar.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
-import { canMail } from "./emails.js";
+import { askForService, canMail, notJoined } from "./emails.js";
 import { whoCookie } from "./last-sign-in.js";
 import { accountPage, choosePage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage, usernamePage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providerName, providersFor } from "./providers.js";
-import { clearSignup, expired, keptSignup, LIMITS, limitText, refuse, secondStep, TARGETS } from "./second-factor.js";
+import { clearSignup, expired, keptSignup, limitText, refuse, secondStep, TARGETS } from "./second-factor.js";
 
 const LOGIN_SECONDS = 600;
 const WHAT = { "sign-in": "person", "sign-up": "person", connect: "person", show: "owned" };
@@ -243,17 +245,19 @@ async function finishShow(env, user, provider, key, token, to) {
   return redirect(TARGETS[to] ?? "/orgs", [clearLogin]);
 }
 
+/** Nothing new is opened by a service that could open this account already. Everything else has to be confirmed. */
 async function finishConnect(env, user, { name }, person) {
-  const refused = await connectIdentity(env.DB, user.id, person);
-  if (!refused) return redirect("/account", [clearLogin]);
-  if (LIMITS.includes(refused.error)) {
-    return stop("You have reached a limit", `<p>${limitText(refused, name)} Nothing was changed. <a href="/account">Go back</a></p>`, 409);
+  const done = (answer) => {
+    answer.headers.append("set-cookie", clearLogin);
+    return answer;
+  };
+  const refused = await connectProblem(env.DB, user.id, person);
+  if (refused?.error === "disabled") return done(notJoined(user, refused, name));
+  if (await opensAccount(env.DB, person, user.id)) {
+    const opened = await openAccount(env.DB, person, user.id);
+    return done(opened.error ? notJoined(user, opened, name) : redirect("/account"));
   }
-  return stop(
-    "This belongs to a disabled account",
-    `<p>So you cannot add this ${name} account. Nothing was changed. <a href="/account">Go back</a></p>`,
-    403,
-  );
+  return done(refused ? notJoined(user, refused, name) : await askForService(env, user, person));
 }
 
 function hexToBase64Url(hex) {

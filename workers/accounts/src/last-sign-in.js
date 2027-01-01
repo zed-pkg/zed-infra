@@ -2,12 +2,8 @@
  * "Last signed in here": the name and email address of the person, kept in the
  * local storage of their browser and nowhere else.
  *
- * This script is the same on every page, and the content security policy names
- * its hash. Other scripts run only on the pages that name theirs too. The sign-in
- * hands it the details in a cookie that it removes at once.
+ * The sign-in hands the script the details in a cookie that it removes at once.
  */
-
-import { createHash } from "node:crypto";
 
 const WHO_COOKIE = "__Host-zpkg-who";
 const WHO_SECONDS = 300;
@@ -16,7 +12,7 @@ const WHO_SECONDS = 300;
 export const whoCookie = ({ login, email, provider }) =>
   `${WHO_COOKIE}=${encodeURIComponent(JSON.stringify({ name: login, email: (email ?? "").slice(0, 254), with: provider }))}; Path=/; Max-Age=${WHO_SECONDS}; Secure; SameSite=Lax`;
 
-export const SCRIPT = `(() => {
+export const LAST_SIGN_IN_SCRIPT = `(() => {
   try {
     const key = "zpkg-last-sign-in", cookie = "${WHO_COOKIE}=";
     const given = document.cookie.split("; ").find((part) => part.startsWith(cookie));
@@ -39,8 +35,6 @@ export const SCRIPT = `(() => {
     box.hidden = false;
   } catch {}
 })();`;
-
-export const SCRIPT_HASH = `'sha256-${createHash("sha256").update(SCRIPT).digest("base64")}'`;
 
 /** Hidden until the script finds somebody to show. */
 export const LAST_SIGN_IN = `<div id="last-sign-in" class="notice" hidden><p>Last signed in here: <strong id="last-name"></strong><br><span id="last-email"></span></p>
