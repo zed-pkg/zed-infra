@@ -31,7 +31,7 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
-`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. `/choose` shows each with its picture, its name and those of its addresses that this person has just shown, and the person confirms one, also when there is only one. It shows nothing else, because no code was entered yet, and whoever controls one address must not learn the others. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Then `/verify` asks for a code ("Second step" below). Until that is done, `signups` keeps what the provider said and what the person chose, for ten minutes after each step.
+`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. `/choose` shows each with its picture, its name and those of its addresses that this person has just shown, and the person confirms one, also when there is only one. It shows nothing else, because no code was entered yet, and whoever controls one address must not learn the others. Without any, `/signup` shows who they are at that provider and asks for a username for the new account. Then `/verify` asks for a code ("Second step" below). Until that is done, `signups` keeps what the provider said and what the person chose, for ten minutes after each step.
 
 Somebody who signs up and has an account already may create another one. There are two limits, each counted by itself (`MAX_ACCOUNTS`): five accounts for one verified email address, whichever services it comes from, and five for one account at a service, such as one GitHub account, whichever addresses that has. They hold for creating an account and for adding a service under "Account". Somebody who opens an account by its address is stopped only by the second one, because the account exists already. Nobody loses an account that they have: when a service reports a new address, an address can get more than five, and then it creates no others. The publishing limits count all accounts that share a sign-in or an address together, so this gives nobody more room.
 
@@ -42,6 +42,15 @@ Whoever controls an email address, also by buying an expired domain, can choose 
 A person can add an address that none of their services has (`shared/account-emails.js`). We mail six digits to it, which work for ten minutes, five tries and only in the account that asked. Asking needs a sign-in from the last 10 minutes. We send at most 5 a day for one person, 3 to one address and 200 in all. The address becomes a row in `identities` with the provider `email`, so it counts like the verified address of a service and under the same limits, but it is no way to sign in by itself. Messages need `DOMAIN_MAIL_FROM` ("Domain codes" below); without it the page says that this is not available yet.
 
 Choosing another primary address takes a code from the authenticator app. A recovery code does not do. `users.primary_email` holds the choice, which stops counting when the account no longer has that address.
+
+### Usernames
+
+Every new account picks a username, such as `alex-work` (`shared/usernames.js`). An account from before is asked after its next sign-in, and shows its name at the service until then.
+
+- **It proves nothing.** An org still takes the proofs below. So that nobody takes a username for an org, the name of an org is left to its members, and reserved names are left to nobody.
+- **Names that differ only in `-` are the same one.** `usernames` keeps every name that an account has had, so nobody can take an old one and pass for its holder.
+- **It can be changed** once in 30 days. The first choice does not count.
+- Authenticator apps show the username from when they were connected.
 
 Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avatar` says which of 120 the person picked.
 
