@@ -2063,6 +2063,53 @@ test("a token does only what it was made for", async () => {
   }
 });
 
+test("nobody can publish packages that depend on each other", async () => {
+  const cookie = await signIn(1400, "circler");
+  const plain = await tokenFor(cookie);
+  assert.equal((await claim(plain, "circle-co")).status, 201);
+  const send = (token, name, version, needs) => {
+    const atto = `[package]\nname = "@circle-co.p.${name}"\n[dependencies]\n${needs.map((need) => `"@circle-co.p.${need}" = "1.0.0"\n`).join("")}`;
+    return publish(token, "circle-co", `p.${name}`, version, tarGz(tarEntry("pkg/.atto.pkg.toml", atto)));
+  };
+  const key = (name) => `metadata/circle-co/p.${name}/versions/1.0.0.json`;
+  const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
+
+  assert.equal((await send(plain, "ping", "1.0.0", ["mid"])).status, 201, "its partner does not exist yet");
+  assert.equal((await send(plain, "mid", "1.0.0", ["pong"])).status, 201);
+  assert.deepEqual((await (await bucket.get(key("mid"))).json()).dependencies, { "@circle-co.p.pong": "=1.0.0" });
+  const uploads = () => db.prepare("SELECT count(*) AS n FROM uploads").first("n");
+  const before = await uploads();
+  const refused = await send(plain, "pong", "1.0.0", ["ping"]);
+  const answer = await refused.json();
+  assert.deepEqual([refused.status, answer.error, answer.code], [422, "circular_dependency", "circular_dependency"]);
+  assert.match(answer.message, /@circle-co\.p\.mid@1\.0\.0 -> @circle-co\.p\.pong@1\.0\.0 -> @circle-co\.p\.ping@1\.0\.0 -> @circle-co\.p\.mid@1\.0\.0/);
+  assert.equal(await bucket.head(key("pong")), null);
+  assert.equal(await uploads(), before, "a refused upload does not count");
+
+  // A version from before dependencies were kept: its archive still has them.
+  const { dependencies, ...old } = await (await bucket.get(key("mid"))).json();
+  await bucket.put(key("mid"), JSON.stringify(old), { customMetadata: (await bucket.head(key("mid"))).customMetadata });
+  assert.deepEqual(await status(send(plain, "pong", "1.0.0", ["ping"])), [422, "circular_dependency"]);
+
+  assert.equal(await tokenFor(cookie, { scope: ["upload", "circular"] }), undefined, "no token can allow it");
+
+  // Withdrawing one of them does not open a way around it.
+  const yankPing = (yanked) => yankAs(plain, "circle-co", "p.ping", "1.0.0", yanked);
+  assert.equal((await yankPing(true)).status, 200);
+  assert.equal((await send(plain, "pong", "1.0.0", ["ping"])).status, 201, "nobody can install ping now");
+  assert.deepEqual(await status(yankPing(false)), [422, "circular_dependency"]);
+  assert.equal((await (await bucket.get(key("ping"))).json()).yanked, true, "still withdrawn");
+  assert.equal((await yankAs(plain, "circle-co", "p.pong", "1.0.0", true)).status, 200);
+  assert.equal((await yankPing(false)).status, 200);
+  assert.deepEqual(await status(yankAs(plain, "circle-co", "p.pong", "1.0.0", false)), [422, "circular_dependency"]);
+
+  // A circle from before this check. What only leads to it is refused too.
+  await db.prepare("UPDATE versions SET yanked = 0 WHERE org = 'circle-co' AND name = 'p.pong'").run();
+  await db.prepare("UPDATE packages SET created_at = 0 WHERE org = 'circle-co'").run(); // Only three new ones at once.
+  assert.deepEqual(await status(send(plain, "top", "1.0.0", ["ping"])), [422, "circular_dependency"]);
+  assert.equal((await send(plain, "alone", "1.0.0", [])).status, 201);
+});
+
 test("a yank keeps the order of versions and the record of each", async () => {
   const token = await tokenFor(await signIn(13, "jo"));
   await claim(token, "jo-co");

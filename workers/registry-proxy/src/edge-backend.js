@@ -63,7 +63,7 @@ export function publishResponse(result) {
   // rides in a header so an operator can see it.
   if (result.ghcr) headers["x-zpkg-ghcr"] = result.ghcr.ok ? "mirrored" : result.ghcr.reason;
   if (result.retryAfter) headers["retry-after"] = String(result.retryAfter);
-  return jsonResponse(result.body, result.status, { source: "edge-r2", headers });
+  return jsonResponse(readable(result.body), result.status, { source: "edge-r2", headers });
 }
 
 async function publish(request, env, url) {
@@ -165,6 +165,11 @@ function boundedInteger(raw, fallback, min, max) {
   return /^\d{1,9}$/.test(raw ?? "") ? Math.min(max, Math.max(min, Number(raw))) : fallback;
 }
 
+/** `zed` reads `code` and `message`. Without them it shows only the status. */
+function readable(body) {
+  return body.error === undefined ? body : { ...body, code: body.error, message: body.detail };
+}
+
 function answer(status, body) {
-  return jsonResponse(body, status, { source: "edge-d1", headers: { "cache-control": "no-store" } });
+  return jsonResponse(readable(body), status, { source: "edge-d1", headers: { "cache-control": "no-store" } });
 }

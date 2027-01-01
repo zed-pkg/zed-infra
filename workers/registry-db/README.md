@@ -160,6 +160,15 @@ Every version carries `checks`. `checks.repository` is `proven` when the reposit
 
 A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
 
+**Circular dependencies.** Packages that depend on each other compile and install, with a warning, but nobody can publish them: with exact versions, no one of them can be released or checked alone. `shared/circular.js` follows everything a new version depends on, through the versions an installer would take now. It refuses when it finds any circle, also one that the new version only leads to, and names up to ten of them. `zed publish` does the same before it uploads, and also looks at packages in local folders. What the registry cannot see:
+
+- The first package of a circle passes, because the others do not exist yet. The one that closes the circle is refused, so no circle can be complete.
+- Withdrawing a version always works, and can make a range take an older one that closes a circle. Restoring a version is checked like publishing it.
+- Two uploads at the same moment can close a circle together. The next version of anything that leads to it is refused.
+- Packages that are not in our bucket, such as those found on GitHub only, are not followed.
+
+A version keeps its `dependencies` in its document in R2. They come from the archive, and not from what the client says about it. A version from before this check has none in its document, so its archive is read then. A version that leads to more than 400 dependencies is refused, because it cannot be checked.
+
 ## Security scan
 
 The registry scans every new version while it is published (`shared/package-scan.js`). The rules are fixed patterns: nothing is run and no model is asked, so a package cannot talk its way out. They look at the first 2 MB of each file, and at 48 MB in all; if that leaves something out, the result says so.

@@ -776,6 +776,20 @@ export async function recordVersion(db, { org, name, version }, metadata, record
   ]);
 }
 
+/** For each `{ org, name }`, the versions that an installer may choose for a range. One query, however many. */
+export async function installableVersions(db, packages) {
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT v.org, v.name, v.version FROM json_each(?) AS wanted
+       JOIN versions v ON v.org = wanted.value ->> 'org' AND v.name = wanted.value ->> 'name'
+       WHERE v.yanked = 0 AND v.removed_at IS NULL`,
+    )
+    .bind(JSON.stringify(packages.map(({ org, name }) => ({ org, name }))))
+    .all();
+  const found = Map.groupBy(results, ({ org, name }) => `${org}/${name}`);
+  return packages.map(({ org, name }) => (found.get(`${org}/${name}`) ?? []).map(({ version }) => version));
+}
+
 export async function wasRemoved(db, { org, name, version }) {
   const row = await db
     .prepare("SELECT removed_at FROM versions WHERE org = ? AND name = ? AND version = ?")
