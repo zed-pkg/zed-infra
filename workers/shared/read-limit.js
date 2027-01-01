@@ -4,9 +4,21 @@
  */
 
 /** One household holds a whole /64 of IPv6 addresses. */
-function addressKey(request) {
+export function addressKey(request) {
   const address = request.headers.get("cf-connecting-ip") ?? "";
-  return address.includes(":") ? address.split("::")[0].split(":").slice(0, 4).join(":") : address;
+  if (!address.includes(":")) return address;
+  // Expand compressed zeros before selecting the high 64 bits.
+  try {
+    const ip = new URL("http://[" + address + "]/").hostname.slice(1, -1);
+    const [left, right] = ip.split("::").map(part => part ? part.split(":") : []);
+    const parts = right ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right] : left;
+    if (parts.slice(0, 6).join(":") === "0:0:0:0:0:ffff") {
+      return parts.slice(6).flatMap(x => [parseInt(x, 16) >> 8, parseInt(x, 16) & 255]).join(".");
+    }
+    return parts.slice(0, 4).join(":");
+  } catch {
+    return "invalid";
+  }
 }
 
 /**

@@ -9,6 +9,7 @@
  * There are no sessions, so every request stands for itself.
  */
 
+import { mcpGate } from "../../shared/traffic.js";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
@@ -240,7 +241,7 @@ export default {
   async fetch(request, env) {
     let response;
     try {
-      response = await serve(request, env);
+      response = (await mcpGate(request, env)) ?? await serve(request, env);
     } catch (error) {
       console.error("mcp request failed", error);
       response = answer(503, "unavailable", "try again shortly");

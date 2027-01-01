@@ -17,6 +17,7 @@
  * person's authenticator app creates an account or starts a session.
  */
 
+import { identityGate } from "../../shared/traffic.js";
 import {
   accountLimit,
   connectIdentity,
@@ -102,6 +103,8 @@ async function newAccount(env, { person }, { typed, error } = {}) {
 export async function createAccount({ request, env, form }) {
   const kept = await keptSignup(request, env);
   if (!kept) return expired();
+  const blocked = await identityGate(env.SIGNUP_LIMIT, kept.person);
+  if (blocked) return blocked;
   const { accounts, error } = await findPerson(env.DB, kept.person);
   if (error) return refuse({ error }, kept.person);
   // They got an account in the meantime.

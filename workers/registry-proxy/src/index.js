@@ -343,6 +343,7 @@ async function tryOrigin(request, env) {
   const forwarded = new Request(target.toString(), request);
   const headers = new Headers(forwarded.headers);
   for (const name of HOP_BY_HOP) headers.delete(name);
+  headers.delete("x-zpkg-install");
   headers.set("Host", origin.host);
   try {
     return await fetch(
