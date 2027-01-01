@@ -75,7 +75,7 @@ test("every table is copied, apart from sessions, proofs, counted uploads, unfin
   const { results } = await db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf_%' ESCAPE '\\'")
     .all();
-  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "domain_codes", "email_codes", "package_vectors", "passkey_challenges", "reserved_orgs", "sessions", "signups", "uploads"].sort());
+  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "cli_requests", "domain_codes", "email_codes", "package_vectors", "passkey_challenges", "reserved_orgs", "sessions", "signups", "uploads"].sort());
 });
 
 test("a backup restores into an empty database", async () => {
