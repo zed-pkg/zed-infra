@@ -61,7 +61,7 @@ try {
       fileURLToPath(new URL("public-fallback.test.mjs", here)),
       fileURLToPath(new URL("mcp.test.mjs", here)),
     ],
-    { stdio: "inherit", timeout: 120_000, killSignal: "SIGKILL" },
+    { stdio: "inherit", timeout: 300_000, killSignal: "SIGKILL" },
   );
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

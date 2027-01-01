@@ -177,7 +177,7 @@ before(async () => {
           name: "accounts-as-deployed",
           modules: modules("accounts/src/index.js"),
           serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
-          bindings: { PUBLIC_URL: SITE },
+          bindings: { PUBLIC_URL: SITE, TOTP_KEY },
         },
         {
           ...shared,
@@ -227,11 +227,11 @@ before(async () => {
           name: "browser",
           modules: true,
           compatibilityDate: "2026-08-28",
-          serviceBindings: { ACCOUNTS: "app" },
+          serviceBindings: { ACCOUNTS: "app", DEPLOYED: "accounts-as-deployed" },
           script: `export default { fetch(request, env) {
             const headers = new Headers(request.headers);
             headers.set("origin", headers.get("x-test-origin"));
-            return env.ACCOUNTS.fetch(new Request(request, { headers }));
+            return (headers.has("x-test-deployed") ? env.DEPLOYED : env.ACCOUNTS).fetch(new Request(request, { headers }));
           } }`,
         },
       ],
@@ -322,8 +322,8 @@ async function signInWith(provider, to = "") {
   return enterCode(signup);
 }
 
-async function signIn(id, login, { to = "", email } = {}) {
-  profile = { id, login, email };
+async function signIn(id, login, { to = "", email, more } = {}) {
+  profile = { id, login, email, ...(more && { more }) };
   const { status, location, cookie } = await signInWith("github", to && `&to=${to}`);
   assert.equal(status, 303);
   assert.equal(location, ({ orgs: "/orgs", transfers: "/transfers", account: "/account" })[to] ?? "/");
@@ -1028,7 +1028,8 @@ test("the same verified address is one account, whichever service comes first", 
   for (const name of ["Mia \\(Google\\)", "mia \\(GitLab\\)", "mia-gh"]) assert.match(html, new RegExp(name));
   assert.match(html, /Sign out mia</, "the account has its username, whichever service it is");
   assert.match(html, /Primary email: <strong>mia@x\.test<\/strong> <span class="note">Google, GitLab, GitHub</);
-  assert.match(html, /Other emails:<\/p><ul><li><strong>other-562@x\.test<\/strong> <span class="note">GitHub</);
+  assert.doesNotMatch(html, /Other emails/);
+  assert.match(html, /Not used yet[^]*<strong>other-562@x\.test<\/strong> <button>Add</, "GitHub came later and brought another address");
   assert.doesNotMatch(html, /noreply|typed@/);
 
   // The provider's own id counts from then on, whatever the address becomes.
@@ -1305,7 +1306,7 @@ test("somebody with several accounts chooses one, and sees which address belongs
   const mine = (await view("/account", entered.cookie)).html;
   assert.match(mine, /Sign out work</);
   assert.match(mine, /Primary email: <strong>work@y\.test</);
-  assert.match(mine, /<li><strong>home@x\.test</);
+  assert.match(mine, /Not used yet[^]*<strong>home@x\.test<\/strong> <button>Add</, "the address of the other account does not join by this");
   assert.equal((await post("/choose", signup, { account: homeId })).status, 400);
   assert.equal((await view("/choose", signup)).status, 400);
 
@@ -1585,17 +1586,21 @@ test("who cannot open an account for a limit does not connect an app to it eithe
 });
 
 test("adding a service keeps to both limits", async () => {
-  const connectGoogle = async (session) => {
+  const connectGoogle = async (session, n) => {
     const asked = await post("/account/connect", session, { with: "google" });
     const href = (await asked.text()).match(/href="(https:\/\/accounts\.google\.com[^"]+)"/)[1].replaceAll("&#38;", "&");
     const back = `${SITE}/callback?${new URLSearchParams({ code: CODE, state: new URL(href).searchParams.get("state") })}`;
     const finished = await call("app", back, { headers: { cookie: `${cookieFrom(asked, "__Host-zpkg_login")}; ${session}` } });
-    return { status: finished.status, location: finished.headers.get("location"), html: await finished.text() };
+    const html = await finished.text();
+    if (finished.status === 200) return confirmChange(`sharer-${n}`, session, html);
+    return { status: finished.status, location: finished.headers.get("location"), html };
   };
+  await db.prepare("DELETE FROM email_codes").run();
+  await mails();
   claims.google = { sub: "g-shared", name: "Shared", email: "shared@y.test", email_verified: true };
   const sessions = [];
   for (let n = 0; n < 6; n += 1) sessions.push(await signIn(5910 + n, `sharer-${n}`));
-  for (const session of sessions.slice(0, 5)) assert.equal((await connectGoogle(session)).location, "/account");
+  for (const [n, session] of sessions.slice(0, 5).entries()) assert.equal((await connectGoogle(session, n)).location, "/account#emails");
   const sixth = await connectGoogle(sessions[5]);
   assert.equal(sixth.status, 409);
   assert.match(sixth.html, /5 accounts here use this Google account already/);
@@ -1787,14 +1792,24 @@ test("a person adds a service with another address, from our page and soon after
     const finished = await call("app", back, { headers: { cookie: `${login}; ${session}` } });
     return { status: finished.status, location: finished.headers.get("location"), html: await finished.text() };
   };
-  assert.equal((await connect(cookie)).location, "/account");
+  await db.prepare("DELETE FROM email_codes").run();
+  await mails();
+  const first = await connect(cookie);
+  assert.match(first.html, /Add Atlassian[^]*inbox of adder@x\.test/);
+  assert.doesNotMatch((await view("/account", cookie)).html, /Adder \(Atlassian\)/, "not before it is confirmed");
+  const added = await confirmChange("adder", cookie, first.html);
+  assert.deepEqual([added.location, added.sent], ["/account#emails", ["adder@x.test"]]);
+  assert.equal((await connect(cookie)).location, "/account", "it can open the account now, so nothing is asked again");
   assert.match((await view("/account", cookie)).html, /Adder \(Atlassian\)/);
   const through = await signInWith("atlassian");
   assert.match((await view("/account", through.cookie)).html, /Sign out adder/);
 
   // One sign-in may belong to several accounts, and then it asks which.
   const second = await signIn(586, "other-adder");
-  assert.equal((await connect(second)).location, "/account");
+  const asking = await connect(second);
+  const elsewhere = await post("/account/emails/confirm", cookie, askedFor(asking.html).fields);
+  assert.match(await elsewhere.text(), /Start again/, "only the account that asked");
+  assert.equal((await confirmChange("other-adder", second, asking.html)).location, "/account#emails");
   assert.match((await view("/account", second)).html, /Adder \(Atlassian\)/);
   assert.equal((await offered("/login?with=atlassian")).ids.length, 2, "both, and no new one");
 
@@ -1813,39 +1828,73 @@ async function appCode(login) {
   const row = await db.prepare("UPDATE authenticators SET last_step = 0, tries = 0, retry_at = 0 WHERE user_id = (SELECT id FROM users WHERE login = ?) RETURNING secret").bind(login).first();
   return codeAt(await openSecret(TOTP_KEY, row.secret), present());
 }
-const sendTo = async (email, cookie) => {
-  const answer = await post("/account/emails", cookie, { email });
+/** The codes in the messages since the last look, as `{ address: code }`. */
+const mailedCodes = async () => Object.fromEntries((await mails()).map(({ to, text }) => [to, text.match(/^\d{6}$/m)[0]]));
+/** The page that asks for the codes of a change: its hidden fields, and which address each input is for. */
+const askedFor = (html) => {
+  const form = html.match(/action="\/account\/emails\/confirm">(.*?)<\/form>/s)?.[1] ?? "";
+  return {
+    fields: Object.fromEntries([...form.matchAll(/type="hidden" name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n))])),
+    inboxes: [...form.matchAll(/inbox of ([^ ]+) <input class="code" name="(\w+)"/g)].map(([, email, name]) => [email, name]),
+  };
+};
+/** Enters all codes that the page asks for. `user` is the login or the id of the account. */
+async function confirmChange(user, cookie, html, more = {}) {
+  const { fields, inboxes } = askedFor(html);
+  const codes = await mailedCodes();
+  const { login } = await db.prepare("SELECT login FROM users WHERE login = ?1 OR id = ?1").bind(user).first();
+  const answer = await post("/account/emails/confirm", cookie, { ...fields, ...Object.fromEntries(inboxes.map(([email, name]) => [name, codes[email]])), code: await appCode(login), ...more });
+  return { status: answer.status, location: answer.headers.get("location"), html: await answer.text(), sent: Object.keys(codes), fields };
+}
+const sendTo = async (email, cookie, kind = "add") => {
+  const answer = await post("/account/emails", cookie, { kind, email });
   return { status: answer.status, html: await answer.text() };
 };
 
-test("a person adds an address with the code that we mail to it", async () => {
+test("another address takes codes from its inbox and the primary one, and one from the app", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
   await mails();
-  const cookie = await signIn(7001, "mailer <b>", { email: "mailer@x.test" });
+  const cookie = await signIn(8101, "mailer <b>", { email: "mailer@x.test", more: [] });
   for (const email of ["", "no", "a@b", "a b@x.test", "a@x.test,b@x.test", "a@x.test\nBcc: b@x.test", `${"a".repeat(65)}@x.test`]) {
     assert.equal((await sendTo(email, cookie)).status, 400, email);
   }
   assert.match((await sendTo("Mailer@x.test", cookie)).html, /has this address already/);
-  assert.match((await sendTo("hostmaster@x.test", cookie)).html, /could not send a message/);
   assert.deepEqual(await mails(), []);
+  assert.match((await sendTo("hostmaster@x.test", cookie)).html, /could not send a message/);
+  await mails();
 
   const sent = await sendTo(" Second@Mail.test ", cookie);
-  assert.match(sent.html, /We sent six digits to <strong>second@mail\.test/);
-  const [mail, ...more] = await mails();
-  assert.equal(more.length, 0);
-  assert.deepEqual([mail.to, mail.from.email], ["second@mail.test", "codes@mail.test"]);
-  assert.ok(!mail.text.includes("mailer <b>"), "a name that somebody chose is not in the message");
-  const code = mail.text.match(/^\d{6}$/m)[0];
-  assert.ok(!sent.html.includes(code));
+  const { fields, inboxes } = askedFor(sent.html);
+  assert.deepEqual(inboxes, [["mailer@x.test", "mailed_0"], ["second@mail.test", "mailed_1"]]);
+  const messages = await mails();
+  assert.deepEqual(messages.map(({ to, from }) => [to, from.email]), [["mailer@x.test", "codes@mail.test"], ["second@mail.test", "codes@mail.test"]]);
+  assert.match(messages[0].text, /wants to add the address second@mail\.test\./);
+  const [old, fresh] = messages.map(({ text }) => text.match(/^\d{6}$/m)[0]);
+  assert.ok(messages.every(({ text }) => !text.includes("mailer <b>")), "a name that somebody chose is not in the message");
+  assert.ok(!sent.html.includes(old) && !sent.html.includes(fresh));
 
-  const enter = async (typed, who = cookie, email = "second@mail.test") => (await post("/account/emails/code", who, { email, code: typed })).status;
-  const stranger = await signIn(7002, "stranger");
-  assert.equal(await enter(code, stranger), 400, "only in the account that asked");
-  assert.equal(await enter(code, cookie, "third@mail.test"), 400, "only for that address");
+  const confirm = async (more = {}, who = cookie) => {
+    const answer = await post("/account/emails/confirm", who, { ...fields, mailed_0: old, mailed_1: fresh, code: await appCode("mailer <b>"), ...more });
+    return [answer.status, answer.status === 303 ? answer.headers.get("location") : (await answer.text()).match(/role="alert">([^<]+)/)?.[1].slice(0, 20)];
+  };
+  const other = (code) => (code === "000000" ? "000001" : "000000");
+  const mailWrong = [400, "A code from your ema"];
   await db.prepare("UPDATE email_codes SET sent_at = sent_at - 600").run();
-  assert.equal(await enter(code), 400, "too old");
-  await db.prepare("UPDATE email_codes SET sent_at = sent_at + 600").run();
+  assert.deepEqual(await confirm(), mailWrong, "too old");
+  await db.prepare("UPDATE email_codes SET sent_at = sent_at + 600, tries = 0").run();
+  assert.deepEqual(await confirm({ mailed_0: other(old) }), mailWrong, "the primary inbox");
+  assert.deepEqual(await confirm({ mailed_0: "" }), mailWrong);
+  assert.deepEqual(await confirm({ mailed_1: other(fresh) }), mailWrong, "the new inbox");
+  assert.deepEqual(await confirm({ code: "" }), [400, "Enter the six digits"], "the app");
+  await db.prepare("UPDATE email_codes SET tries = 0").run();
+  assert.equal((await confirm({ code: other(await appCode("mailer <b>")) }))[0], 400);
+  const stranger = await signIn(8102, "stranger", { email: "stranger@x.test" });
+  assert.deepEqual(await confirm({}, stranger), mailWrong, "only in the account that asked");
+  assert.deepEqual(await confirm({ email: "third@mail.test" }), mailWrong, "only for that address");
+  assert.deepEqual(await confirm({ email: "mailer@x.test", kind: "primary" }), [400, undefined]);
   assert.doesNotMatch((await view("/account", cookie)).html, /second@mail\.test/);
-  assert.equal(await enter(` ${code.slice(0, 3)} ${code.slice(3)} `), 303);
+
+  assert.deepEqual(await confirm({ mailed_0: ` ${old.slice(0, 3)} ${old.slice(3)} ` }), [303, "/account#emails"]);
   const { html } = await view("/account", cookie);
   assert.match(html, /Primary email: <strong>mailer@x\.test<\/strong>/);
   assert.match(html, /second@mail\.test<\/strong> <span class="note">added by you/);
@@ -1855,85 +1904,134 @@ test("a person adds an address with the code that we mail to it", async () => {
   assert.ok(!log[0].subject.includes("@"), "the log does not keep the address");
 
   // A service that has verified it finds the account now, and still needs the code from the app.
-  claims.google = { sub: "g-7001", name: "Mailer G", email: "second@mail.test", email_verified: true };
+  claims.google = { sub: "g-8101", name: "Mailer G", email: "second@mail.test", email_verified: true };
   assert.match((await view("/account", (await signInWith("google")).cookie)).html, /Sign out mailer/);
 });
 
 test("a mailed code is tried five times at most, and a new one replaces it", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
   await mails();
-  const cookie = await signIn(7003, "guesser");
-  const enter = async (code) => (await post("/account/emails/code", cookie, { email: "guess@mail.test", code })).status;
-  const codeIn = async () => (await mails())[0].text.match(/^\d{6}$/m)[0];
-  await sendTo("guess@mail.test", cookie);
-  const first = await codeIn();
-  const wrong = first === "000000" ? "000001" : "000000";
+  const cookie = await signIn(8103, "guesser", { email: "guesser@x.test", more: [] });
+  const ask = async (email = "guess@mail.test") => {
+    const { status, html } = await sendTo(email, cookie);
+    return { status, html, codes: await mailedCodes() };
+  };
+  const enter = async (codes) =>
+    (await post("/account/emails/confirm", cookie, { kind: "add", email: "guess@mail.test", mailed_0: codes["guesser@x.test"], mailed_1: codes["guess@mail.test"], code: await appCode("guesser") })).status;
+  const first = (await ask()).codes;
+  const wrong = { ...first, "guess@mail.test": first["guess@mail.test"] === "000000" ? "000001" : "000000" };
   assert.deepEqual(await Promise.all([1, 2, 3, 4, 5].map(() => enter(wrong))), [400, 400, 400, 400, 400]);
   assert.equal(await enter(first), 400, "the right one comes too late");
-  await sendTo("guess@mail.test", cookie);
-  const second = await codeIn();
-  if (second !== first) assert.equal(await enter(first), 400);
-  await sendTo("guess@mail.test", cookie);
-  const third = await codeIn();
-  assert.match((await sendTo("guess@mail.test", await signIn(7004, "other-guesser"))).html, /Enough messages were sent today/, "three a day to one address");
-  assert.equal(await enter(third), 303);
-  assert.equal(await enter(third), 400, "it works once");
-  for (const n of [1, 2]) assert.equal((await sendTo(`guess${n}@mail.test`, cookie)).status, 200);
-  assert.equal((await sendTo("guess3@mail.test", cookie)).status, 429, "five a day for one person");
+  const second = (await ask()).codes;
+  if (second["guess@mail.test"] !== first["guess@mail.test"]) assert.equal(await enter(first), 400);
+  const third = (await ask()).codes;
+  assert.deepEqual((await Promise.all([enter(third), enter(third)])).filter((status) => status === 303).length, 1, "it works once");
+  for (const n of [1, 2]) assert.equal((await ask(`guess${n}@mail.test`)).status, 200);
+  assert.match((await ask("guess3@mail.test")).html, /Enough messages were sent today/, "five a day to one address");
   await db.prepare("UPDATE email_codes SET sent_at = sent_at - 86400").run();
-  assert.equal((await sendTo("guess3@mail.test", cookie)).status, 200);
+  assert.equal((await ask("guess3@mail.test")).status, 200);
   await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = (SELECT id FROM users WHERE login = 'guesser')").run();
-  assert.equal((await sendTo("guess4@mail.test", cookie)).status, 403, "a stolen cookie is not enough");
-  await mails();
+  assert.equal((await ask("guess4@mail.test")).status, 403, "a stolen cookie is not enough");
 });
 
 test("an added address keeps to the limit of accounts, and does not reach a disabled one", async () => {
-  await db.prepare("DELETE FROM email_codes").run();
-  await mails();
-  const add = async (cookie) => {
+  const add = async (n, cookie) => {
     await db.prepare("DELETE FROM email_codes").run();
-    await sendTo("shared@mail.test", cookie);
-    return post("/account/emails/code", cookie, { email: "shared@mail.test", code: (await mails())[0].text.match(/^\d{6}$/m)[0] });
+    await mails();
+    const asked = await sendTo("shared@mail.test", cookie);
+    return asked.status === 200 ? confirmChange(`mail-sharer-${n}`, cookie, asked.html) : asked;
   };
-  for (let n = 0; n < 5; n += 1) assert.equal((await add(await signIn(7010 + n, `sharer-${n}`))).status, 303);
-  const sixth = await signIn(7015, "sharer-5");
-  const refused = await add(sixth);
+  for (let n = 0; n < 5; n += 1) assert.equal((await add(n, await signIn(8110 + n, `mail-sharer-${n}`))).status, 303);
+  const sixth = await signIn(8115, "mail-sharer-5");
+  const refused = await add(5, sixth);
   assert.equal(refused.status, 409);
-  assert.match(await refused.text(), /5 accounts here use shared@mail\.test already/);
-  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'sharer-0'").run();
-  assert.equal((await add(sixth)).status, 403);
+  assert.match(refused.html, /5 accounts here use <strong>shared@mail\.test<\/strong> already/);
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'mail-sharer-0'").run();
+  assert.equal((await add(5, sixth)).status, 403);
   assert.doesNotMatch((await view("/account", sixth)).html, /shared@mail\.test/);
 });
 
-test("another primary address takes a code from the authenticator app", async () => {
-  const cookie = await signIn(7020, "chooser", { email: "first@x.test" });
-  const choose = async (email, code) => {
-    const answer = await post("/account/emails/primary", cookie, { email, code });
-    return { status: answer.status, html: await answer.text() };
-  };
+test("another primary address takes both inboxes and the app", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
+  await mails();
+  const cookie = await signIn(8120, "chooser", { email: "first@x.test" });
   const primary = async () => (await view("/account", cookie)).html.match(/Primary email: <strong>([^<]+)/)[1];
   assert.equal(await primary(), "first@x.test");
-  const wrong = (await appCode("chooser")) === "000000" ? "000001" : "000000";
-  assert.match((await choose("other-7020@x.test", wrong)).html, /That code is not right/);
-  assert.match((await choose("other-7020@x.test", "")).html, /six digits/);
+  assert.match((await sendTo("somebody@else.test", cookie, "primary")).html, /one of the addresses of your account/);
+  assert.match((await sendTo("first@x.test", cookie, "primary")).html, /primary email already/);
+
   const recovery = "abcd-efgh-ijkl-mnop";
   await db.prepare("INSERT INTO recovery_codes (user_id, code_sha256) SELECT id, ? FROM users WHERE login = 'chooser'")
     .bind(createHash("sha256").update(recovery.replaceAll("-", "")).digest("hex")).run();
   const left = async () => (await db.prepare("SELECT count(*) AS n FROM recovery_codes WHERE user_id = (SELECT id FROM users WHERE login = 'chooser')").first()).n;
   const before = await left();
-  assert.match((await choose("other-7020@x.test", recovery)).html, /six digits/, "a recovery code does not do");
+  const asked = await sendTo("other-8120@x.test", cookie, "primary");
+  assert.deepEqual(askedFor(asked.html).inboxes.map(([email]) => email), ["first@x.test", "other-8120@x.test"]);
+  assert.match((await confirmChange("chooser", cookie, asked.html, { code: recovery })).html, /six digits/, "a recovery code does not do");
   assert.equal(await left(), before, "nor is it used up");
-  const code = await appCode("chooser");
-  assert.match((await choose("somebody@else.test", code)).html, /one of the addresses of your account/);
   assert.equal(await primary(), "first@x.test");
-  assert.equal((await choose("other-7020@x.test", code)).status, 303, "the code was not used up by that");
-  assert.equal(await primary(), "other-7020@x.test");
-  assert.match((await choose("first@x.test", code)).html, /used already/);
+  const again = await sendTo("other-8120@x.test", cookie, "primary");
+  assert.equal((await confirmChange("chooser", cookie, again.html)).status, 303);
+  assert.equal(await primary(), "other-8120@x.test");
   assert.equal((await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.email.primary'").first()).n, 1);
 
   // GitHub no longer has it, so the automatic one counts again.
-  profile = { id: 7020, login: "chooser", email: "first@x.test", more: [] };
+  profile = { id: 8120, login: "chooser", email: "first@x.test", more: [] };
   await signInWith("github");
   assert.equal(await primary(), "first@x.test");
+});
+
+test("an address that a service brings along waits until the primary inbox approves it", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
+  await mails();
+  // A work account, and a GitHub account that has the work address and a private one.
+  claims.google = { sub: "g-8130", name: "Worker", email: "worker@acme.test", email_verified: true };
+  assert.equal((await signInWith("google")).status, 303);
+  const cookie = await signIn(8130, "worker-gh", { email: "worker@home.test", more: ["worker@acme.test"] });
+  const page = async () => (await view("/account", cookie)).html;
+  assert.match(await page(), /Sign out worker[^]*Primary email: <strong>worker@acme\.test/);
+  assert.match(await page(), /Not used yet[^]*worker@home\.test/);
+  assert.doesNotMatch((await page()).match(/Other emails:.*?<\/ul>/s)?.[0] ?? "", /home/);
+
+  // Whoever has only the private address does not reach the account.
+  claims.gitlab = { sub: "8131", nickname: "home", email: "worker@home.test", email_verified: true };
+  assert.equal((await visit(await call("app", `${SITE}/login?with=gitlab`))).headers.get("location"), "/signup");
+  assert.match((await sendTo("worker@home.test", cookie, "primary")).html, /one of the addresses/);
+
+  // Signing in again changes nothing about that, and the GitHub account stays a way in.
+  await signInWith("github");
+  assert.match(await page(), /Not used yet[^]*worker@home\.test/);
+  const asked = await sendTo("worker@home.test", cookie);
+  const added = await confirmChange("Worker (Google)", cookie, asked.html);
+  assert.deepEqual([added.location, added.sent], ["/account#emails", ["worker@acme.test"]], "GitHub has verified the new one");
+  assert.doesNotMatch(await page(), /Not used yet/);
+  assert.equal((await visit(await call("app", `${SITE}/login?with=gitlab`))).headers.get("location"), "/choose");
+
+  // A new account has all addresses of its first service at once.
+  const fresh = await signIn(8132, "two-at-once", { email: "one-8132@x.test", more: ["two-8132@x.test"] });
+  assert.doesNotMatch((await view("/account", fresh)).html, /Not used yet/);
+});
+
+test("a service with another address needs the primary inbox, and one change does not confirm another", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
+  await mails();
+  const cookie = await signIn(8140, "changer", { email: "changer@x.test", more: [] });
+  const add = await sendTo("added-8140@mail.test", cookie);
+  const codes = await mailedCodes();
+  const primary = { kind: "primary", email: "added-8140@mail.test" };
+  const answer = await post("/account/emails/confirm", cookie, { ...primary, mailed_0: codes["changer@x.test"], mailed_1: codes["added-8140@mail.test"], code: await appCode("changer") });
+  assert.equal(answer.status, 400);
+  await db.prepare("DELETE FROM email_codes").run();
+  await sendTo("added-8140@mail.test", cookie);
+  assert.equal((await confirmChange("changer", cookie, add.html)).status, 303);
+  await db.prepare("DELETE FROM email_codes").run();
+  await sendTo("another-8140@mail.test", cookie);
+  const others = await mailedCodes();
+  const swapped = await sendTo("added-8140@mail.test", cookie, "primary");
+  await mails();
+  const { fields, inboxes } = askedFor(swapped.html);
+  const mixed = Object.fromEntries(inboxes.map(([, name]) => [name, others["changer@x.test"]]));
+  assert.equal((await post("/account/emails/confirm", cookie, { ...fields, ...mixed, code: await appCode("changer") })).status, 400, "a code is for one change");
 });
 
 /** What a page asks the browser, from the form that its script reads. */
@@ -1975,6 +2073,27 @@ test("a person adds a passkey with a code from the app, and signs in with it alo
   assert.match(html, /Sign out keyed/);
   assert.doesNotMatch(html, /<td>never/);
   assert.equal((await passkeySignIn(one, { to: "https://evil.test" })).location, "/");
+});
+
+test("a passkey confirms a change of addresses instead of the app", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
+  await mails();
+  const cookie = await signIn(8150, "key-changer", { email: "key-changer@x.test", more: [] });
+  const one = device();
+  await addPasskey("key-changer", cookie, one);
+  const asked = await sendTo("by-key@mail.test", cookie);
+  assert.match(asked.html, /Use a passkey instead of the app/);
+  const codes = await mailedCodes();
+  const fields = { kind: "add", email: "by-key@mail.test", mailed_0: codes["key-changer@x.test"], mailed_1: codes["by-key@mail.test"] };
+  const start = async (more) => (await post("/account/emails/confirm", cookie, { ...fields, with: "passkey", ...more })).text();
+  assert.match(await start({ mailed_0: "" }), /A code from your email does not work/);
+  const { challenge } = askedIn(await start());
+  const signIns = askedIn((await view("/passkey")).html).challenge;
+  assert.equal((await answered("/account/emails/confirm", cookie, one.use(signIns), fields)).status, 400, "a signature for signing in does not do");
+  assert.equal((await answered("/account/emails/confirm", cookie, device().use(challenge), fields)).status, 400, "another passkey");
+  await db.prepare("UPDATE email_codes SET tries = 0").run();
+  assert.equal((await answered("/account/emails/confirm", cookie, one.use(askedIn(await start()).challenge), fields)).location, "/account#emails");
+  assert.match((await view("/account", cookie)).html, /by-key@mail\.test<\/strong> <span class="note">added by you/);
 });
 
 test("a passkey alone cannot replace the authenticator app", async () => {
@@ -2151,6 +2270,29 @@ test("without a sender address no code is offered or sent", async () => {
   const html = await accountPage({ id: "a", login: "a", avatar: 0 }, [], [], { firstAvatar: 0, authenticator: null, primary: null, canMail: false }).text();
   assert.match(html, /not available yet/);
   assert.doesNotMatch(html, /action="\/account\/emails"/);
+
+  // Until we can send mail, the app is what approves an address that a service has verified.
+  claims.google = { sub: "g-8160", name: "Mailless", email: "mailless@acme.test", email_verified: true };
+  await signInWith("google");
+  const cookie = await signIn(8160, "mailless-gh", { email: "mailless@home.test", more: ["mailless@acme.test"] });
+  const ask = async (path, fields) => {
+    const body = new URLSearchParams(fields).toString();
+    const answer = await call("browser", `${SITE}${path}`, {
+      method: "POST",
+      body,
+      headers: { cookie, "x-test-origin": SITE, "x-test-deployed": "yes", "content-type": "application/x-www-form-urlencoded", "content-length": String(body.length) },
+    });
+    return { status: answer.status, html: await answer.text() };
+  };
+  await mails();
+  assert.equal((await ask("/account/emails", { kind: "add", email: "new-8160@mail.test" })).status, 503);
+  const fields = { kind: "add", email: "mailless@home.test" };
+  const asked = await ask("/account/emails", fields);
+  assert.deepEqual([asked.status, askedFor(asked.html).inboxes], [200, []]);
+  assert.equal((await ask("/account/emails/confirm", fields)).status, 400);
+  assert.equal((await ask("/account/emails/confirm", { ...fields, code: await appCode("Mailless (Google)") })).status, 303);
+  assert.doesNotMatch((await view("/account", cookie)).html, /Not used yet/);
+  assert.deepEqual(await mails(), []);
 });
 
 /** A sign-in with GitHub that must not succeed. */
@@ -2730,7 +2872,7 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/code", "/account/emails/primary", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/confirm", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }

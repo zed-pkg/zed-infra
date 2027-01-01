@@ -9,13 +9,12 @@ import { keysSection } from "./key-pages.js";
 import { movedNote, moveLinks, openMoves } from "./move-pages.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
-import { EMAIL_PROVIDER } from "../../shared/account-emails.js";
+import { addressesOf, EMAIL_PROVIDER } from "../../shared/account-emails.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { MAX_USERNAME, MIN_USERNAME } from "../../shared/usernames.js";
 import { providerName } from "./providers.js";
 import { scanSection } from "./scan-section.js";
 import { filesHref } from "./package-files.js";
-import { APP_CODE_FIELD } from "./app-code.js";
 import { passkeysPart } from "./passkeys.js";
 import { authenticatorPart } from "./second-factor-pages.js";
 
@@ -196,32 +195,28 @@ export function choosePage({ login }, emails, service, accounts, limit) {
   );
 }
 
-/** Each address once, as `[email, services]`. First the chosen one, or the main one of the oldest sign-in. */
-function addressesOf(identities, primary) {
-  const found = new Map();
-  const all = identities.flatMap(({ provider, emails }) => emails.map((email) => ({ ...email, provider })));
-  for (const { email, provider } of [...all.filter(({ main }) => main), ...all.filter(({ main }) => !main)]) {
-    found.set(email, (found.get(email) ?? new Set()).add(provider === EMAIL_PROVIDER ? "added by you" : providerName(provider)));
-  }
-  return [...found].sort(([a], [b]) => Number(b === primary) - Number(a === primary));
-}
+const sourceOf = (provider) => (provider === EMAIL_PROVIDER ? "added by you" : providerName(provider));
+const addressHtml = ([email, providers]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...providers].map(sourceOf).join(", "))}</span>`;
 
-const addressHtml = ([email, services]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...services].join(", "))}</span>`;
-
-/** Adding an address, and choosing the main one of several. */
-function emailsPart([, ...others], hasApp, canMail) {
-  const choose = others.length && hasApp
-    ? `<h3>Change your primary email</h3>
-       <form method="post" action="/account/emails/primary"><label>New primary email <select name="email">${others
+/** Adding an address, and choosing the main one of several. `held` are those that wait. */
+function emailsPart([first, ...others], held, canMail) {
+  const takes = `It takes ${canMail && first ? `a code that we send to <strong>${escape(first[0])}</strong>, and ` : ""}your authenticator app or a passkey.`;
+  const waiting = held.length
+    ? `<h3>Not used yet</h3><p>A service of yours has verified these. They open nothing here until you add them. ${takes}</p>
+       <ul>${held.map((email) => `<li><form method="post" action="/account/emails">${hidden({ kind: "add", email })}<strong>${escape(email)}</strong> <button>Add</button></form></li>`).join("")}</ul>`
+    : "";
+  const choose = others.length
+    ? `<h3>Change your primary email</h3><p>${takes}${canMail ? " The new address gets a code too." : ""}</p>
+       <form method="post" action="/account/emails">${hidden({ kind: "primary" })}<label>New primary email <select name="email">${others
         .map(([email]) => `<option>${escape(email)}</option>`)
-        .join("")}</select></label>${APP_CODE_FIELD}<button>Make it the primary email</button></form>`
+        .join("")}</select></label><button>Continue</button></form>`
     : "";
   const add = canMail
-    ? `<form method="post" action="/account/emails"><label>Add another address <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
-         <button>Send a code to it</button></form>`
+    ? `<form method="post" action="/account/emails">${hidden({ kind: "add" })}<label>Add another address <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+         <button>Continue</button></form>`
     : `<p class="note">Adding an address with a code is not available yet. You can add a service below that has verified it.</p>`;
   return `<h2 id="emails">Your email addresses</h2>
-     <p>A sign-in with any service that has verified one of these addresses can open this account, after the code from your authenticator app.</p>${add}${choose}`;
+     <p>A sign-in with any service that has verified one of these addresses can open this account, after the code from your authenticator app.</p>${add}${waiting}${choose}`;
 }
 
 /** `primary` is the address that the person chose, or null, and `canMail` says whether we can send codes. */
@@ -229,6 +224,7 @@ export function accountPage(user, identities, providers, { firstAvatar, authenti
   const addresses = addressesOf(identities, primary);
   const [first, ...others] = addresses.map(addressHtml);
   const services = identities.filter(({ provider }) => provider !== EMAIL_PROVIDER);
+  const held = [...new Set(identities.flatMap(({ emails }) => emails.filter((one) => one.held).map(({ email }) => email)))];
   const unseen = identities.filter(({ emails }) => emails.length === 0).map(({ provider }) => providerName(provider));
   const rows = services.map(
     (row) => `<tr><td>${escape(providerName(row.provider))}</td><td>${escape(row.login)}</td>
@@ -244,7 +240,7 @@ export function accountPage(user, identities, providers, { firstAvatar, authenti
        ${others.length ? `<p>Other emails:</p><ul>${others.map((one) => `<li>${one}</li>`).join("")}</ul>` : ""}</div></div>
      ${unseen.length ? `<p class="notice">We have no verified email address from ${escape([...new Set(unseen)].join(", "))}. If you have one there, it appears here after your next sign-in with that service.</p>` : ""}
      <p><a href="/login?to=account">Switch to another account</a> or <a href="/signup?other=yes">create another one</a>.</p>
-     ${emailsPart(addresses, Boolean(authenticator), canMail)}
+     ${emailsPart(addresses, held, canMail)}
      <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
        .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)
        .join("")}</form><p><a href="/account?pictures=${next}#picture">Show others</a></p>
