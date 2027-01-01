@@ -8,7 +8,7 @@ import {
   APPROVE_SECONDS, approveTransfer, endTransfer, finishTransfers, holdTransfers, MAX_DAILY_STARTS, noticesFor, REST_SECONDS, startTransfer,
   stillMayPublish, transferFor, transfersOf, WAIT_SECONDS,
 } from "../shared/org-transfers.js";
-import { claimOrg, createToken, MAX_ORGS_PER_USER, mayWrite, memberRole, orgId, saveDomainProof, signIn, tokenPrincipal } from "../shared/registry-db.js";
+import { accountsFor, claimOrg, createAccount, createToken, MAX_ORGS_PER_USER, mayWrite, memberRole, openAccount, orgId, saveDomainProof, tokenPrincipal } from "../shared/registry-db.js";
 
 // The real SQL on a real D1. Each test gets its own people and its own org.
 
@@ -22,8 +22,11 @@ let bo;
 
 const run = (sql, ...values) => db.prepare(sql).bind(...values).run();
 const first = (sql, ...values) => db.prepare(sql).bind(...values).first();
-const user = async (subject, login, now = T0) =>
-  (await signIn(db, { provider: "github", subject: String(subject), login, account: login }, { now })).userId;
+async function user(subject, login, now = T0) {
+  const person = { provider: "github", subject: String(subject), login, account: login };
+  const [known] = (await accountsFor(db, person)).accounts;
+  return (await (known ? openAccount(db, person, known.id, now) : createAccount(db, person, now))).userId;
+}
 const claim = (person, name, now = T0) => claimOrg(db, person, name, async () => false, now);
 const outcome = async (id) => (await first("SELECT outcome FROM org_transfers WHERE id = ?", id)).outcome;
 const publishOne = (name) =>
