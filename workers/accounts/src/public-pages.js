@@ -15,6 +15,7 @@ import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages
 import { scanOf } from "../../shared/version-scans.js";
 import { keysSection } from "./key-pages.js";
 import { scanSection } from "./scan-section.js";
+import { movedNote } from "./move-pages.js";
 import { day, escape, packageHref, packageList, page, problem, repositoryLink, size, table } from "./pages.js";
 
 const MAX_QUERY_LENGTH = 200;
@@ -116,7 +117,7 @@ export const showPackage = limited(async ({ env, user, params: { org, name } }) 
   const { version } = found.versions[0];
   return page(
     packageName(org, name),
-    `${found.description ? `<p>${escape(found.description)}</p>` : ""}${repositoryLink(found.repo_url)}
+    `${movedNote(found)}${found.description ? `<p>${escape(found.description)}</p>` : ""}${repositoryLink(found.repo_url)}
      <p>Organization <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></p>
      ${table(["Version", "Published", "Size"], rows)}
      ${scanSection(version, await scanOf(env.DB, { org, name, version }))}`,
