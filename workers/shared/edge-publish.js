@@ -71,6 +71,8 @@ export const MAX_METADATA_LIST_OBJECTS = 10000;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const MAX_MIRRORS = 20;
+/** Lists of packages, and the backup, carry it for every package. In characters. */
+export const MAX_DESCRIPTION = 1000;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 
 /** Artifact formats the CDN Worker knows how to serve. */
@@ -307,6 +309,9 @@ export function validatePublishMeta(meta, route) {
   const repoUrl = pkg.repository?.url;
   if (repoUrl !== undefined && repoUrl !== "" && !isPublicUrl(repoUrl)) {
     return { status: 400, code: "invalid_repository_url", detail: "write the repository as an https address with a public host" };
+  }
+  if (typeof pkg.description === "string" && pkg.description.length > MAX_DESCRIPTION) {
+    return { status: 422, code: "description_too_long", detail: `a description may have at most ${MAX_DESCRIPTION} characters` };
   }
   if (!validMirrors(meta.mirrors)) {
     return { status: 422, code: "invalid_publish_meta", detail: "every address in meta.mirrors must be https with a public host" };
@@ -757,15 +762,6 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     };
   }
 
-  const scan = await scanArchive(bytes, route);
-  if (scan.problem) return { status: 422, body: { error: "invalid_artifact", detail: scan.problem } };
-  const leak = refusalOf(scan);
-  if (leak) return { status: 422, body: { error: "secret_in_package", detail: leak } };
-  const dependencies = ownDependencies(scan.dependencies);
-  if (Object.keys(dependencies).length > MAX_DEPENDENCIES) {
-    return { status: 422, body: { error: "too_many_dependencies", detail: `a package may have at most ${MAX_DEPENDENCIES} dependencies` } };
-  }
-
   const versionKey = versionMetadataKey(route.org, route.name, route.version);
   const objectKey = artifactKey(digest, meta.format);
   if (!versionKey || !objectKey) {
@@ -781,21 +777,33 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
   // Refused before anything is stored. Otherwise repeating an old version with
   // new bytes each time would fill the bucket with files nobody counts.
   const isNew = !(await env.ARTIFACTS.head(versionKey));
+  const moved = env.DB && isNew && (await refuseMoved(env, route));
+  if (moved) return moved;
+  const upload = [env.DB, principal.userId, route.org, route.name, bytes.byteLength];
+  const isLimited = env.DB && isNew && !principal.operator;
+  // Asked before the scan, which takes much longer, and before looking at the
+  // repository, which uses up our quota there.
+  const reached = isLimited && (await reachedLimit(...upload));
+  if (reached) return overLimit(reached);
+
+  // A version that exists is refused below, whatever is in this archive.
+  const scan = isNew ? await scanArchive(bytes, route) : { problem: null, findings: [] };
+  if (scan.problem) return { status: 422, body: { error: "invalid_artifact", detail: scan.problem } };
+  const leak = refusalOf(scan);
+  if (leak) return { status: 422, body: { error: "secret_in_package", detail: leak } };
+  const dependencies = ownDependencies(scan.dependencies ?? {});
+  if (Object.keys(dependencies).length > MAX_DEPENDENCIES) {
+    return { status: 422, body: { error: "too_many_dependencies", detail: `a package may have at most ${MAX_DEPENDENCIES} dependencies` } };
+  }
+
   let isSigned = false;
   if (env.DB) {
-    const moved = isNew && (await refuseMoved(env, route));
-    if (moved) return moved;
     // After `receivedAt`, so that whatever passes without a signature is older
     // than the first key. `zed` counts on that.
     const keys = isNew ? await orgKeys(env.DB, route.org) : [];
     const unsigned = await signatureProblem(keys, route.org, packageLevels(route.name), meta);
     if (unsigned) return refusal(unsigned.error, unsigned.detail);
     isSigned = keys.some(({ state }) => state === "active");
-    const upload = [env.DB, principal.userId, route.org, route.name, bytes.byteLength];
-    const isLimited = isNew && !principal.operator;
-    // Asked first, because looking at the repository uses up our quota there.
-    const reached = isLimited && (await reachedLimit(...upload));
-    if (reached) return overLimit(reached);
     const circular = isNew && (await refuseCircles(env, route, dependencies));
     if (circular) return circular;
     const org = await orgId(env.DB, route.org);
@@ -822,6 +830,8 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     record.orgId = org ?? (await orgId(env.DB, route.org));
   }
 
+  if (!isNew) return alreadyPublished(env, route, versionKey, digest);
+
   const versionMetadata = buildVersionMetadata({
     route,
     meta,
@@ -835,7 +845,11 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     dependencies,
   });
 
-  if (!isNew) return alreadyPublished(env, route, versionKey, digest);
+  // Nobody could read a larger one again. Withdrawing it writes a little more.
+  const document = JSON.stringify(versionMetadata);
+  if (new TextEncoder().encode(document).byteLength > MAX_PUBLISH_META_BYTES - 1024) {
+    return { status: 413, body: { error: "invalid_publish_meta", detail: "the signatures, mirrors and dependencies take more than 1 MiB together" } };
+  }
 
   // The artifact is written first: a version document that points at absent
   // bytes would advertise an install that cannot complete. The key is the
@@ -862,7 +876,7 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     // The claim. `If-None-Match: *` makes this one create-if-absent operation in
     // R2, so exactly one of any number of concurrent publishes establishes the
     // version. `put` answers null when the precondition fails.
-    const claimed = await env.ARTIFACTS.put(versionKey, JSON.stringify(versionMetadata), {
+    const claimed = await env.ARTIFACTS.put(versionKey, document, {
       customMetadata: { ...record, visibility: "public" },
       httpMetadata: { contentType: "application/json" },
       onlyIf: new Headers({ "If-None-Match": "*" }),

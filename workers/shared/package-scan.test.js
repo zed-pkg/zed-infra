@@ -24,6 +24,7 @@ const scan = (...files) => scanArchive(tarGz(...files.map(([path, content]) => t
 test("a live token stops a publish, and nobody gets to see it", async () => {
   const tokens = [
     withChecksum("ghp"), withChecksum("gho"), withChecksum("npm"), `zpkg_${letters(43)}`, `glpat-${letters(20)}`,
+    `sk-${letters(20)}${"T3Blbk"}FJ${letters(20)}`, `sk-proj-${letters(74)}${"T3Blbk"}FJ${letters(74)}`,
     `github_pat_${letters(22)}_${letters(59)}`, `sk-ant-${"api03"}-${letters(93)}AA`, `sk_${"live"}_${letters(24)}`,
   ];
   for (const token of tokens) {
@@ -39,7 +40,7 @@ test("examples and things that look like a token do not stop anybody", () => {
   const real = withChecksum("ghp");
   const wrong = real.slice(0, -1) + (real.endsWith("a") ? "b" : "a");
   for (const text of [
-    wrong, `ghp_${"x".repeat(36)}`, "ghp_...", "zpkg_YOUR_TOKEN", `npm_${letters(20)}`,
+    wrong, `sk-${"x".repeat(20)}${"T3Blbk"}FJ${letters(20)}`, `${letters(24)}${"T3Blbk"}FJ${letters(20)}`, `ghp_${"x".repeat(36)}`, "ghp_...", "zpkg_YOUR_TOKEN", `npm_${letters(20)}`,
     "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "AKIAIOSFODNN7EXAMPLE", `sha256 ${"0123abcd".repeat(8)}`,
   ]) assert.deepEqual(rules("a.js", text), [], text);
   assert.equal(refusalOf({ findings: [{ rule: "private-key", path: "test/key.pem", line: 1 }] }), null, "tests have keys of their own");

@@ -19,12 +19,12 @@ const isFree = (org, key) =>
   `NOT EXISTS (SELECT 1 FROM orgs o WHERE o.collision_key = ${key}
      AND (o.slug <> ${org} OR EXISTS (SELECT 1 FROM org_members WHERE org = o.slug)))`;
 
-/** `operators` is a list of `provider:subject`, separated by spaces. */
-export async function isOperator(db, userId, operators) {
-  const { results } = await db.prepare("SELECT provider || ':' || subject AS identity FROM identities WHERE user_id = ?").bind(userId).all();
-  const listed = new Set((operators ?? "").split(" ").filter(Boolean));
-  return results.some(({ identity }) => listed.has(identity));
-}
+/**
+ * `operators` is a list of our own user ids, separated by spaces. An account at
+ * GitHub would not do: whoever gets into it could open a new account here, with
+ * a second factor of their own, and be an operator.
+ */
+export const isOperator = (userId, operators) => (operators ?? "").split(" ").filter(Boolean).includes(userId);
 
 /** A new code for `org`, as `{ code, expiresAt }`. An earlier one for it stops working. */
 export async function issueCode(db, operatorId, org, now = unixNow()) {

@@ -54,7 +54,8 @@ const TOKENS = [
   { pattern: /\bglpat-[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/g },
   { pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
   { pattern: /\bsk-ant-(?:api|admin|oat)\d{2}-[A-Za-z0-9_-]{80,}/g },
-  { pattern: /\bsk-(?:[a-z]+-)?[A-Za-z0-9_-]{20,100}T3BlbkFJ[A-Za-z0-9_-]{20,}/g },
+  // It looks for the middle first. From the start, a text full of `sk-` takes very long.
+  { pattern: /(?<=\b(sk-[A-Za-z0-9_-]{20,120}))T3BlbkFJ[A-Za-z0-9_-]{20,}/g, isReal: ([rest]) => !isPlaceholder(rest) },
   { pattern: /\b[rs]k_live_[A-Za-z0-9]{24,}\b/g },
   { pattern: /\bxox[bpars]-\d{9,}-\d{9,}-[A-Za-z0-9-]{20,}/g },
   { pattern: /\baws_?secret_?access_?key["']?\s{0,4}[=:]\s{0,4}["']?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])/gi },

@@ -296,7 +296,7 @@ async function orgs({ env, url, user }) {
   const [{ orgs: held }, proofs, operator] = await Promise.all([
     accountOverview(env.DB, user.id),
     freshProofs(env.DB, user.id),
-    isOperator(env.DB, user.id, env.OPERATORS),
+    isOperator(user.id, env.OPERATORS),
   ]);
   return orgsPage(user, held, proofs, providersFor(env, "owned"), await logosOf(env.DB, held), operator, url.searchParams.get("tab"));
 }
