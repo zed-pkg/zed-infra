@@ -1,4 +1,4 @@
-/** The HTML of app.zpkg.net. The only scripts are those in last-sign-in.js and passkey-script.js. */
+/** The HTML of app.zpkg.net. The only scripts are those in last-sign-in.js, live-search.js and passkey-script.js. */
 
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
@@ -19,8 +19,8 @@ import { authenticatorPart } from "./second-factor-pages.js";
 
 const TOKEN_DAYS = [30, 90, 365];
 
-const policy = (scripts) =>
-  `default-src 'none'; script-src ${scripts}; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+const policy = (scripts, more = "") =>
+  `default-src 'none'; script-src ${scripts};${more} style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
 
 const SECURITY_HEADERS = {
   "cache-control": "no-store",
@@ -42,10 +42,10 @@ export function redirect(location, cookies = []) {
   return new Response(null, { status: 303, headers });
 }
 
-/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in, and `script` is one more script, as `{ text, hash }`. */
+/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in, and `script` is one more script, as `{ text, hash }`, with `connects` if it loads something from this site. */
 export function page(title, body, { status = 200, cookies = [], user = null, open = false, script = null } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
-  if (script) headers.set("content-security-policy", policy(`${SCRIPT_HASH} ${script.hash}`));
+  if (script) headers.set("content-security-policy", policy(`${SCRIPT_HASH} ${script.hash}`, script.connects ? " connect-src 'self';" : ""));
   for (const value of cookies) headers.append("set-cookie", value);
   const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a> <a href="/signup">Sign up</a></nav>' : "";
   const nav =
@@ -528,5 +528,5 @@ export function hidden(fields) {
 }
 
 export function table(heads, rows) {
-  return `<div class="wide"><table><tr>${heads.map((head) => `<th>${head}</th>`).join("")}</tr>${rows.join("")}</table></div>`;
+  return `<div class="wide"><table><thead><tr>${heads.map((head) => `<th>${head}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }

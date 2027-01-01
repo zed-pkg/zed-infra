@@ -74,6 +74,12 @@ name = "READ_LIMIT"
 namespace_id = "7301"
 simple = { limit = 60, period = 60 }
 
+# The lists of packages and orgs. Their search asks while people type.
+[[ratelimits]]
+name = "BROWSE_LIMIT"
+namespace_id = "7305"
+simple = { limit = 240, period = 60 }
+
 [observability]
 enabled = true
 head_sampling_rate = 1
