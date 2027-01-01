@@ -7,6 +7,7 @@ export LC_ALL=C
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 env -u D1_READ_TOKEN dpm-state materialize "$tmp/expected.db" ../migrations/*.sql
-env -u D1_READ_TOKEN DPM_STATE_DB="sqlite:$tmp/expected.db" dpm-state schema main >"$tmp/desired"
-dpm-state d1-schema >"$tmp/live"
-diff -u <(jq -S . "$tmp/desired") <(jq -S . "$tmp/live")
+env -u D1_READ_TOKEN DPM_STATE_DB="sqlite:$tmp/expected.db" dpm-state schema main | jq -eS . >"$tmp/desired"
+diff -u d1-catalog.json "$tmp/desired"
+dpm-state d1-schema | jq -eS . >"$tmp/live"
+diff -u d1-catalog.json "$tmp/live"

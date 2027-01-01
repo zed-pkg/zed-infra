@@ -9,6 +9,8 @@ trap 'rm -rf "$tmp"' EXIT
 migrations=(../migrations/*.sql)
 dpm-state materialize "$tmp/fresh" "${migrations[@]}"
 DPM_STATE_DB="sqlite:$tmp/fresh" dpm-state schema main > "$tmp/schema"
+jq -eS . "$tmp/schema" > "$tmp/catalog"
+diff -u d1-catalog.json "$tmp/catalog"
 # Rehearse the whole historical chain on populated tables as well as an empty DB.
 dpm-state materialize "$tmp/upgraded" "${migrations[0]}" seed-d1.sql "${migrations[@]:1}"
 DPM_STATE_DB="sqlite:$tmp/upgraded" dpm-state schema main | cmp - "$tmp/schema"

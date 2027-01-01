@@ -28,6 +28,29 @@ is a proposed replica projection for packages and versions only.
    and mismatched cutoffs. The Postgres manifest is captured after the
    zero-diff check for this synthetic run only.
 
+## Review the D1 catalog
+
+The checked-in `d1-catalog.json` pins every user table, index, trigger and
+view, including objects outside the cross-engine data projection. To propose
+an intentional catalog change, run this from the convergence directory with
+the pinned Rust tools on PATH.
+
+```bash
+set -euo pipefail
+export LC_ALL=C
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+dpm-state materialize "$tmp/db" ../migrations/*.sql
+DPM_STATE_DB="sqlite:$tmp/db" dpm-state schema main | jq -eS . > "$tmp/new.json"
+cp "$tmp/new.json" d1-catalog.json
+git diff -- d1-catalog.json
+```
+
+Review the changed object names against the forward SQL and the compatibility
+requirements of existing Workers. Commit both files together. CI never
+regenerates the approved file. A digest identifies a changed definition,
+and the SQL explains what changed.
+
 ## Compare a real replica
 
 Obtain a consistent D1 export and restore it on an isolated system. Verify

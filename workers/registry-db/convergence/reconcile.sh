@@ -16,6 +16,8 @@ mkdir -- "$out"
 export LC_ALL=C
 dpm-state materialize "$out/expected.db" "$here"/../migrations/*.sql
 DPM_STATE_DB="sqlite:$out/expected.db" dpm-state schema main >"$out/expected.json"
+jq -eS . "$out/expected.json" >"$out/catalog.json"
+diff -u "$here/d1-catalog.json" "$out/catalog.json"
 DPM_STATE_DB="sqlite:$1" dpm-state schema main >"$out/restored.json"
 diff -u "$out/expected.json" "$out/restored.json"
 DPM_STATE_DB="sqlite:$1" dpm-state capture "$scope" before "$ZED_D1_CUT" "$out/d1.db"
