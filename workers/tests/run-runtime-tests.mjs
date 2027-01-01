@@ -50,6 +50,7 @@ try {
     process.execPath,
     [
       "--test",
+      "--test-concurrency=3",
       "--test-reporter=tap",
       fileURLToPath(generatedUrl),
       fileURLToPath(new URL("origin-websocket.test.mjs", here)),

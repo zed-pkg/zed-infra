@@ -115,6 +115,10 @@ async function fromTag({ field, env }) {
     throw mistake("Give a public repository such as https://github.com/acme/http or https://gitlab.com/acme/http. For other hosts, upload a file.");
   }
   if (found === null) throw mistake(`${field("repository")} has no tag ${field("tag")} that everybody can see.`);
+  const expected = field("expected_commit").toLowerCase();
+  if (expected && expected !== found.commit) {
+    throw mistake("The tag does not match the expected commit. Check the full commit ID before publishing.");
+  }
   const files = withoutTopFolder(readArchive(await download(found.archive)));
   const manifest = manifestOf(files);
   refuseOwnRules(files, manifest);

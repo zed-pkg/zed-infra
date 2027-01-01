@@ -68,7 +68,12 @@ before(async () => {
   );
   await run("INSERT INTO org_codes VALUES ('code-hash', 'acme', 'u1', 1, 2, NULL, NULL)");
   const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0, NULL)");
-  await db.batch(Array.from({ length: VERSIONS }, (_, patch) => insert.bind(`1.0.${patch}`)));
+  // Keep the multi-page fixture while bounding each D1 request as in the restore below.
+  for (let start = 0; start < VERSIONS; start += 200) {
+    const length = Math.min(200, VERSIONS - start);
+    await db.batch(Array.from({ length }, (_, index) => insert.bind(`1.0.${start + index}`)));
+  }
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM versions").first()).n, VERSIONS);
 });
 
 after(() => mf?.dispose());
@@ -102,9 +107,12 @@ test("a backup restores into an empty database", async () => {
     const sql = `SELECT * FROM ${table} ORDER BY rowid`;
     const [was, is] = [await db.prepare(sql).all(), await empty.prepare(sql).all()];
     assert.ok(was.results.length > 0, table);
-    const expected = table === "tokens"
-      ? was.results.map((row) => ({ ...row, revoked_at: row.revoked_at ?? NOW / 1000 }))
-      : was.results;
+    const expected = table === "recovery_codes" ? [] : was.results.map((row) => {
+      if (table === "tokens") return { ...row, revoked_at: row.revoked_at ?? NOW / 1000 };
+      if (table === "org_codes") return { ...row, ended_at: NOW / 1000 };
+      if (table === "org_transfers" || table === "package_moves") return { ...row, ended_at: NOW / 1000, outcome: "void" };
+      return row;
+    });
     assert.deepEqual(is.results, expected, table);
   }
   const { n } = await empty.prepare("SELECT count(*) AS n FROM tokens WHERE revoked_at IS NULL").first();
@@ -122,11 +130,14 @@ test("a cut-off backup is refused", async () => {
 test("copies older than 90 days go away, and nothing else does", async () => {
   await bucket.put("d1/2026-11-03/kept.jsonl.gz", "x");
   await bucket.put("d1/2026-10-01/old.jsonl.gz", "x");
+  const expired = "d1/2026-10-01/2026-10-01T01:02:03.004Z.jsonl.gz";
+  await bucket.put(expired, "x");
   await bucket.put("other/2020-01-01/file", "x");
   await runSchedule(NOW + 1000);
   const keys = (await bucket.list()).objects.map((object) => object.key);
-  assert.ok(!keys.includes("d1/2026-10-01/old.jsonl.gz"));
+  assert.ok(!keys.includes(expired));
+  assert.ok(keys.includes("d1/2026-10-01/old.jsonl.gz"));
   assert.ok(keys.includes("d1/2026-11-03/kept.jsonl.gz"));
   assert.ok(keys.includes("other/2020-01-01/file"));
-  assert.equal(keys.length, 4);
+  assert.equal(keys.length, 5);
 });

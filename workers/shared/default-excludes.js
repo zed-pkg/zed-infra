@@ -25,4 +25,5 @@ const docs = matcher(DOCS);
 const always = matcher(ALWAYS);
 
 export const isPublished = (path, { includeReadme = false } = {}) =>
-  always.test(path) || !(excluded.test(path) || (!includeReadme && docs.test(path)));
+  !/(?:^|\/)\.(?:git|hg|jj|svn)(?:\/|$)/i.test(path) &&
+  (always.test(path) || !(excluded.test(path) || (!includeReadme && docs.test(path))));

@@ -110,3 +110,34 @@ jobs:
           print(f"validated {len(files)} YAML files")
           sys.exit(1 if bad else 0)
           PY
+
+  registry-migrations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: "24.19.0"
+          package-manager-cache: false
+      - name: Validate history against base and replay populated SQLite
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "$BASE^{commit}"
+          if git cat-file -e "$BASE:database/migrations.lock.json" 2>/dev/null; then
+            git show "$BASE:database/migrations.lock.json" > "$RUNNER_TEMP/base-lock.json"
+            node database/history.mjs check "$RUNNER_TEMP/base-lock.json"
+          else
+            node database/history.mjs check
+          fi
+          node --test database/history.test.mjs
+      - name: Race two migrators and replay public events in a disposable PostgreSQL cluster
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --prefix database
+          pg_virtualenv bash -euc 'createdb zpkg_test && PGHOST=127.0.0.1 PGDATABASE=zpkg_test node --test database/postgres.test.mjs'

@@ -258,3 +258,29 @@ test("the website is held to the same limits as the command line", async () => {
   assert.match(answer.detail, /^one account may publish 5 versions in 1 hour\. Try again in (1 hour|60 minutes)$/);
   assert.equal(await db.prepare("SELECT 1 FROM versions WHERE version = '9.0.0'").first(), null);
 });
+
+test("a moved Git tag cannot silently replace the requested source or the published artifact", async () => {
+  const tag = "release/v8";
+  const ref = "https://api.github.com/repos/acme/http/commits/tags/release%2Fv8";
+  const archive = (id) => `https://codeload.github.com/acme/http/tar.gz/${id}`;
+  const fields = { ...typed("8.0.0"), tag, expected_commit: COMMIT.toUpperCase() };
+  answers.set(ref, COMMIT);
+  answers.set(archive(COMMIT), tarGz(tarEntry("http-c/src/lib.js", "original"), tarEntry("http-c/.jj/repo/config", "omit")));
+  assert.equal((await send("tag", fields)).status, 201);
+  const before = await document("8.0.0");
+  assert.equal(before.vcs_commit, COMMIT);
+  assert.equal(before.vcs_tag, tag);
+  const moved = "d".repeat(40);
+  answers.set(ref, moved);
+  answers.set(archive(moved), tarGz(tarEntry("http-d/src/lib.js", "replacement")));
+  const refused = await send("tag", { ...fields, version: "8.0.1" });
+  assert.equal(refused.status, 422);
+  assert.match(refused.detail, /expected commit/);
+  assert.ok(!asked.includes(archive(moved)));
+  assert.equal((await send("tag", { ...fields, expected_commit: moved })).error, "version_already_published");
+  assert.deepEqual(await document("8.0.0"), before);
+  const { files } = await stored("8.0.0");
+  assert.equal(files.get("pkg/src/lib.js"), "original");
+  assert.ok(!files.has("pkg/.jj/repo/config"));
+  assert.equal(await db.prepare("SELECT 1 FROM versions WHERE version = '8.0.1'").first(), null);
+});
