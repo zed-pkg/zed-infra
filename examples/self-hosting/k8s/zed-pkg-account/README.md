@@ -21,17 +21,17 @@ ghcr.io/zed-pkg/zed-web-server.rs@sha256:<64 lowercase hex characters>
 
 The migrator and API references must be byte-for-byte identical. A review overlay may retain `replace-with-git-sha` only while its Argo Application has no automated sync and has not been manually activated.
 
-## ORESoftware/k8s-cluster overlay
+## Overlay for an existing cluster
 
-`k8s/overlays/k8s-cluster` adapts the portable base to the existing strict `zed` Argo CD tenant:
+`../overlays/k8s-cluster` adapts the portable base to the existing strict `zed` Argo CD tenant:
 
 - it deletes the portable `Namespace/zed-pkg` resource rather than widening the AppProject;
 - it transforms every namespaced object into namespace `zed`;
 - it rewrites `ZED_API_URL` to the namespace-local `zed-api-server.zed.svc.cluster.local` service;
-- it exposes `user.zpkg.net` (and `app.zpkg.net`) to `zed-web-server.rs`, `api.zpkg.net` to the full `zed-api-server.rs`, and `registry.zpkg.net` to the same process through its explicit machine-registry Host state machine (the Ingress `/v1` prefix is routing only, not the security boundary);
+- it exposes `user.zpkg.example.com` (and `app.zpkg.example.com`) to `zed-web-server.rs`, `api.zpkg.example.com` to the full `zed-api-server.rs`, and `registry.zpkg.example.com` to the same process through its explicit machine-registry Host state machine (the Ingress `/v1` prefix is routing only, not the security boundary);
 - it requests one cert-manager TLS secret, `zed-pkg-public-tls`, for those hosts.
 
-The k8s-cluster Argo Application should pin this repository by an exact reviewed commit and remain manual until the candidate image tags are replaced by immutable API and web digests.
+The Argo Application of that cluster should pin this repository by an exact reviewed commit and remain manual until the candidate image tags are replaced by immutable API and web digests.
 
 ## Secret ownership
 
@@ -43,7 +43,7 @@ No Secret manifests or credential values live in this repository.
 | `zed-pkg-shared-auth` | `SHARED_AUTH_URL`, `SHARED_AUTH_PUBLIC_URL`, `SHARED_AUTH_HANDOFF_CLIENT_SECRET`, `ZED_SESSION_SIGNING_SECRET`, optional `SHARED_AUTH_SERVICE_CREDENTIAL` | Shared Auth BFF + API boundary. Handoff client is `zpkg`; delegated azp is `zpkg-web`; audience is `zed-pkg`; scope must include `zpkg:account`. |
 | `zed-pkg-artifact-storage` | storage backend credentials and bucket configuration | registry artifact storage/R2 |
 | `zed-pkg-web-auth` | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | browser-safe Supabase project configuration |
-| `zed-pkg-web-runtime` | `PUBLIC_BASE_URL` (exact `https://app.zpkg.net`) and optional cookie/domain overrides | web ingress/runtime configuration |
+| `zed-pkg-web-runtime` | `PUBLIC_BASE_URL` (exact `https://app.zpkg.example.com`) and optional cookie/domain overrides | web ingress/runtime configuration |
 
 `SUPABASE_PUBLISHABLE_KEY` is intentionally browser-safe configuration. A Supabase service-role key must never be mounted into the web pod. Shared Auth sessions and credentials remain in the dedicated customer-auth database; the registry database contains only the local user projection and product authorization data.
 
@@ -57,7 +57,7 @@ No Secret manifests or credential values live in this repository.
 6. Shared Auth contract/e2e tests prove 401, 403, 503, token exchange, revocation, and audience binding.
 7. Registry tests prove the exact 10-day/50-download boundaries and serialization with the 51st download.
 8. The web console certifies signup, login, cookie protection, CSRF/origin checks, membership isolation, and package settings flows.
-9. DNS for `user.zpkg.net`, `api.zpkg.net`, and `registry.zpkg.net` resolves to the ingress and cert-manager has issued `zed-pkg-public-tls`.
+9. DNS for `user.zpkg.example.com`, `api.zpkg.example.com`, and `registry.zpkg.example.com` resolves to the ingress and cert-manager has issued `zed-pkg-public-tls`.
 10. The promoted API digest includes `zed-api-server.rs` PR #46 (or a
     descendant) and its `registry_host` tests; do not expose the Ingress with
     an older image whose `/v1/account/*` compatibility routes lack the Host
@@ -66,8 +66,8 @@ No Secret manifests or credential values live in this repository.
 ## Local validation
 
 ```bash
-kubectl kustomize k8s/zed-pkg-account >/tmp/zed-pkg-account.yaml
-kubectl kustomize k8s/overlays/k8s-cluster >/tmp/zed-pkg-cluster.yaml
+kubectl kustomize examples/self-hosting/k8s/zed-pkg-account >/tmp/zed-pkg-account.yaml
+kubectl kustomize examples/self-hosting/k8s/overlays/k8s-cluster >/tmp/zed-pkg-cluster.yaml
 kubectl apply --dry-run=server -f /tmp/zed-pkg-cluster.yaml
 ```
 

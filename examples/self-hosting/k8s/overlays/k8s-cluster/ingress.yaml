@@ -9,14 +9,14 @@ spec:
   ingressClassName: nginx
   tls:
     - hosts:
-        - user.zpkg.net
-        - app.zpkg.net
-        - api.zpkg.net
-        - registry.zpkg.net
+        - user.zpkg.example.com
+        - app.zpkg.example.com
+        - api.zpkg.example.com
+        - registry.zpkg.example.com
       secretName: zed-pkg-public-tls
   rules:
     # Signed-in / per-user UI — zed-web-server.rs
-    - host: user.zpkg.net
+    - host: user.zpkg.example.com
       http:
         paths:
           - path: /
@@ -27,7 +27,7 @@ spec:
                 port:
                   number: 8080
     # Compatibility alias for the same web service
-    - host: app.zpkg.net
+    - host: app.zpkg.example.com
       http:
         paths:
           - path: /
@@ -38,7 +38,7 @@ spec:
                 port:
                   number: 8080
     # Full zed-api-server.rs (auth, admin, registry, everything)
-    - host: api.zpkg.net
+    - host: api.zpkg.example.com
       http:
         paths:
           - path: /
@@ -51,7 +51,7 @@ spec:
     # Registry Host is constrained to the exact machine-route table by both
     # the Cloudflare Worker and zed-api-server.rs. /v1 is only an Ingress
     # routing prefix; it is not broad authorization for /v1/account routes.
-    - host: registry.zpkg.net
+    - host: registry.zpkg.example.com
       http:
         paths:
           - path: /healthz

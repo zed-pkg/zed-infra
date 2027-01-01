@@ -2,9 +2,9 @@
 org = "zed-pkg"
 name = "zed-infra"
 version = "0.1.0"
-description = "GitOps, Kubernetes, OpenTofu, and Cloudflare infrastructure definitions for the Zed registry"
+description = "Cloudflare Workers and OpenTofu definitions for the Zed registry"
 license = "MIT"
-keywords = ["zed", "gitops", "kubernetes", "argocd", "cloudflare"]
+keywords = ["zed", "cloudflare", "workers", "opentofu"]
 
 [package.repository]
 vcs = "git"
@@ -20,7 +20,7 @@ dir = "."
 [publish]
 include_readme = true
 tag_format = "v{version}"
-smoke_test = "test -d \"$ZED_PKG_TEST_TARGET/k8s\" && test -d \"$ZED_PKG_TEST_TARGET/terraform\""
+smoke_test = "test -d \"$ZED_PKG_TEST_TARGET/workers\" && test -d \"$ZED_PKG_TEST_TARGET/terraform\""
 exclude = [
   ".env",
   ".env.*",
