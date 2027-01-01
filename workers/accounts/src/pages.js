@@ -1,9 +1,11 @@
-/** The HTML of app.zpkg.net. No script runs on any page. */
+/** The HTML of app.zpkg.net. The only script is the one in last-sign-in.js. */
 
+import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey } from "../../shared/package-segment.js";
+import { icon } from "./icons.js";
+import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { notices } from "./transfer-pages.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
-import { icon } from "./icons.js";
 import { providerName } from "./providers.js";
 
 const TOKEN_DAYS = [30, 90, 365];
@@ -11,7 +13,7 @@ const TOKEN_DAYS = [30, 90, 365];
 const SECURITY_HEADERS = {
   "cache-control": "no-store",
   "content-security-policy":
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    `default-src 'none'; script-src ${SCRIPT_HASH}; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
   // Not "no-referrer": with that, browsers send "Origin: null" with our own
   // forms, and the check in index.js refuses them.
   "referrer-policy": "same-origin",
@@ -33,11 +35,12 @@ export function redirect(location, cookies = []) {
 export function page(title, body, { status = 200, cookies = [], user = null, open = false } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
   for (const value of cookies) headers.append("set-cookie", value);
-  const visitor = open ? '<nav><a href="/packages">All packages</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a></nav>' : "";
+  const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a></nav>' : "";
   const nav =
     user &&
-    `<nav><a href="/">Packages</a> <a href="/orgs">Organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a>
-     <a href="/account">Account</a> <a href="/packages">All packages</a> <a href="/mcp">AI tools</a>
+    `<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/">Your packages</a>
+     <a href="/orgs">Your organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a> <a href="/account">Account</a>
+     <a href="/mcp">AI tools</a>
      <form method="post" action="/logout"><button>Sign out ${escape(user.login)}</button></form></nav>`;
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -48,9 +51,9 @@ h1{overflow-wrap:anywhere}label{display:block;margin:.75rem 0}form{margin:.5rem 
 pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:1px solid;padding:.5rem 1rem}.wide{overflow-x:auto}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}.providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
-.providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}
+.providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}.providers .used{border-width:2px;font-weight:600}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}</html>`,
+</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script></html>`,
     { status, headers },
   );
 }
@@ -65,15 +68,16 @@ export function signInPage(providers, to) {
     return page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
   }
   const buttons = providers.map(
-    ({ key, name }) => `<li><a class="button" href="/login?with=${key}${to && `&amp;to=${escape(to)}`}">${icon(key)}Sign in with ${escape(name)}</a></li>`,
+    ({ key, name }) => `<li><a class="button" data-with="${key}" href="/login?with=${key}${to && `&amp;to=${escape(to)}`}">${icon(key)}Sign in with ${escape(name)}</a></li>`,
   );
   return page(
     "Sign in to zpkg",
     `<p>You need an account to publish packages, claim an organization and manage them here.
        Only installing public packages works without one.</p>
-     <ul class="buttons providers">${buttons.join("")}</ul>
+     ${LAST_SIGN_IN}<ul class="buttons providers">${buttons.join("")}</ul>
      <p class="note">It does not matter which one you choose: the same email address is the same account. We read only your name,
-       your id there and your email address. We keep the address only as a hash, to recognize you.</p>`,
+       your id there and your email address. We keep the address only as a hash, to recognize you.
+       This browser remembers your name and address, to show them here next time.</p>`,
     { open: true },
   );
 }
@@ -156,7 +160,24 @@ export function packagePage(user, found) {
   );
 }
 
-export function orgsPage(user, orgs, proofs, providers) {
+/** Where to ask for a reserved name. `org` is what they tried to claim, if anything. */
+function askForName(org = "") {
+  const subject = encodeURIComponent(org ? `The name @${org} on zpkg` : "A reserved name on zpkg");
+  return `<a href="mailto:${OPERATOR_CONTACT}?subject=${escape(subject)}">${OPERATOR_CONTACT}</a> by email or Google Chat`;
+}
+
+export function notClaimedPage(user, org, { error, detail }, status) {
+  if (error !== "org_reserved") return problem("The organization was not claimed", detail ?? "Try again shortly.", "/orgs", user, status);
+  return page(
+    "This name is reserved",
+    `<p>Nobody can claim it without a code. If it is your company's or project's own name, write to ${askForName(org)}.
+       Use an address at its own domain, so that we can see that you speak for it. We then send you a code.</p>
+     <p><a href="/orgs">Go back</a></p>`,
+    { user, status },
+  );
+}
+
+export function orgsPage(user, orgs, proofs, providers, operator = false) {
   const rows = orgs.map(
     ({ org, role, verified_by: proof }) =>
       `<tr><td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
@@ -166,15 +187,20 @@ export function orgsPage(user, orgs, proofs, providers) {
     `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
      <h2>Claim an organization</h2>
      <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.
-       To claim <code>acme</code>, show two things that are yours:</p>
-     <ol><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code></li>
-       <li>an account or organization <code>acme</code> on GitHub, GitLab or Bitbucket</li></ol>
-     <p>Names of other package registries, domain endings and a few of our own are reserved.</p>
+       To claim <code>acme</code>, show that the name is yours in one of these ways:</p>
+     <ul><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code>, and an account or organization
+       <code>acme</code> on GitHub, GitLab or Bitbucket</li>
+       <li>an account or organization <code>acme</code> on two of GitHub, GitLab and Bitbucket</li></ul>
+     <p>Names of well-known companies, other package registries and domain endings are reserved. If one is yours, write to ${askForName()},
+       from an address at its own domain. You get a code to enter here.</p>
+     <form method="post" action="/codes/use"><label>Code <input name="code" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+       <button>Use code</button></form>
+     ${operator ? '<p><a href="/codes">Give a name to its owner</a></p>' : ""}
      ${claims(orgs, proofs)}
-     <h2>1. Show a domain</h2>
+     <h2>Show a domain</h2>
      <form method="get" action="/domains"><label>Domain <input name="domain" required maxlength="253" placeholder="acme.org" autocomplete="off"></label>
        <button>Continue</button></form>
-     <h2>2. Show an account</h2>
+     <h2>Show an account</h2>
      <p class="buttons">${providers
        .map(({ key, name }) => `<a class="button" href="/show?with=${key}">Show my ${escape(name)} names</a>`)
        .join(" ")}</p>
@@ -194,13 +220,13 @@ function claims(orgs, proofs) {
   if (byName.size === 0) return "";
   const rows = [...byName].map(([name, shown]) => {
     const domain = shown.some(({ provider }) => provider === "dns");
-    const account = shown.some(({ provider }) => provider !== "dns");
-    // Only names that could be a domain can have both proofs.
+    const hosts = new Set(shown.map(({ provider }) => provider).filter((provider) => provider !== "dns")).size;
+    // Claims compare names as a domain would spell them.
     const next = name.includes("_") || name.includes(".")
-      ? "cannot be claimed, because no domain can have this name"
-      : domain && account
+      ? "cannot be claimed, because only letters, digits and hyphens count"
+      : hosts > 1 || (domain && hosts === 1)
         ? `<form method="post" action="/orgs">${hidden({ org: name })}<button>Claim @${escape(name)}</button></form>`
-        : domain ? "needs an account of this name" : "needs a domain of this name";
+        : domain ? "needs an account of this name" : "needs a domain of this name, or an account on a second host";
     return `<tr><td><code>${escape(name)}</code></td><td>${shown.map((proof) => escape(placeOf(proof))).join("<br>")}</td><td>${next}</td></tr>`;
   });
   return `<h2>Shown in the last hour</h2>${table(["Name", "Yours", ""], rows)}`;
@@ -285,6 +311,8 @@ export function newTokenPage(user, secret) {
 const ACTIONS = {
   "org.claim": "claimed the organization",
   "org.give": "gave the organization to its owner",
+  "org.code": "made a code for its owner",
+  "org.code.use": "took the organization with a code",
   "org.transfer.start": "offered the organization to somebody else",
   "org.transfer.approve": "agreed to take the organization",
   "org.transfer.done": "took over the organization",

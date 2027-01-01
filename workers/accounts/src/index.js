@@ -27,10 +27,13 @@ import {
 } from "../../shared/registry-db.js";
 import { isLevel, isPackageCoordinate } from "../../shared/package-segment.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
+import { isOperator } from "../../shared/org-codes.js";
+import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
 import { checkRecord, showRecord } from "./domains.js";
 import {
   newTokenPage,
+  notClaimedPage,
   orgPage,
   orgsPage,
   packageHref,
@@ -98,7 +101,7 @@ function toSite(url, env) {
   return redirect(`${env.PUBLIC_URL}/`);
 }
 
-const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse, "GET /mcp": mcpPage };
+const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse, "GET /organizations": browseOrgs, "GET /mcp": mcpPage };
 const SIGNED_IN = {
   "GET /orgs": orgs,
   "POST /orgs": claimOrg,
@@ -111,6 +114,10 @@ const SIGNED_IN = {
   "POST /account/connect": withForm(connect),
   "GET /domains": showRecord,
   "POST /domains": withForm(checkRecord),
+  "GET /codes": codes.list,
+  "POST /codes": withForm(codes.issue),
+  "POST /codes/cancel": withForm(codes.cancel),
+  "POST /codes/use": withForm(codes.use),
   "GET /publish": publishForm,
   "POST /publish": sendToRegistry,
 };
@@ -169,6 +176,10 @@ function browse(context) {
   return open.browse({ ...context, offset: offsetOf(context.url) });
 }
 
+function browseOrgs(context) {
+  return open.browseOrgs({ ...context, offset: offsetOf(context.url) });
+}
+
 /** Members can change what they see here. Everybody else gets the public page. */
 async function onePackage(context) {
   const { env, user, params } = context;
@@ -187,11 +198,12 @@ async function yank({ request, env, user }) {
 }
 
 async function orgs({ env, user }) {
-  const [{ orgs: held }, proofs] = await Promise.all([
+  const [{ orgs: held }, proofs, operator] = await Promise.all([
     accountOverview(env.DB, user.id),
     freshProofs(env.DB, user.id),
+    isOperator(env.DB, user.id, env.OPERATORS),
   ]);
-  return orgsPage(user, held, proofs, providersFor(env, "owned"));
+  return orgsPage(user, held, proofs, providersFor(env, "owned"), operator);
 }
 
 async function oneOrg(context) {
@@ -207,7 +219,7 @@ async function claimOrg({ request, env, user }) {
   const org = String((await readForm(request))?.get("org") ?? "").trim().replace(/^@/, "");
   const { status, body } = await askRegistry(env, "/claim", { userId: user.id, org });
   if (status === 200 || status === 201) return redirect(`/orgs/${encodeURIComponent(body.slug)}`);
-  return problem("The organization was not claimed", body.detail ?? "Try again shortly.", "/orgs", user, status);
+  return notClaimedPage(user, org, body, status);
 }
 
 async function askRegistry(env, path, question) {

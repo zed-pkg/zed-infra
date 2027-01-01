@@ -132,6 +132,7 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.ZPKG_GOOGLE_CLIENT_SECRET }}
           ATLASSIAN_CLIENT_SECRET: ${{ secrets.ZPKG_ATLASSIAN_CLIENT_SECRET }}
           BITBUCKET_CLIENT_SECRET: ${{ secrets.ZPKG_BITBUCKET_CLIENT_SECRET }}
+          HUGGINGFACE_CLIENT_SECRET: ${{ secrets.ZPKG_HUGGINGFACE_CLIENT_SECRET }}
         run: |
           node scripts/sync-worker-secrets.mjs zpkg-registry-proxy
           node scripts/sync-worker-secrets.mjs zpkg-accounts

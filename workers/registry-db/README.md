@@ -19,7 +19,8 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts` and `mc
    | GitLab | a group's Settings, Applications; "Confidential" | `openid`, `profile`, `email` | `ZPKG_GITLAB_CLIENT_SECRET` |
    | Google | Google Cloud console, OAuth client of type "Web application"; publish the consent screen | `openid`, `email`, `profile` | `ZPKG_GOOGLE_CLIENT_SECRET` |
    | Atlassian | developer.atlassian.com, OAuth 2.0 integration; switch on sharing under "Distribution", or only you can use it | User identity API, `read:me` | `ZPKG_ATLASSIAN_CLIENT_SECRET` |
-   | Bitbucket (shows workspaces, no sign-in) | a workspace's settings, OAuth consumers; "private consumer" | Account: Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
+   | Bitbucket | a workspace's settings, OAuth consumers; "private consumer" | Account: Email and Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
+   | Hugging Face (sign-in only, proves no org name) | huggingface.co/settings/applications/new | `openid`, `profile`, `email` | `ZPKG_HUGGINGFACE_CLIENT_SECRET` |
 
 5. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
@@ -27,7 +28,7 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 ## Accounts
 
-People sign in with GitHub, GitLab, Google or Atlassian. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
+People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
 A new sign-in joins the account that has the same email address, if the provider says it has verified the address. We keep only the address's SHA-256, which hides it from view but not from somebody who guesses. An unverified address never joins an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
 
@@ -39,16 +40,20 @@ Accounts from before 0005 have no address until their next sign-in with GitHub. 
 
 The name `foo` takes two proofs, shown by one person within an hour:
 
-- a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` (`accounts/src/domains.js`). Subdomains such as foo.github.io do not count;
-- an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`).
+- an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`);
+- either a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` (`accounts/src/domains.js`), or the name `foo` on a second of these hosts. Subdomains such as foo.github.io do not count, and neither do two domains.
 
-One alone is not enough, because foo.com, foo.org and github.com/foo can be three different owners. With both, the org is plain `foo`, whatever the ending of the domain. If two people each have both, the first to claim gets it. npm cannot be a proof, because it has no sign-in for other sites.
+One alone is not enough, because foo.com, foo.org and github.com/foo can be three different owners. With two, the org is plain `foo`, whatever the ending of the domain. If two people each have two, the first to claim gets it. Two hosts are the weaker way: a name that is still free on both costs nothing to register. `verified_by` shows which way was used. npm cannot be a proof, because it has no sign-in for other sites.
 
-We read the list of organizations once, and GitHub's and GitLab's access is given back right after. Members who are not owners cannot claim. A GitLab group must be public, because GitLab tells us only its name and we look up its permanent id. `account_proofs` holds the proofs. `orgs.verified_by` keeps both, such as `github:123 dns:foo.org`; an org from before this rule has only the first. A person who renames the account or loses the domain later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
+We read the list of organizations once, and GitHub's and GitLab's access is given back right after. Members who are not owners cannot claim. A GitLab group must be public, because GitLab tells us only its name and we look up its permanent id. `account_proofs` holds the proofs. `orgs.verified_by` keeps both, such as `github:123 dns:foo.org` or `github:123 gitlab:456`; an org from before this rule has only the first. A person who renames the account or loses the domain later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
 
 `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts, and top-level domains (`shared/top-level-domains.js`), because `@com.acme.http` would read as a package of acme.com's owner. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
 
-To give a reserved name, or an org with older packages, to a person who has signed in, an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
+The table `reserved_orgs` adds well-known companies and projects. The list is in `migrations/0006_reserved_orgs.sql`, without `-` and `_`, so `red-hat` is as reserved as `redhat`. It leaves out companies whose name is an ordinary word that many projects use. To change it, add a migration. An org that has an owner already keeps its name.
+
+**Codes.** The owner of a reserved name writes to the operator (`shared/contact.js`), from an address at the company's own domain. Anybody can write any sender into an email, so always answer to that address and never to another one they mention. An operator makes a code at https://app.zpkg.net/codes and sends it there. Whoever signs in and enters it under "Your organizations" gets the name. It works once and for 20 days, a newer code replaces it, and it never takes a name from somebody who has it (`shared/org-codes.js`). We keep only the hash. `OPERATORS` in `accounts/wrangler.toml` lists who can make codes.
+
+There is an older way without a code, for a person who has signed in with GitHub: an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
 
 ### Transfers
 
@@ -130,7 +135,7 @@ aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<a
 
 ## Backups
 
-`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads` and `package_vectors`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads`, `package_vectors` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
 
 To restore, create a new database, apply the migrations, and then:
 

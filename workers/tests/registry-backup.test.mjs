@@ -54,6 +54,7 @@ before(async () => {
     `INSERT INTO org_transfers (id, org, org_id, started_by, to_provider, to_subject, to_login, started_at, expires_at)
      VALUES ('x1', 'acme', 'org-1', 'u1', 'github', '8', 'bo', 1, 2)`,
   );
+  await run("INSERT INTO org_codes VALUES ('code-hash', 'acme', 'u1', 1, 2, NULL, NULL)");
   const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0, NULL)");
   await db.batch(Array.from({ length: VERSIONS }, (_, patch) => insert.bind(`1.0.${patch}`)));
 });
@@ -70,7 +71,7 @@ test("every table is copied, apart from sessions, proofs, counted uploads and th
   const { results } = await db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf_%' ESCAPE '\\'")
     .all();
-  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "package_vectors", "sessions", "uploads"].sort());
+  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "package_vectors", "reserved_orgs", "sessions", "uploads"].sort());
 });
 
 test("a backup restores into an empty database", async () => {

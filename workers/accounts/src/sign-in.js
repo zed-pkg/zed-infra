@@ -21,6 +21,7 @@ import {
   signIn,
 } from "../../shared/registry-db.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE } from "./cookies.js";
+import { whoCookie } from "./last-sign-in.js";
 import { accountPage, continuePage, page, problem, redirect, signInPage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providersFor } from "./providers.js";
 
@@ -122,7 +123,7 @@ async function finishSignIn(env, { name }, person, to) {
   }
   if (error) return stop("This account is disabled", "<p>Contact the registry operator.</p>", 403);
   const session = await createSession(env.DB, userId);
-  return redirect(TARGETS[to] ?? "/", [clearLogin, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
+  return redirect(TARGETS[to] ?? "/", [clearLogin, cookie(SESSION_COOKIE, session, SESSION_SECONDS), whoCookie(person)]);
 }
 
 async function finishShow(env, user, provider, key, token, to) {
