@@ -48,7 +48,11 @@ We read the list of organizations once, and GitHub's and GitLab's access is give
 
 `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts, and top-level domains (`shared/top-level-domains.js`), because `@com.acme.http` would read as a package of acme.com's owner. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
 
-To give a reserved name, or an org with older packages, to a person who has signed in, an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
+The table `reserved_orgs` adds well-known companies and projects. The list is in `migrations/0006_reserved_orgs.sql`, without `-` and `_`, so `red-hat` is as reserved as `redhat`. It leaves out companies whose name is an ordinary word that many projects use. To change it, add a migration. An org that has an owner already keeps its name.
+
+**Codes.** The owner of a reserved name writes to the operator (`shared/contact.js`), from an address at the company's own domain. Anybody can write any sender into an email, so always answer to that address and never to another one they mention. An operator makes a code at https://app.zpkg.net/codes and sends it there. Whoever signs in and enters it under "Your organizations" gets the name. It works once and for 20 days, a newer code replaces it, and it never takes a name from somebody who has it (`shared/org-codes.js`). We keep only the hash. `OPERATORS` in `accounts/wrangler.toml` lists who can make codes.
+
+There is an older way without a code, for a person who has signed in with GitHub: an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
 
 ### Transfers
 
@@ -96,7 +100,7 @@ aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<a
 
 ## Backups
 
-`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions` and `account_proofs`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
 
 To restore, create a new database, apply the migrations, and then:
 

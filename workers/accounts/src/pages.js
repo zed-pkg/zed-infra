@@ -1,5 +1,6 @@
 /** The HTML of app.zpkg.net. No script runs on any page. */
 
+import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey } from "../../shared/package-segment.js";
 import { notices } from "./transfer-pages.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
@@ -154,7 +155,24 @@ export function packagePage(user, found) {
   );
 }
 
-export function orgsPage(user, orgs, proofs, providers) {
+/** Where to ask for a reserved name. `org` is what they tried to claim, if anything. */
+function askForName(org = "") {
+  const subject = encodeURIComponent(org ? `The name @${org} on zpkg` : "A reserved name on zpkg");
+  return `<a href="mailto:${OPERATOR_CONTACT}?subject=${escape(subject)}">${OPERATOR_CONTACT}</a> by email or Google Chat`;
+}
+
+export function notClaimedPage(user, org, { error, detail }, status) {
+  if (error !== "org_reserved") return problem("The organization was not claimed", detail ?? "Try again shortly.", "/orgs", user, status);
+  return page(
+    "This name is reserved",
+    `<p>Nobody can claim it without a code. If it is your company's or project's own name, write to ${askForName(org)}.
+       Use an address at its own domain, so that we can see that you speak for it. We then send you a code.</p>
+     <p><a href="/orgs">Go back</a></p>`,
+    { user, status },
+  );
+}
+
+export function orgsPage(user, orgs, proofs, providers, operator = false) {
   const rows = orgs.map(
     ({ org, role, verified_by: proof }) =>
       `<tr><td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
@@ -168,7 +186,11 @@ export function orgsPage(user, orgs, proofs, providers) {
      <ul><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code>, and an account or organization
        <code>acme</code> on GitHub, GitLab or Bitbucket</li>
        <li>an account or organization <code>acme</code> on two of GitHub, GitLab and Bitbucket</li></ul>
-     <p>Names of other package registries, domain endings and a few of our own are reserved.</p>
+     <p>Names of well-known companies, other package registries and domain endings are reserved. If one is yours, write to ${askForName()},
+       from an address at its own domain. You get a code to enter here.</p>
+     <form method="post" action="/codes/use"><label>Code <input name="code" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+       <button>Use code</button></form>
+     ${operator ? '<p><a href="/codes">Give a name to its owner</a></p>' : ""}
      ${claims(orgs, proofs)}
      <h2>Show a domain</h2>
      <form method="get" action="/domains"><label>Domain <input name="domain" required maxlength="253" placeholder="acme.org" autocomplete="off"></label>
@@ -282,6 +304,8 @@ export function newTokenPage(user, secret) {
 const ACTIONS = {
   "org.claim": "claimed the organization",
   "org.give": "gave the organization to its owner",
+  "org.code": "made a code for its owner",
+  "org.code.use": "took the organization with a code",
   "org.transfer.start": "offered the organization to somebody else",
   "org.transfer.approve": "agreed to take the organization",
   "org.transfer.done": "took over the organization",

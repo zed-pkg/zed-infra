@@ -159,7 +159,7 @@ before(async () => {
           serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: {
-            PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true",
+            PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true", OPERATORS: "github:999999 github:4600",
             ...Object.fromEntries(
               ["GITHUB", "GITLAB", "GOOGLE", "ATLASSIAN", "BITBUCKET"].flatMap((one) => [[`${one}_CLIENT_ID`, "id"], [`${one}_CLIENT_SECRET`, "secret"]]),
             ),
@@ -439,7 +439,7 @@ test("reserved names, other spellings and orgs with older packages cannot be cla
 test("the website says why a name cannot be claimed", async () => {
   const cookie = await signIn(3, "cy");
   for (const [org, reason] of [
-    ["ores", /this name is reserved/],
+    ["ores", /This name is reserved.*mailto:alex@atto-lang\.org\?subject=The%20name%20%40ores%20on%20zpkg/s],
     ["before-accounts", /packages from before accounts/],
     ["legacy-co", /legacy-co: this org exists already/],
   ]) {
@@ -447,6 +447,84 @@ test("the website says why a name cannot be claimed", async () => {
     assert.equal(response.status, 409);
     assert.match(await response.text(), reason);
   }
+});
+
+test("the name of a well-known company takes a code, in every spelling", async () => {
+  const names = (await db.prepare("SELECT name FROM reserved_orgs").all()).results.map(({ name }) => name);
+  assert.ok(names.length > 1000);
+  for (const name of ["microsoft", "google", "apple", "cloudflare", "github", "stripe", "redhat"]) assert.ok(names.includes(name), name);
+
+  const token = await tokenFor(await signIn(4601, "co-fan"));
+  for (const slug of ["stripe", "red-hat", "red_hat", "micro-soft"]) {
+    await proveLogin("co-fan", slug);
+    assert.deepEqual(await status(claimOnly(token, slug)), [409, "org_reserved"], slug);
+  }
+});
+
+test("an operator makes a code, and its owner takes the name with it once", async () => {
+  const boss = await signIn(4600, "code-boss");
+  const owner = await signIn(4602, "real-stripe");
+  const other = await signIn(4603, "not-stripe");
+  const make = async (org, cookie = boss) => {
+    const response = await post("/codes", cookie, { org });
+    return { status: response.status, code: (await response.text()).match(/zpkg-org-[0-9a-f]{40}/)?.[0] };
+  };
+  const enter = async (cookie, code) => {
+    const response = await post("/codes/use", cookie, { code });
+    return response.status === 303 ? response.headers.get("location") : response.status;
+  };
+  const row = (slug) => db.prepare("SELECT o.verified_by, u.login FROM orgs o JOIN org_members m ON m.org = o.slug JOIN users u ON u.id = m.user_id WHERE o.slug = ?").bind(slug).all();
+
+  // Only operators, and only soon after signing in.
+  assert.match((await view("/orgs", boss)).html, /href="\/codes"/);
+  assert.doesNotMatch((await view("/orgs", owner)).html, /href="\/codes"/);
+  assert.equal((await view("/codes", owner)).status, 404);
+  assert.deepEqual(await make("stripe", owner), { status: 404, code: undefined });
+  assert.equal((await post("/codes/cancel", owner, { org: "stripe" })).status, 404);
+  assert.equal((await view("/codes")).headers.get("location"), "/");
+  await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = (SELECT id FROM users WHERE login = 'code-boss')").run();
+  assert.equal((await make("stripe")).status, 403);
+  await db.prepare("UPDATE sessions SET created_at = created_at + 601 WHERE user_id = (SELECT id FROM users WHERE login = 'code-boss')").run();
+  for (const org of ["terraform", "Has.Dot", ""]) assert.equal((await make(org)).status, 400, org);
+
+  // A newer code replaces the earlier one, and only the hash is kept.
+  const replaced = await make("stripe");
+  const { code } = await make("@stripe");
+  assert.match((await view("/codes", boss)).html, /@stripe/);
+  assert.ok(!JSON.stringify((await db.prepare("SELECT * FROM org_codes").all()).results).includes(code.slice(9)));
+  for (const wrong of [replaced.code, `${code.slice(0, -1)}${code.endsWith("0") ? "1" : "0"}`, "", "zpkg-org-"]) assert.equal(await enter(owner, wrong), 400);
+  await db.prepare("UPDATE org_codes SET expires_at = expires_at - 20 * 86400 - 1 WHERE org = 'stripe'").run();
+  assert.equal(await enter(owner, code), 400, "older than 20 days");
+  await db.prepare("UPDATE org_codes SET expires_at = expires_at + 20 * 86400 + 1 WHERE org = 'stripe'").run();
+
+  // Two people at once: one gets it.
+  const answers = await Promise.all([enter(owner, ` ${code.toUpperCase()} `), enter(other, code)]);
+  assert.deepEqual(answers.sort(), ["/orgs/stripe", 400].sort());
+  const { results } = await row("stripe");
+  assert.equal(results.length, 1);
+  assert.equal(results[0].verified_by, "operator");
+  const winner = results[0].login === "real-stripe" ? owner : other;
+  assert.equal(await enter(winner, code), 400, "used already");
+  assert.match((await view("/orgs/stripe", winner)).html, /took the organization with a code/);
+  assert.equal((await make("stripe")).status, 400, "it has an owner now");
+
+  // A code never takes a name away, also when somebody got it after the code was made.
+  const late = await make("late-co");
+  await proveLogin("not-stripe", "late-co");
+  assert.equal((await claimOnly(await tokenFor(other), "late-co")).status, 201);
+  assert.equal(await enter(owner, late.code), 400);
+  assert.deepEqual((await row("late-co")).results.map(({ login }) => login), ["not-stripe"]);
+
+  const cancelled = await make("red_hat");
+  assert.equal((await post("/codes/cancel", boss, { org: "red_hat" })).headers.get("location"), "/codes");
+  assert.equal(await enter(owner, cancelled.code), 400);
+  const spelled = await make("red_hat");
+  assert.equal(await enter(owner, spelled.code), "/orgs/red_hat");
+
+  const off = await make("adobe");
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'real-stripe'").run();
+  await enter(owner, off.code);
+  assert.deepEqual((await row("adobe")).results, []);
 });
 
 test("an operator gives a reserved name to a person who has signed in", async () => {
@@ -1154,7 +1232,7 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/domains", "/publish"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/domains", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }

@@ -4,6 +4,7 @@
  */
 
 import { authenticate, handleEdgePublish, handleEdgeYank, refuseScope } from "../../shared/edge-publish.js";
+import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { jsonResponse, parseRegistryPath } from "../../shared/github-fallback.js";
 import { publicNativeHostFromOrg } from "../../shared/native-public.js";
 import { collisionKey } from "../../shared/package-segment.js";
@@ -15,8 +16,8 @@ const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_has_packages: 40
 const CLAIM_DETAIL = {
   invalid_org: "an org is 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit",
   org_reserved:
-    "this name is reserved, so nobody can claim it. Choose another name. " +
-    "If it is your project's own name, ask for it at https://github.com/zed-pkg/zed-infra/issues",
+    "this name is reserved, so nobody can claim it without a code. If it is your company's or project's own name, " +
+    `ask for a code by email or Google Chat: ${OPERATOR_CONTACT}. Write from an address at its own domain`,
   org_has_packages:
     "this org has packages from before accounts existed, so nobody can claim it. " +
     "If they are yours, ask for it at https://github.com/zed-pkg/zed-infra/issues",

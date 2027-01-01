@@ -22,6 +22,10 @@ ATLASSIAN_CLIENT_ID = "JUrKjP948TnANmiUMGQjfiR2uuU5WZnR"
 # Only to show who owns a workspace, not to sign in.
 BITBUCKET_CLIENT_ID = "X8HyT4G8QJbzmjSwyU9C7LWcnvASJKZg"
 
+# Who may make codes for reserved names at /codes: permanent ids, separated by
+# spaces. 2148448 is github.com/the1mills.
+OPERATORS = "github:2148448"
+
 # Handing an organization to somebody else is off until zed tells people about a
 # new owner. "true" switches on the pages and the schedule below.
 TRANSFERS_ENABLED = "false"

@@ -26,7 +26,8 @@ export const TOKEN_SCOPES = ["upload", "yank", "claim"];
  * Names that would read as ours, as a toolchain library, as a package manager,
  * or as a well-known host. Every two-letter name is reserved too, because each
  * could be a country's domain. The names of other registries are in
- * `isOtherRegistryName`, and domain endings in `TOP_LEVEL_DOMAINS`.
+ * `isOtherRegistryName`, domain endings in `TOP_LEVEL_DOMAINS`, and well-known
+ * companies in the table `reserved_orgs`.
  */
 const RESERVED_ORGS = new Set([
   "admin", "alloc", "api", "atto", "atto-lang", "attolang", "cargo", "core", "crates", "crates-io",
@@ -395,6 +396,9 @@ export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
     }
     return { error: "org_taken", slug: existing.slug };
   }
+  // The table has names without `-`, so `red-hat` is as reserved as `redhat`.
+  const reserved = db.prepare("SELECT 1 FROM reserved_orgs WHERE name = ?").bind(key.replaceAll("-", ""));
+  if (await reserved.first()) return { error: "org_reserved" };
   if (await hasPackages(org)) return { error: "org_has_packages" };
   // Checked again by the insert, which has the last word.
   const proven = await db.prepare(provenBy("?1", "?2", "?3")).bind(userId, key, now).first();
