@@ -3,6 +3,7 @@
 import { collisionKey } from "../../shared/package-segment.js";
 import { notices } from "./transfer-pages.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
+import { icon } from "./icons.js";
 import { providerName } from "./providers.js";
 
 const TOKEN_DAYS = [30, 90, 365];
@@ -46,7 +47,8 @@ nav{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin-bottom:2rem}n
 h1{overflow-wrap:anywhere}label{display:block;margin:.75rem 0}form{margin:.5rem 0}td form{margin:0}
 pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:1px solid;padding:.5rem 1rem}.wide{overflow-x:auto}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
-.buttons{display:flex;flex-wrap:wrap;gap:.5rem}
+.buttons{display:flex;flex-wrap:wrap;gap:.5rem}.providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
+.providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
 </style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}</html>`,
     { status, headers },
@@ -63,13 +65,13 @@ export function signInPage(providers, to) {
     return page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
   }
   const buttons = providers.map(
-    ({ key, name }) => `<a class="button" href="/login?with=${key}${to && `&amp;to=${escape(to)}`}">Sign in with ${escape(name)}</a>`,
+    ({ key, name }) => `<li><a class="button" href="/login?with=${key}${to && `&amp;to=${escape(to)}`}">${icon(key)}Sign in with ${escape(name)}</a></li>`,
   );
   return page(
     "Sign in to zpkg",
     `<p>You need an account to publish packages, claim an organization and manage them here.
        Only installing public packages works without one.</p>
-     <p class="buttons">${buttons.join(" ")}</p>
+     <ul class="buttons providers">${buttons.join("")}</ul>
      <p class="note">It does not matter which one you choose: the same email address is the same account. We read only your name,
        your id there and your email address. We keep the address only as a hash, to recognize you.</p>`,
     { open: true },
