@@ -1,9 +1,10 @@
-/** The HTML of app.zpkg.net. The only script is the one in last-sign-in.js. */
+/** The HTML of app.zpkg.net. The only scripts are those in last-sign-in.js and live-search.js. */
 
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
 import { icon } from "./icons.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
+import { SEARCH_HASH, SEARCH_SCRIPT } from "./live-search.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { EMAIL_PROVIDER } from "../../shared/account-emails.js";
@@ -15,10 +16,12 @@ import { authenticatorPart } from "./second-factor-pages.js";
 
 const TOKEN_DAYS = [30, 90, 365];
 
+const policy = (scripts, more = "") =>
+  `default-src 'none'; script-src ${scripts};${more} style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+
 const SECURITY_HEADERS = {
   "cache-control": "no-store",
-  "content-security-policy":
-    `default-src 'none'; script-src ${SCRIPT_HASH}; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+  "content-security-policy": policy(SCRIPT_HASH),
   // Not "no-referrer": with that, browsers send "Origin: null" with our own
   // forms, and the check in index.js refuses them.
   "referrer-policy": "same-origin",
@@ -36,9 +39,10 @@ export function redirect(location, cookies = []) {
   return new Response(null, { status: 303, headers });
 }
 
-/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in. */
-export function page(title, body, { status = 200, cookies = [], user = null, open = false } = {}) {
+/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in, and `search` one with a search form. */
+export function page(title, body, { status = 200, cookies = [], user = null, open = false, search = false } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
+  if (search) headers.set("content-security-policy", policy(`${SCRIPT_HASH} ${SEARCH_HASH}`, " connect-src 'self';"));
   for (const value of cookies) headers.append("set-cookie", value);
   const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a> <a href="/signup">Sign up</a></nav>' : "";
   const nav =
@@ -61,7 +65,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script></html>`,
+</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${search ? `<script>${SEARCH_SCRIPT}</script>` : ""}</html>`,
     { status, headers },
   );
 }
@@ -478,5 +482,5 @@ export function hidden(fields) {
 }
 
 export function table(heads, rows) {
-  return `<div class="wide"><table><tr>${heads.map((head) => `<th>${head}</th>`).join("")}</tr>${rows.join("")}</table></div>`;
+  return `<div class="wide"><table><thead><tr>${heads.map((head) => `<th>${head}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }

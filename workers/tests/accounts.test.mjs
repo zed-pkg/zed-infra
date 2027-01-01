@@ -166,7 +166,7 @@ before(async () => {
           name: "accounts",
           modules: modules("accounts/src/index.js"),
           serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" }, SEARCH: { name: "mcp", entrypoint: "finder" }, EMAIL: { name: "mail", entrypoint: "Mail" } },
-          ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
+          ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } , BROWSE_LIMIT: { namespace_id: "7305", simple: { limit: 60, period: 60 } } },
           bindings: {
             DOMAIN_MAIL_FROM: "codes@mail.test", TOTP_KEY,
             PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true", OPERATORS: "github:999999 github:4600",
@@ -2375,6 +2375,78 @@ test("packages and orgs are found by what they do", async () => {
   assert.deepEqual(await search(`q=${q("ABOUT SQL.POOL")}`), ["near-org/sql.pool"], "in any case");
 });
 
+test("the lists go on page by page, and a search shows its best 100", async () => {
+  const lia = await signIn(9081, "long-lia");
+  await proveLogin("long-lia", "long-org");
+  await post("/orgs", lia, { org: "long-org" });
+  const token = await tokenFor(lia);
+  assert.equal((await publish(token, "long-org", "zz.first")).status, 201);
+  await db.batch([
+    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 209)
+      INSERT INTO packages (org, name, collision_key, description, created_at, updated_at) SELECT 'long-org', 'zz.p' || i, 'zz.p' || i, 'says zz.first', 1, 4000000000 + i FROM n`),
+    db.prepare(`INSERT INTO versions SELECT p.org, p.name, '1.0.0', v.sha256, v.size, v.org_id, v.repo_check, v.repo_id, v.published_by, v.token_id, v.received_at, 0, NULL
+      FROM packages p JOIN versions v ON v.org = 'long-org' AND v.name = 'zz.first' WHERE p.org = 'long-org' AND p.name <> 'zz.first'`),
+  ]);
+  const names = ({ html }) => [...html.matchAll(/<tr><td><a href="\/packages\/long-org\/([\w.]+)"/g)].map(([, name]) => name);
+
+  const first = await view("/packages");
+  assert.deepEqual([names(first).length, names(first)[0]], [50, "zz.p209"], "the newest first");
+  const [, next] = first.html.match(/<p id="more"><a href="([^"]+)">/);
+  assert.deepEqual([next, names(await view(next))[0]], ["/packages?after=50", "zz.p159"]);
+
+  const found = await view("/packages?q=zz.first");
+  assert.deepEqual([names(found).length, names(found)[0]], [100, "zz.first"], "the one with this name first, though it is the oldest");
+  assert.match(found.html, /These are the best 100/);
+  assert.doesNotMatch(found.html, /id="more"/);
+  await db.batch(["versions", "packages"].map((table) => db.prepare(`DELETE FROM ${table} WHERE org = 'long-org' AND name <> 'zz.first'`)));
+});
+
+test("the list follows what people type, and comes back when they clear it", async () => {
+  const { html, headers } = await view("/packages?q=xyz");
+  const script = [...html.matchAll(/<script>(.*?)<\/script>/gs)][1][1];
+  const policy = headers.get("content-security-policy");
+  assert.ok(policy.includes(`'sha256-${createHash("sha256").update(script).digest("base64")}'; connect-src 'self';`), "the browser would refuse it");
+  assert.doesNotMatch((await view("/mcp")).headers.get("content-security-policy"), /connect-src/, "only where there is a search");
+
+  const on = {};
+  const listen = (name, run) => { on[name] = run; };
+  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, querySelector: () => null, querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
+  const box = { value: "xyz", defaultValue: "xyz", addEventListener: listen };
+  const byId = { "search-status": {}, results: list("/packages?q=xyz"), search: { elements: { q: box }, getAttribute: () => "/packages", addEventListener: listen } };
+  const asked = [];
+  let shown = "/packages?q=xyz";
+  let bar;
+  runInNewContext(script, {
+    AbortController, URLSearchParams, addEventListener: listen, clearTimeout,
+    setTimeout: (run, ms) => (ms < 1000 ? setTimeout(run, 1) : undefined),
+    document: { getElementById: (id) => byId[id] },
+    history: { replaceState: (_, __, address) => { bar = address; } },
+    fetch: (address) => new Promise((resolve) => asked.push({ address, answer: () => resolve({ ok: true, text: async () => address }) })),
+    DOMParser: class { parseFromString(address) { return { getElementById: () => list(address) }; } },
+    IntersectionObserver: class { observe() {} disconnect() {} },
+  });
+  const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const type = async (value) => { box.value = value; on.input(); await soon(); };
+
+  box.value = "x";
+  on.input();
+  await type("");
+  assert.deepEqual(asked.map(({ address }) => address), ["/packages"], "one request, for the whole list");
+  asked[0].answer();
+  await soon();
+  assert.deepEqual([shown, bar], ["/packages", "/packages"]);
+
+  await type("old");
+  await type("new");
+  asked[2].answer();
+  await soon();
+  asked[1].answer();
+  await soon();
+  assert.deepEqual([shown, bar], ["/packages?q=new", "/packages?q=new"], "a late answer changes nothing");
+  await type("");
+  assert.deepEqual([shown, asked.length], ["/packages", 3], "the whole list is still there");
+});
+
 test("a version is scanned when it is published, and only members see where a secret is", async () => {
   const kim = await signIn(9070, "scan-kim");
   await proveLogin("scan-kim", "scan-org");
@@ -2460,7 +2532,11 @@ test("one address cannot open the public pages without end", async () => {
   const left = 60_000 - (Date.now() % 60_000);
   if (left < 10_000) await new Promise((resolve) => setTimeout(resolve, left + 100));
   for (let count = 1; count <= 60; count += 1) assert.equal(await open("/orgs/no-such-org"), 404);
-  for (const path of ["/packages", "/organizations", "/orgs/open-org", "/packages/open-org/net.http", "/packages/open-org/net.http/files?version=1.0.0"]) assert.equal(await open(path), 429, path);
+  for (const path of ["/orgs/open-org", "/packages/open-org/net.http", "/packages/open-org/net.http/files?version=1.0.0"]) assert.equal(await open(path), 429, path);
+  // A search asks while people type, so the lists have a budget of their own.
+  const lists = await Promise.all(Array.from({ length: 60 }, (_, count) => open(count % 2 ? "/packages" : "/organizations")));
+  assert.ok(lists.every((status) => status === 200));
+  for (const path of ["/packages", "/organizations"]) assert.equal(await open(path), 429, path);
 });
 
 test("the older address only leads to the website", async () => {
