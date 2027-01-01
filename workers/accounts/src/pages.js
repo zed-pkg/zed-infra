@@ -32,11 +32,11 @@ export function redirect(location, cookies = []) {
 export function page(title, body, { status = 200, cookies = [], user = null, open = false } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
   for (const value of cookies) headers.append("set-cookie", value);
-  const visitor = open ? '<nav><a href="/packages">All packages</a> <a href="/">Sign in</a></nav>' : "";
+  const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/">Sign in</a></nav>' : "";
   const nav =
     user &&
-    `<nav><a href="/">Packages</a> <a href="/orgs">Organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a>
-     <a href="/account">Account</a> <a href="/packages">All packages</a>
+    `<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/">Your packages</a>
+     <a href="/orgs">Your organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a> <a href="/account">Account</a>
      <form method="post" action="/logout"><button>Sign out ${escape(user.login)}</button></form></nav>`;
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">

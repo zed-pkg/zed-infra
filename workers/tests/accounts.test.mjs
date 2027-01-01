@@ -1154,7 +1154,7 @@ test("text from a package or a name cannot become markup", async () => {
     assert.match(headers.get("content-security-policy"), /default-src 'none'/);
     assert.equal(headers.get("cache-control"), "no-store");
   }
-  for (const path of ["/packages", "/packages?q=%22%3E%3Cimg", "/orgs/site-acme", "/packages/site-acme/net.http"]) {
+  for (const path of ["/packages", "/organizations", "/packages?q=%22%3E%3Cimg", "/orgs/site-acme", "/packages/site-acme/net.http"]) {
     assert.doesNotMatch((await view(path)).html, /<img|javascript:/, path);
   }
 });
@@ -1165,6 +1165,7 @@ test("anybody can go from all packages to an org and its packages", async () => 
   await post("/orgs", pat, { org: "open-org" });
   const hidden = await view("/orgs/open-org");
   const missing = await view("/orgs/no-such-org");
+  assert.doesNotMatch((await view("/organizations")).html, /open-org/);
   assert.deepEqual([hidden.status, hidden.html], [404, missing.html], "a claimed name without packages is not given away");
 
   const token = await tokenFor(pat);
@@ -1176,6 +1177,13 @@ test("anybody can go from all packages to an org and its packages", async () => 
   assert.match(all.html, /href="\/orgs\/open-org"/);
   assert.match(all.html, /href="\/packages\/open-org\/net\.http"/);
   assert.match((await view("/packages?q=no-such-thing")).html, /Nothing matches/);
+
+  const orgs = await view("/organizations");
+  assert.match(orgs.html, /href="\/orgs\/open-org"><code>@open-org<\/code><\/a>.*Verified name<\/span><\/td>\s*<td>1<\/td>/);
+  assert.doesNotMatch(orgs.html, /open-pat/);
+  for (const { html } of [orgs, await view("/"), await view("/organizations", pat)]) {
+    assert.match(html, /<nav><a href="\/packages">Packages<\/a> <a href="\/organizations">Organizations<\/a>/);
+  }
 
   const org = await view("/orgs/open-org");
   assert.equal(org.status, 200);
@@ -1201,7 +1209,7 @@ test("one address cannot open the public pages without end", async () => {
   const left = 60_000 - (Date.now() % 60_000);
   if (left < 10_000) await new Promise((resolve) => setTimeout(resolve, left + 100));
   for (let count = 1; count <= 60; count += 1) assert.equal(await open("/orgs/no-such-org"), 404);
-  for (const path of ["/packages", "/orgs/open-org", "/packages/open-org/net.http"]) assert.equal(await open(path), 429, path);
+  for (const path of ["/packages", "/organizations", "/orgs/open-org", "/packages/open-org/net.http"]) assert.equal(await open(path), 429, path);
 });
 
 test("the older address only leads to the website", async () => {

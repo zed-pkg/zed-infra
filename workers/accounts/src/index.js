@@ -97,7 +97,7 @@ function toSite(url, env) {
   return redirect(`${env.PUBLIC_URL}/`);
 }
 
-const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse };
+const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse, "GET /organizations": browseOrgs };
 const SIGNED_IN = {
   "GET /orgs": orgs,
   "POST /orgs": claimOrg,
@@ -166,6 +166,10 @@ function offsetOf(url) {
 
 function browse(context) {
   return open.browse({ ...context, offset: offsetOf(context.url) });
+}
+
+function browseOrgs(context) {
+  return open.browseOrgs({ ...context, offset: offsetOf(context.url) });
 }
 
 /** Members can change what they see here. Everybody else gets the public page. */
