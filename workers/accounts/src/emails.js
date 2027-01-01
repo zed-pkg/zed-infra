@@ -6,8 +6,7 @@
 
 import { addEmail, EMAIL_CODE_SECONDS, hasEmail, newEmailCode, parseEmail, setPrimaryEmail } from "../../shared/account-emails.js";
 import { MAX_ACCOUNTS } from "../../shared/registry-db.js";
-import { checkCode } from "../../shared/second-factor.js";
-import { codeProblem } from "./second-factor-pages.js";
+import { appCodeProblem } from "./app-code.js";
 import { escape, hidden, page, problem, redirect } from "./pages.js";
 
 /** Whether we can mail codes. It is the same sender as for domains. */
@@ -74,10 +73,7 @@ export async function choosePrimary({ env, form, user }) {
   const email = parseEmail(form?.get("email"));
   // Before the code, because each works only once.
   if (!email || !(await hasEmail(env.DB, user.id, email))) return back("Choose one of the addresses of your account.");
-  const code = String(form.get("code") ?? "").replace(/\s/g, "");
-  // A recovery code is for signing in without the phone. This takes the app itself.
-  if (!/^\d{6}$/.test(code)) return back("Enter the six digits that your authenticator app shows now.");
-  const result = await checkCode(env.DB, env.TOTP_KEY, user.id, code);
-  if (result.error) return back(codeProblem(result), result.error === "wait" ? 429 : 400);
+  const refused = await appCodeProblem(env, user, form.get("code"));
+  if (refused) return back(refused.reason, refused.status);
   return (await setPrimaryEmail(env.DB, user.id, email)) ? redirect("/account#emails") : back("Choose one of the addresses of your account.");
 }

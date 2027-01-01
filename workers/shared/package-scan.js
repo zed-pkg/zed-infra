@@ -13,7 +13,7 @@
 
 import { crc32 } from "node:zlib";
 
-import { manifestProblem, MAX_LOOK_BYTES } from "./artifact-manifest.js";
+import { MAX_LOOK_BYTES, readManifest } from "./artifact-manifest.js";
 import { packageName } from "./package-segment.js";
 
 /** Another number scans every version again. Raise it with every change of the rules. */
@@ -186,7 +186,7 @@ function lineAt(text, index) {
 }
 
 /**
- * `{ problem, level, findings, complete }`. `problem` says why the archive cannot
+ * `{ problem, dependencies, level, findings, complete }`. `problem` says why the archive cannot
  * be published as this package, or is null. `complete` is false when a part was
  * too large to look at or the archive could not be read to its end.
  */
@@ -195,7 +195,7 @@ export async function scanArchive(bytes, { org, name, version }) {
   const counts = new Map();
   let complete = true;
   let seen = 0;
-  const problem = await manifestProblem(bytes, packageName(org, name), version, ({ path, size, data }) => {
+  const { problem, dependencies = {} } = await readManifest(bytes, packageName(org, name), version, ({ path, size, data }) => {
     if (data === null || size > data.byteLength) complete = false;
     // What could not be unpacked took as much work as the largest that can.
     seen += data?.byteLength ?? MAX_LOOK_BYTES;
@@ -213,7 +213,7 @@ export async function scanArchive(bytes, { org, name, version }) {
     return true;
   });
   const sorted = findings.sort((a, b) => rank(b) - rank(a)).slice(0, MAX_FINDINGS);
-  return { problem, level: levelOf(sorted), findings: sorted, complete: complete && problem === null };
+  return { problem, dependencies, level: levelOf(sorted), findings: sorted, complete: complete && problem === null };
 }
 
 const rank = ({ rule }) => LEVELS.indexOf(RULES[rule].level);
