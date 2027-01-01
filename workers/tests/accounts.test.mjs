@@ -2784,6 +2784,21 @@ test("text from a package or a name cannot become markup", async () => {
   }
 });
 
+test("every page has the mark, and its icon files load without signing in", async () => {
+  const { html, headers } = await view("/login");
+  assert.match(html, /<p class="mark"><a href="\/"><svg /);
+  assert.match(headers.get("content-security-policy"), / img-src 'self';/, "the browser would refuse the icon");
+  const linked = [...html.matchAll(/<link rel="[\w -]+"[^>]* href="([^"]+)"|<link rel="[\w -]+" href="([^"]+)"/g)].map((found) => found[1] ?? found[2]);
+  assert.deepEqual(linked.sort(), ["/apple-touch-icon.png", "/favicon.ico", "/favicon.svg"]);
+  const starts = { "/favicon.svg": ["image/svg+xml", "3c737667"], "/favicon.ico": ["image/x-icon", "00000100"], "/apple-touch-icon.png": ["image/png", "89504e47"] };
+  for (const [path, [type, start]] of Object.entries(starts)) {
+    const response = await call("app", `${SITE}${path}`);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get("content-type"), type);
+    assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0, 4).toString("hex"), start, path);
+  }
+});
+
 test("anybody can go from all packages to an org and its packages", async () => {
   const pat = await signIn(9050, "open-pat");
   await proveLogin("open-pat", "open-org");
