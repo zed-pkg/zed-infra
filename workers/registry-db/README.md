@@ -126,6 +126,25 @@ This is off while `DOMAIN_MAIL_FROM` in `accounts/wrangler.toml` is empty. To sw
 
 There is an older way without a code, for a person who has signed in with GitHub: an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. A reviewer of the environment `registry-operator` has to approve each run. That environment holds `CLOUDFLARE_D1_TOKEN`, which can only change D1.
 
+### Members
+
+`shared/org-members.js` has the rules. An org can have any number of owners, admins and members. The limit of five accounts is for one person's email address and has nothing to do with this.
+
+| | Member | Admin | Owner |
+| --- | --- | --- | --- |
+| Publish packages, withdraw and restore versions | yes | yes | yes |
+| Invite and remove members | | yes | yes |
+| Invite and remove admins, change roles | | | yes |
+| Move packages, change signing keys, hand the org on | | | yes |
+
+- **Whoever claims an org is its owner.** There is always one whose account works: the last one cannot leave or take another role.
+- **Everybody else is invited by email,** as a member unless the inviter chooses admin. To be an owner takes a second step, when it is known which account it is. Somebody who owns as many orgs as one person may (`MAX_ORGS_PER_USER`) cannot be made an owner of another.
+- **An invitation is for an address, not for whoever has the link.** Only an account with that verified address can accept it, and sees it on every page. It works for 7 days, and only while the person who made it could still make it. At most 20 a day by one person, 5 to one address and 200 in all.
+- **Without mail** (`DOMAIN_MAIL_FROM` is empty, see "Domain codes" above), the page shows the link to pass on. Set the sender in `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, because a token can invite people too.
+- Every change on the website takes a sign-in from the last 10 minutes. Removing somebody also revokes their tokens that are only for this org.
+
+An owner can make somebody else an owner and leave. That hands the org on without the waiting time, the proofs and the new org id of a transfer, so installers do not notice. `audit_log` records it.
+
 ### Transfers
 
 `shared/org-transfers.js` hands an org to somebody else. An owner names an account by its username, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
@@ -134,7 +153,7 @@ There is an older way without a code, for a person who has signed in with GitHub
 
 Before you switch transfers on, `zed` has to warn people when a package they use comes from a new owner. It notes `owner_id` in the lockfile, but a release that compares it is still missing.
 
-The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. When orgs can have more than one owner, the co-owners need that notice after the transfer too.
+The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. An org can have several owners now, and the co-owners need that notice after the transfer too, which is still missing.
 
 ### Moving one package
 
@@ -197,7 +216,23 @@ Repository and mirror addresses must be `https` with a public host name, or `git
 
 Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.
 
-A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
+A token may do only what was ticked when it was made (`shared/token-scopes.js`), and never more than its person's role in the org allows at that moment. Installing and searching at the registry take no token.
+
+| Permission | Allows | Route |
+| --- | --- | --- |
+| `packages:create` | the first version of a new package | `PUT /v1/packages/<org>/<name>/versions/<version>` |
+| `packages:publish` | more versions of a package | the same |
+| `packages:modify` | withdrawing and restoring a version | `POST .../versions/<version>/yank` |
+| `packages:admin` | moving a package to another name, and back | `POST` and `DELETE /v1/packages/<org>/<name>/move` |
+| `orgs:create` | claiming an org | `POST /v1/orgs` |
+| `orgs:modify` | listing everybody, inviting and removing members | `GET /v1/orgs/<org>/members`, `DELETE .../members/<username>`, `POST .../invites`, `DELETE .../invites/<id>` |
+| `orgs:admin` | the same for admins and owners too, and changing roles | also `PUT /v1/orgs/<org>/members/<username>` |
+| `mcp:read` | the MCP server, to search and read | `https://mcp.zpkg.net/mcp` |
+| `mcp:write` | the MCP server, also for the changes that the other permissions allow | the same |
+
+Making a token with `packages:admin`, `orgs:modify` or `orgs:admin` takes a sign-in from the last 10 minutes, as the same changes do on the website. Handing an org on, changing signing keys, and agreeing to a move from somebody else's org have no permission: they always take a person on the website.
+
+Tokens from before have `upload` (now `packages:create` and `packages:publish`), `yank` (`packages:modify`), `claim` (`orgs:create`) or `read` (`mcp:read`). They keep working, and a program may still ask for these names.
 
 **Signatures.** An org can register the public keys it signs with (`org_keys`, `shared/org-keys.js`). As long as it has an active one, the registry refuses every upload without a good signature of an active key (`signature_required`, `invalid_signature`, 422), whatever the token, and also an upload from the website. So a stolen token is not enough. That is also why no token can change keys: an owner does it at `app.zpkg.net/keys?org=…`, at most 10 minutes after signing in with the second factor.
 
@@ -247,7 +282,13 @@ On the website the results follow what people type (`accounts/src/live-search.js
 
 ## Search for AI tools
 
-`mcp` serves `https://mcp.zpkg.net/mcp` with seven tools that only read: `search_packages`, `search_organizations`, `get_organization`, `get_package`, `check_package_security`, `read_package_files` and `my_packages`. Descriptions and files come from strangers and go to a model, so characters that people cannot see are taken out of descriptions, and written out as `<U+202E>` in files. One account may send 60 requests a minute, with all its tokens together (`ACCOUNT_LIMIT`).
+`mcp` serves `https://mcp.zpkg.net/mcp` with seven tools that only read: `search_packages`, `search_organizations`, `get_organization`, `get_package`, `check_package_security`, `read_package_files` and `my_packages`. It takes a token with `mcp:read` or `mcp:write`, and no other.
+
+With `mcp:write` there are more (`mcp/src/changes.js`), each only if the token has the permission for it: `set_version_withdrawn`, `move_package`, `claim_organization`, `list_members`, `invite_member`, `remove_member` and `change_member_role`. They send the person's own token to the registry's public routes, so the rules are in one place. An agent also reads what strangers write, so its instructions say to change something only when the user asks, and the tools are marked as making changes, so that clients can ask first. Neither is a guarantee. The permissions of the token are the real limit.
+
+**Agents that run on their own** use a token too. A passkey always needs a person, so a person allows the token once, for up to 365 days, and the agent keeps it. `POST /cli/start` ("A program" above) does that without copying anything: the agent shows a code, and the person confirms with a passkey on any device.
+
+ Descriptions and files come from strangers and go to a model, so characters that people cannot see are taken out of descriptions, and written out as `<U+202E>` in files. One account may send 60 requests a minute, with all its tokens together (`ACCOUNT_LIMIT`).
 
 A search joins two lists: the text search of the registry, and the packages nearest in meaning in the Vectorize index `zpkg-packages`. A package's vector comes from its name, its description and the start of its README. What the index finds is looked up in D1 before it is shown, so a withdrawn version never appears. When the model or the index is down, the text search answers alone and says so.
 
@@ -270,7 +311,7 @@ aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<a
 
 ## Backups
 
-`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads`, `package_vectors`, `version_scans` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `org_invites`, `uploads`, `package_vectors`, `version_scans` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
 
 To restore, create a new database, apply the migrations, and then:
 

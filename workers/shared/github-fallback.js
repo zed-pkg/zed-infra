@@ -194,6 +194,15 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
   },
   { name: "claim_org", pattern: /^\/v1\/orgs$/, methods: ["POST"] },
   { name: "org_keys", pattern: /^\/v1\/orgs\/([a-z0-9._-]+)\/keys$/, methods: ["GET", "HEAD", "PUT"] },
+  { name: "org_members", pattern: /^\/v1\/orgs\/([a-z0-9._-]+)\/members$/, methods: ["GET"] },
+  { name: "org_member", pattern: /^\/v1\/orgs\/([a-z0-9._-]+)\/members\/([a-z0-9-]{3,30})$/, methods: ["PUT", "DELETE"] },
+  { name: "org_invites", pattern: /^\/v1\/orgs\/([a-z0-9._-]+)\/invites$/, methods: ["POST"] },
+  { name: "org_invite", pattern: /^\/v1\/orgs\/([a-z0-9._-]+)\/invites\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/, methods: ["DELETE"] },
+  {
+    name: "package_move",
+    pattern: /^\/v1\/packages\/([a-z0-9._-]+)\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)?)\/move$/,
+    methods: ["POST", "DELETE"],
+  },
   {
     name: "audit_verify",
     pattern: /^\/v1\/orgs\/([a-z0-9-]+)\/audit\/verify$/,
@@ -223,7 +232,7 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
   },
 ]);
 
-const PACKAGE_ROUTES = new Set(["get_package", "version", "yank"]);
+const PACKAGE_ROUTES = new Set(["get_package", "version", "yank", "package_move"]);
 
 function normalizePath(pathname) {
   if (typeof pathname !== "string" || pathname.length > 2048) return null;

@@ -8,13 +8,20 @@
 import { askForToken, decide, fetchToken, findRequest, mayAllow, parseCode, POLL_SECONDS, REQUEST_SECONDS } from "../../shared/cli-requests.js";
 import { newChallenge, passkeysOf, usePasskey } from "../../shared/passkeys.js";
 import { orgName } from "../../shared/package-segment.js";
+import { SCOPE_GROUPS } from "../../shared/token-scopes.js";
 import { APP_CODE_FIELD, appCodeProblem } from "./app-code.js";
 import { answerIn, askFor, passkeyForm, siteOf } from "./passkeys.js";
 import { escape, hidden, page, problem } from "./pages.js";
 import { PASSKEY_SCRIPT } from "./passkey-script.js";
 
 const MAX_BYTES = 2048;
-const MEANING = { upload: "Publish packages", yank: "Withdraw and restore versions", claim: "Claim organizations", read: "Search and read" };
+
+/** What it could do, under the heading of each kind: "Search and read" alone does not say where. */
+const allowed = (scopes) =>
+  SCOPE_GROUPS.map(([group, meaning]) => [group, scopes.filter((scope) => Object.hasOwn(meaning, scope)).map((scope) => `<li>${meaning[scope]}</li>`)])
+    .filter(([, lines]) => lines.length > 0)
+    .map(([group, lines]) => `<h3>${group}</h3><ul>${lines.join("")}</ul>`)
+    .join("");
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } });
 
@@ -76,7 +83,7 @@ async function confirmPage(env, user, asked, { message, status = 200 } = {}) {
      <pre>${escape(asked.code)}</pre>
      <p>It calls itself <strong>${escape(asked.name)}</strong>. For ${asked.days} day${asked.days === 1 ? "" : "s"}, in
        ${asked.org === null ? "all your organizations" : `the organization <code>${escape(orgName(asked.org))}</code>`}, it could:</p>
-     <ul>${asked.scopes.map((scope) => `<li>${MEANING[scope]}</li>`).join("")}</ul>
+     ${allowed(asked.scopes)}
      <p>You can take this back at any time under <a href="/tokens">Tokens</a>.</p>
      ${withPasskey}${withPasskey ? `<details><summary>Use my authenticator app instead</summary>${withApp}</details>` : withApp}
      <form method="post" action="/cli/refuse">${hidden({ request: asked.code })}<button>Refuse</button></form>`,

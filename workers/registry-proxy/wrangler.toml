@@ -33,6 +33,9 @@ REGISTRY_BACKEND = "edge"
 # The same public id as in accounts/wrangler.toml. Its secret is
 # GITHUB_CLIENT_SECRET.
 GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
+# Who mails invitations that a token makes. Keep it the same as in
+# accounts/wrangler.toml. Empty sends none, and the invitations still work.
+DOMAIN_MAIL_FROM = ""
 ORIGIN_TIMEOUT_MS = "4000"
 FALLBACK_TIMEOUT_MS = "4000"
 
@@ -55,6 +58,10 @@ binding = "DB"
 database_name = "zpkg-registry"
 database_id = "481f00a2-dcfc-4ab7-8e4f-aabde85e116d"
 migrations_dir = "../registry-db/migrations"
+
+[[send_email]]
+name = "EMAIL"
+allowed_sender_addresses = ["codes@mail.zpkg.net"]
 
 # One lock for each org (shared/org-lock.js). The accounts Worker uses it too.
 [[durable_objects.bindings]]

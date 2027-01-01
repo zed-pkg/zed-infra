@@ -5,11 +5,13 @@ import { collisionKey, orgName, packageName, reversed } from "../../shared/packa
 import { icon } from "./icons.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { keysSection } from "./key-pages.js";
+import { inviteNotices, membersSection } from "./member-pages.js";
 import { movedNote, moveLinks, openMoves } from "./move-pages.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { addressesOf, EMAIL_PROVIDER } from "../../shared/account-emails.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
+import { SCOPE_GROUPS, SCOPE_MEANING } from "../../shared/token-scopes.js";
 import { MAX_USERNAME, MIN_USERNAME } from "../../shared/usernames.js";
 import { providerName } from "./providers.js";
 import { scanSection } from "./scan-section.js";
@@ -68,7 +70,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? visitor}${notices(user?.notices ?? [])}${openMoves(user?.moves ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
+</style>${nav ?? visitor}${notices(user?.notices ?? [])}${inviteNotices(user?.invites ?? [])}${openMoves(user?.moves ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
     { status, headers },
   );
 }
@@ -409,11 +411,10 @@ const byMail = (domain, mailboxes) =>
        <button>Use code</button></form>
      <h2>With a DNS record</h2>`;
 
-export function orgPage(user, org, { isOwner = false, canTransfer = false, keys = [], offset = 0, pageSize = 50 } = {}) {
-  const members = org.members.map(({ login, role }) => `<tr><td>${escape(login)}</td><td>${escape(role)}</td></tr>`);
+export function orgPage(user, org, membership, { isOwner = false, canTransfer = false, keys = [], offset = 0, pageSize = 50 } = {}) {
   const activity = org.activity.map(
     (row) => `<tr><td>${day(row.at)}</td><td>${escape(row.actor)}</td>
-      <td>${ACTIONS[row.action] ?? escape(row.action)}${/^(version|package|key)\./.test(row.action) ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
+      <td>${ACTIONS[row.action] ?? escape(row.action)}${/^(version|package|key|member)\./.test(row.action) ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
   );
   return page(
     orgName(org.slug),
@@ -425,19 +426,28 @@ export function orgPage(user, org, { isOwner = false, canTransfer = false, keys 
        <code>${escape(CONTROL_FILE)}</code>:</p><pre>${escape(controlLine(org.id))}</pre>
      ${keysSection(keys)}
      ${isOwner ? `<p><a href="/keys?org=${escape(org.slug)}">${keys.length ? "Change the signing keys" : "Sign the packages of this organization"}</a></p>` : ""}
-     <h2>Members</h2>${table(["Name", "Role"], members)}
+     ${membersSection(org.slug, user.id, membership)}
      ${canTransfer ? `<p><a href="/transfers/new?org=${escape(org.slug)}">Hand this organization to somebody else</a></p>` : ""}
      <h2>Latest changes</h2>${table(["Date", "By", "Change"], activity)}`,
     { user },
   );
 }
 
+/** Ticked on a new token: what `zed publish` needs, or what an AI tool needs to search. */
+const USUAL = ["packages:create", "packages:publish"];
+const scopeBoxes = (ticked) =>
+  SCOPE_GROUPS.map(
+    ([group, scopes]) => `<fieldset><legend>${group}</legend>${Object.entries(scopes)
+      .map(([scope, meaning]) => `<label><input type="checkbox" name="scope" value="${scope}"${ticked.includes(scope) ? " checked" : ""}> ${meaning} <code class="note">${scope}</code></label>`)
+      .join("")}</fieldset>`,
+  ).join("");
+
 /** `forMcp` offers a token for an AI tool, which only needs to read. */
 export function tokensPage(user, orgs, tokens, { forMcp = false } = {}) {
   const rows = tokens.map(
     (token) => `<tr><td>${escape(token.name)}</td>
       <td>${token.org ? `<code>${escape(orgName(token.org))}</code>` : "all your organizations"}</td>
-      <td>${escape(token.scopes.replaceAll(" ", ", "))}</td><td>${day(token.expires_at)}</td>
+      <td>${token.scopes.map((scope) => `<code title="${SCOPE_MEANING[scope]}">${scope}</code>`).join(" ")}</td><td>${day(token.expires_at)}</td>
       <td><form method="post" action="/tokens/revoke">${hidden({ id: token.id })}<button>Revoke</button></form></td></tr>`,
   );
   return page(
@@ -450,11 +460,8 @@ export function tokensPage(user, orgs, tokens, { forMcp = false } = {}) {
          ${orgs.map(({ org }) => `<option value="${escape(org)}">${escape(orgName(org))}</option>`).join("")}</select></label>
        <label>Lasts <select name="days">
          ${TOKEN_DAYS.map((days) => `<option value="${days}"${days === 90 ? " selected" : ""}>${days} days</option>`).join("")}</select></label>
-       <fieldset><legend>May</legend>
-         <label><input type="checkbox" name="scope" value="upload"${forMcp ? "" : " checked"}> Publish new versions</label>
-         <label><input type="checkbox" name="scope" value="yank"> Withdraw and restore versions</label>
-         <label><input type="checkbox" name="scope" value="claim"> Claim new organizations</label>
-         <label><input type="checkbox" name="scope" value="read"${forMcp ? " checked" : ""}> Search and read from an <a href="/mcp">AI tool</a></label></fieldset>
+       ${scopeBoxes(forMcp ? ["mcp:read"] : USUAL)}
+       <p class="note">A token never does more than your own role in an organization allows. Without a tick under "MCP server", it does not work for <a href="/mcp">AI tools</a>.</p>
        <button>Create token</button></form>`,
     { user },
   );
@@ -471,6 +478,13 @@ export function newTokenPage(user, secret) {
 }
 
 const ACTIONS = {
+  "member.invite": "invited somebody as",
+  "member.uninvite": "took back an invitation as",
+  "member.join": "joined as",
+  "member.decline": "declined to join as",
+  "member.role": "changed the role of",
+  "member.remove": "removed",
+  "member.leave": "left, and was",
   "org.claim": "claimed the organization",
   "org.give": "gave the organization to its owner",
   "org.code": "made a code for its owner",

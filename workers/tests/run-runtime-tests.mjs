@@ -55,6 +55,7 @@ try {
       fileURLToPath(new URL("origin-websocket.test.mjs", here)),
       fileURLToPath(new URL("accounts.test.mjs", here)),
       fileURLToPath(new URL("org-transfers.test.mjs", here)),
+      fileURLToPath(new URL("org-members.test.mjs", here)),
       fileURLToPath(new URL("web-publish.test.mjs", here)),
       fileURLToPath(new URL("registry-backup.test.mjs", here)),
       fileURLToPath(new URL("public-fallback.test.mjs", here)),

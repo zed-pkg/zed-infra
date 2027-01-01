@@ -2,25 +2,11 @@
 
 import { isPackageCoordinate, parsePackageName } from "../../shared/package-segment.js";
 import { BUSY, withOrgLock } from "../../shared/org-lock.js";
-import { approveMove, endMove, moveFor, ownsPackage, reopenPackage, startMove } from "../../shared/package-moves.js";
+import { approveMove, endMove, MOVE_REFUSALS, moveFor, ownsPackage, reopenPackage, startMove } from "../../shared/package-moves.js";
 import { movePage, newMovePage } from "./move-pages.js";
 import { packageHref, problem, redirect } from "./pages.js";
 
-const REFUSALS = {
-  not_an_owner: "Only an owner of its organization can do this.",
-  already_moved: "This package has moved already.",
-  nothing_published: "Nothing was published under this name, so there is nothing to move. Publish under the new name instead.",
-  move_open: "This package already has an open move. Stop it first.",
-  same_name: "That is the name it has now.",
-  no_such_org: "Nobody has claimed the organization in that name. Claim it first, or check the spelling.",
-  name_not_free: "That name is not free. Another package there has almost the same name, or has moved away from it.",
-  too_many_moves: "You have started as many moves as you may in one day. Try again tomorrow.",
-  no_such_move: "This move has ended, or it belongs to organizations that you do not own.",
-  no_longer_possible: "This move is no longer possible. The person who started it may have left, or the new name was taken.",
-  org_busy: "Somebody is publishing to this organization right now. Try again in a minute.",
-};
-
-const refused = (user, error, back, status = 409) => problem("Nothing was changed", REFUSALS[error], back, user, status);
+const refused = (user, error, back, status = 409) => problem("Nothing was changed", MOVE_REFUSALS[error], back, user, status);
 
 /** The package that the form or address names, if this person may move it. */
 async function ownPackage(env, user, fields) {

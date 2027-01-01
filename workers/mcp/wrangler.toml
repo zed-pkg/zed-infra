@@ -5,9 +5,10 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 
 # mcp.zpkg.net: lets AI tools search the registry for somebody with an account.
-# It changes nothing: it is not bound to the bucket and not to the registry's
-# entry point for changes, and uses the database only to read and to note what
-# it has indexed.
+# It changes nothing by itself: it is not bound to the bucket and not to the
+# registry's entry point for the website, and uses the database only to read and
+# to note what it has indexed. For a token with mcp:write it asks the registry's
+# public routes, with that token.
 
 [vars]
 SITE_URL = "https://app.zpkg.net"
@@ -34,6 +35,11 @@ binding = "AI"
 [[services]]
 binding = "CDN"
 service = "zpkg-cdn"
+
+# The public routes, as anybody reaches them at registry.zpkg.net.
+[[services]]
+binding = "REGISTRY"
+service = "zpkg-registry-proxy"
 
 # How often one account may ask, with all its tokens together.
 [[ratelimits]]

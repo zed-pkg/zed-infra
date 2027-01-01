@@ -4,8 +4,9 @@
  * the code and confirms with a passkey or their authenticator app.
  */
 
-import { createToken, MAX_TOKEN_DAYS, memberRole, randomSecret, sha256Text, TOKEN_SCOPES, unixNow } from "./registry-db.js";
+import { createToken, MAX_TOKEN_DAYS, memberRole, randomSecret, sha256Text, unixNow } from "./registry-db.js";
 import { isOrg } from "./package-segment.js";
+import { chosenScopes, scopesOf, TOKEN_SCOPES } from "./token-scopes.js";
 
 export const REQUEST_SECONDS = 600;
 /** How long a program waits between two questions. */
@@ -45,14 +46,13 @@ export function networkOf(address) {
 
 /** `{ secret, code }`, or `{ error }` in words for the person at the program. `address` is where the program is. */
 export async function askForToken(db, asked, address, now = unixNow()) {
-  const { name, org = null, scopes, days } = asked ?? {};
+  const { name, org = null, days } = asked ?? {};
+  const scopes = chosenScopes(asked?.scopes);
   if (typeof name !== "string" || !/^[^\p{C}]{1,64}$/u.test(name.trim())) return { error: "The name must have 1 to 64 characters." };
   if (org !== null && !isOrg(org)) return { error: "That is not the name of an organization." };
   if (!Number.isInteger(days) || days < 1 || days > MAX_TOKEN_DAYS) return { error: `A token lasts 1 to ${MAX_TOKEN_DAYS} days.` };
-  if (!Array.isArray(scopes) || scopes.length === 0 || new Set(scopes).size !== scopes.length || !scopes.every((scope) => TOKEN_SCOPES.includes(scope))) {
-    return { error: `Choose from these permissions: ${TOKEN_SCOPES.join(", ")}.` };
-  }
-  if (org !== null && scopes.includes("claim")) return { error: "Only a token for all organizations can claim a new one." };
+  if (!scopes) return { error: `Choose from these permissions: ${TOKEN_SCOPES.join(", ")}.` };
+  if (org !== null && scopes.includes("orgs:create")) return { error: "Only a token for all organizations can claim a new one." };
   const [secret, code] = [randomSecret(), newCode()];
   const [, added] = await db.batch([
     db.prepare("DELETE FROM cli_requests WHERE expires_at <= ?").bind(now),
@@ -73,7 +73,7 @@ export async function findRequest(db, code, now = unixNow()) {
     .prepare("SELECT code, name, org, scopes, days FROM cli_requests WHERE code = ? AND user_id IS NULL AND refused = 0 AND expires_at > ?")
     .bind(code, now)
     .first();
-  return row && { ...row, scopes: row.scopes.split(" ") };
+  return row && { ...row, scopes: scopesOf(row.scopes) };
 }
 
 /** Whether this person may give what it asks for. */
@@ -103,6 +103,6 @@ export async function fetchToken(db, secret, now = unixNow()) {
   if (!taken) return { error: "expired_token" };
   if (taken.refused) return { error: "access_denied" };
   const { name, org, days } = taken;
-  const made = await createToken(db, taken.user_id, { name, org, days, scopes: taken.scopes.split(" ") }, now);
+  const made = await createToken(db, taken.user_id, { name, org, days, scopes: scopesOf(taken.scopes) }, now);
   return made.error ? { error: made.error } : { token: made.secret, name, days };
 }

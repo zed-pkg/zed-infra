@@ -12,6 +12,7 @@ import { publicNativeHostFromOrg } from "../../shared/native-public.js";
 import { collisionKey } from "../../shared/package-segment.js";
 import { overReadLimit } from "../../shared/read-limit.js";
 import { claimOrg, listChanges, searchPackages } from "../../shared/registry-db.js";
+import { handleOrgOperation } from "./edge-orgs.js";
 
 const MAX_ORG_PAGES = 20;
 const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_has_packages: 409, org_taken: 409, ending_taken: 409, org_unproven: 403, domain_unproven: 403, too_many_orgs: 429 };
@@ -49,9 +50,10 @@ export async function handleEdgeBackend(request, env, routeName) {
     list_packages: list,
     changes,
   }[routeName];
-  if (!operation) return null;
   try {
-    return await operation(request, env, new URL(request.url));
+    if (operation) return await operation(request, env, new URL(request.url));
+    const changed = await handleOrgOperation(request, env, routeName, new URL(request.url).pathname);
+    return changed && answer(changed.status, changed.body);
   } catch (error) {
     console.error("edge backend failed", error);
     return answer(503, { error: "registry_unavailable", detail: "try again shortly" });
@@ -97,8 +99,8 @@ async function claim(request, env) {
   if (principal.operator || principal.tokenOrg !== null) {
     return answer(403, { error: "forbidden", detail: "claiming an org needs a user token that is not limited to one org" });
   }
-  if (!principal.scopes.includes("claim")) {
-    const { status, body } = refuseScope("claim");
+  if (!principal.scopes.includes("orgs:create")) {
+    const { status, body } = refuseScope("orgs:create");
     return answer(status, body);
   }
   const body = await request.json().catch(() => null);

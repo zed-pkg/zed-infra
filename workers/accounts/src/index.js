@@ -18,7 +18,6 @@ import {
   accountOverview,
   createToken,
   freshProofs,
-  memberRole,
   orgOfUser,
   packageOfUser,
   PACKAGES_PER_PAGE,
@@ -31,6 +30,8 @@ import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { finishMoves, moveNotices } from "../../shared/package-moves.js";
+import { invitesTo, membersOf } from "../../shared/org-members.js";
+import { chosenScopes, POWERFUL_SCOPES } from "../../shared/token-scopes.js";
 import { isOperator } from "../../shared/org-codes.js";
 import { orgKeys } from "../../shared/org-keys.js";
 import { withOrgLock } from "../../shared/org-lock.js";
@@ -52,6 +53,7 @@ import {
   redirect,
   tokensPage,
 } from "./pages.js";
+import * as members from "./members.js";
 import * as moves from "./moves.js";
 import { dropPasskey, passkeyLogin, passkeySignIn, savePasskey, startPasskey } from "./passkeys.js";
 import { providersFor } from "./providers.js";
@@ -90,9 +92,10 @@ export default {
       if (route.signedIn && !user) return redirect("/");
       if (route.transfers && !transfersOn(env)) return notYours(user);
       if (user) {
-        [user.notices, user.moves] = await Promise.all([
+        [user.notices, user.moves, user.invites] = await Promise.all([
           transfersOn(env) ? noticesFor(env.DB, user.id) : [],
           moveNotices(env.DB, user.id),
+          invitesTo(env.DB, user.id),
         ]);
       }
       return await route.handler({ request, env, url, user, params: route.params });
@@ -155,7 +158,7 @@ const SIGNED_IN = {
   "GET /orgs": orgs,
   "POST /orgs": claimOrg,
   "GET /tokens": tokens,
-  "POST /tokens": newToken,
+  "POST /tokens": withForm(newToken),
   "POST /tokens/revoke": dropToken,
   "POST /packages/yank": yank,
   "GET /show": show,
@@ -186,6 +189,12 @@ const SIGNED_IN = {
   "GET /keys": withForm(keys.show),
   "POST /keys": withForm(keys.add),
   "POST /keys/end": withForm(keys.end),
+  "POST /members/invite": withForm(members.ask),
+  "POST /members/uninvite": withForm(members.takeBack),
+  "POST /members/role": withForm(members.setRole),
+  "POST /members/remove": withForm(members.remove),
+  "POST /invites/accept": withForm(members.accept),
+  "POST /invites/decline": withForm(members.decline),
   "GET /moves/new": withForm(moves.ask),
   "POST /moves": withForm(moves.start),
   "POST /moves/approve": withForm(moves.approve),
@@ -232,6 +241,7 @@ function findRoute(method, pathname) {
     return { handler: oneOrg, signedIn: false, params: { org } };
   }
   if (area === "transfers" && name === undefined && UUID.test(org)) return transferRoute(transfers.show, { id: org });
+  if (area === "invites" && name === undefined && UUID.test(org)) return { handler: members.show, signedIn: false, params: { id: org } };
   if (area === "moves" && name === undefined && UUID.test(org)) {
     return { handler: withForm(moves.show), signedIn: true, params: { id: org } };
   }
@@ -296,9 +306,11 @@ async function oneOrg(context) {
   const offset = offsetOf(url);
   const found = user && (await orgOfUser(env.DB, user.id, params.org, offset));
   if (!found) return open.showOrg({ ...context, offset });
-  const isOwner = (await memberRole(env.DB, user.id, params.org)) === "owner";
-  const signing = await orgKeys(env.DB, params.org);
-  return orgPage(user, found, { isOwner, canTransfer: isOwner && transfersOn(env), keys: signing, offset, pageSize: PACKAGES_PER_PAGE });
+  const [membership, signing] = await Promise.all([membersOf(env.DB, user.id, params.org), orgKeys(env.DB, params.org)]);
+  // Somebody took them out just now.
+  if (!membership) return open.showOrg({ ...context, offset });
+  const isOwner = membership.role === "owner";
+  return orgPage(user, found, membership, { isOwner, canTransfer: isOwner && transfersOn(env), keys: signing, offset, pageSize: PACKAGES_PER_PAGE });
 }
 
 async function claimOrg({ request, env, user }) {
@@ -326,13 +338,17 @@ async function tokens({ env, url, user }) {
   return tokensPage(user, overview.orgs, overview.tokens, { forMcp: url.searchParams.get("for") === "mcp" });
 }
 
-async function newToken({ request, env, user }) {
-  const form = await readForm(request);
+async function newToken({ env, user, form, recent }) {
+  const asked = form?.getAll("scope") ?? [];
+  // Otherwise a stolen cookie could make a token that does what the cookie may not.
+  if (chosenScopes(asked)?.some((scope) => POWERFUL_SCOPES.includes(scope)) && !(await recent())) {
+    return problem("Sign in again first", "A token that can move packages or change who belongs to an organization needs a sign-in from the last 10 minutes.", "/login", user, 403);
+  }
   const result = await createToken(env.DB, user.id, {
     name: form?.get("name") ?? "",
     org: form?.get("org") || null,
     days: Number(form?.get("days")),
-    scopes: form?.getAll("scope") ?? [],
+    scopes: asked,
   });
   if (result.error) {
     const reason = {

@@ -33,8 +33,9 @@ OPERATORS = "github:2148448"
 # new owner. "true" switches on the pages and the schedule below.
 TRANSFERS_ENABLED = "false"
 
-# Who mails the codes that show a domain. Empty hides it. Before setting it, see
-# "Domain codes" in ../registry-db/README.md.
+# Who mails the codes that show a domain, and invitations to organizations.
+# Empty sends nothing. Before setting it, see "Domain codes" in
+# ../registry-db/README.md, and set it in registry-proxy/wrangler.toml too.
 DOMAIN_MAIL_FROM = ""
 
 # Completes transfers whose waiting time is over.
