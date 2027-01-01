@@ -6,12 +6,14 @@
  */
 
 import { findOrgs, nearInMeaning, packagesAt } from "../../shared/catalogue-search.js";
+import { orgKeys } from "../../shared/org-keys.js";
 import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
 import { overBrowseLimit, overReadLimit } from "../../shared/read-limit.js";
 import { filesHref } from "./package-files.js";
 import { SEARCH_SCRIPT } from "./live-search.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
 import { scanOf } from "../../shared/version-scans.js";
+import { keysSection } from "./key-pages.js";
 import { scanSection } from "./scan-section.js";
 import { movedNote } from "./move-pages.js";
 import { day, escape, packageHref, packageList, page, problem, repositoryLink, size, table } from "./pages.js";
@@ -100,7 +102,8 @@ export const showOrg = limited(async ({ env, user, params, offset }) => {
   return page(
     orgName(org.slug),
     `${org.verified ? "<p>This name is verified.</p>" : ""}
-     <h2>Packages</h2>${packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE)}`,
+     <h2>Packages</h2>${packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE)}
+     ${keysSection(await orgKeys(env.DB, org.slug))}`,
     { user, open: true },
   );
 });
