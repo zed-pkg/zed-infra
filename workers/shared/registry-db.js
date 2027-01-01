@@ -12,6 +12,8 @@ import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
 export const SESSION_SECONDS = 14 * 24 * 3600;
+/** How long somebody new may take to agree to an account. */
+export const SIGNUP_SECONDS = 600;
 /** How long after signing in a person may claim with that proof. */
 export const PROOF_SECONDS = 3600;
 export const MAX_TOKEN_DAYS = 365;
@@ -68,6 +70,8 @@ function audit(db, now, actor, action, org, subject) {
 
 /** An address as its hash. Anybody can guess addresses and hash them too, so this only keeps them out of sight. */
 const emailHash = (email) => (email ? sha256Text(email.trim().toLowerCase()) : null);
+/** The hash of this person's address. A kept sign-up has only that. */
+const addressOf = async ({ email = null, emailSha256 = null }) => emailSha256 ?? emailHash(email);
 
 /** SQL for accounts that were never used for anything. `user` is SQL for an id. */
 const isUnused = (user) =>
@@ -83,15 +87,16 @@ const isUnused = (user) =>
  * Sign in with what a provider says about a person: `subject` is its permanent
  * id, `login` the name to show, `account` the name it gives them there if that
  * can prove an org name, and `email` an address. Returns `{ userId }`, or
- * `{ error }`: "disabled" or "known_email".
+ * `{ error }`: "disabled", "known_email", or "no_account" for somebody new when
+ * `create` is false.
  *
  * Sign-ins with the same address are one account. That needs an address which
  * the provider has verified (`emailVerified`), because otherwise anybody could
  * write somebody else's address into a new profile and get their packages.
  */
-export async function signIn(db, person, now = unixNow()) {
+export async function signIn(db, person, { create = true, now = unixNow() } = {}) {
   const { provider, subject, login } = person;
-  const email = await emailHash(person.email);
+  const email = await addressOf(person);
   let user = await userOf(db, provider, subject);
   if (!user && email) {
     // An account that is switched off comes first: another provider is no way around that.
@@ -105,6 +110,7 @@ export async function signIn(db, person, now = unixNow()) {
     if (user && !person.emailVerified) return { error: "known_email" };
     if (user && user.disabled_at === null) await addIdentity(db, user.id, person, now);
   }
+  if (!user && !create) return { error: "no_account" };
   if (!user) {
     const id = crypto.randomUUID();
     try {
@@ -126,6 +132,33 @@ export async function signIn(db, person, now = unixNow()) {
   if (user.disabled_at !== null) return { error: "disabled" };
   await refresh(db, user.id, person, now);
   return { userId: user.id };
+}
+
+/** Keep what a provider says about somebody new. Only this secret finds it again. */
+export async function keepSignup(db, { email, ...person }, now = unixNow()) {
+  const secret = randomSecret();
+  const kept = JSON.stringify({ ...person, emailSha256: await emailHash(email) });
+  await db.batch([
+    db.prepare("DELETE FROM signups WHERE expires_at <= ?").bind(now),
+    db
+      .prepare("INSERT INTO signups (token_sha256, person, expires_at) VALUES (?, ?, ?)")
+      .bind(await sha256Text(secret), kept, now + SIGNUP_SECONDS),
+  ]);
+  return secret;
+}
+
+/** The person for `signIn`, or null when the secret is wrong or too old. */
+export async function findSignup(db, secret, now = unixNow()) {
+  if (!secret) return null;
+  const row = await db
+    .prepare("SELECT person FROM signups WHERE token_sha256 = ? AND expires_at > ?")
+    .bind(await sha256Text(secret), now)
+    .first();
+  return row && JSON.parse(row.person);
+}
+
+export async function endSignup(db, secret) {
+  await db.prepare("DELETE FROM signups WHERE token_sha256 = ?").bind(await sha256Text(secret)).run();
 }
 
 /**
@@ -160,8 +193,9 @@ const addIdentity = (db, userId, { provider, subject, login }, now) =>
   ]);
 
 /** Keep what this sign-in says: names, the address, and the account it proves. */
-async function refresh(db, userId, { provider, subject, login, account = null, email = null, emailVerified = false }, now) {
-  const hash = emailVerified ? await emailHash(email) : null;
+async function refresh(db, userId, person, now) {
+  const { provider, subject, login, account = null, emailVerified = false } = person;
+  const hash = emailVerified ? await addressOf(person) : null;
   await db.batch([
     db.prepare("DELETE FROM account_proofs WHERE expires_at <= ?").bind(now),
     ...(account === null ? [] : [
