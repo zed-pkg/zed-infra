@@ -19,7 +19,10 @@ export const PROOF_SECONDS = 3600;
 export const MAX_TOKEN_DAYS = 365;
 export const MAX_ACTIVE_TOKENS = 50;
 export const MAX_ORGS_PER_USER = 10;
-/** How many accounts one sign-in may open before it cannot create more. */
+/**
+ * How many accounts may share one email address, and how many may share one
+ * account at a service, such as one GitHub account. Each is counted by itself.
+ */
 export const MAX_ACCOUNTS = 5;
 const HOUR = 3600;
 const DAY = 24 * HOUR;
@@ -127,6 +130,33 @@ export async function accountsFor(db, person) {
   return { disabled, accounts: results.filter((user) => user.disabled_at === null && (user.own || !disabled)) };
 }
 
+/** SQL for the addresses in the JSON list ?3 that `MAX_ACCOUNTS` accounts other than ?4 have already. */
+const FULL_EMAILS = `SELECT p.value ->> 'email' AS email FROM json_each(?3) p
+  WHERE (SELECT count(*) FROM (${withEmail("json_array(p.value ->> 'email')", "json_array(p.value ->> 'hash')")}) WHERE user_id IS NOT ?4) >= ${MAX_ACCOUNTS}`;
+/** The same for the sign-in itself: provider ?1 and subject ?2. */
+const SERVICE_IS_FULL = `(SELECT count(*) FROM identities WHERE provider = ?1 AND subject = ?2 AND user_id IS NOT ?4) >= ${MAX_ACCOUNTS}`;
+/** True when this sign-in may join account ?4, or a new one when that is NULL. */
+const HAS_ROOM = `NOT ${SERVICE_IS_FULL} AND NOT EXISTS (${FULL_EMAILS})`;
+
+/** The values ?1 to ?4 for these. */
+const roomFor = async (person, userId, emails = verifiedEmails(person)) => {
+  const hashed = await Promise.all(emails.map(async (email) => ({ email, hash: await sha256Text(email) })));
+  return [person.provider, person.subject, JSON.stringify(hashed), userId];
+};
+
+/**
+ * Why this sign-in cannot join one more account (`userId`, or a new one):
+ * "service_full", "email_full" with that `email`, or null when it can.
+ */
+export async function accountLimit(db, person, userId = null) {
+  const row = await db
+    .prepare(`SELECT ${SERVICE_IS_FULL} AS service, (${FULL_EMAILS} LIMIT 1) AS email`)
+    .bind(...(await roomFor(person, userId)))
+    .first();
+  if (row.service) return { error: "service_full" };
+  return row.email === null ? null : { error: "email_full", email: row.email };
+}
+
 /** Somebody here uses this address, and the provider does not say that it has verified it. */
 async function isKnownEmail(db, { email, emailVerified }) {
   if (!email || emailVerified) return false;
@@ -139,8 +169,8 @@ async function isKnownEmail(db, { email, emailVerified }) {
  * id, `login` the name to show, `account` the name it gives them there if that
  * can prove an org name, and `email` and `moreEmails` are addresses. Returns
  * `{ userId }`, or `{ error }`: "disabled", "known_email", "choose" when it may
- * open more than one account, or "no_account" for somebody new when `create`
- * is false.
+ * open more than one account, "no_account" for somebody new when `create` is
+ * false, or what `accountLimit` says.
  */
 export async function signIn(db, person, { create = true, now = unixNow() } = {}) {
   const { accounts, disabled } = await accountsFor(db, person);
@@ -155,7 +185,9 @@ export async function signIn(db, person, { create = true, now = unixNow() } = {}
 export async function openAccount(db, person, userId, now = unixNow()) {
   const chosen = (await accountsFor(db, person)).accounts.find(({ id }) => id === userId);
   if (!chosen) return { error: "no_account" };
-  if (!chosen.own) await addIdentity(db, userId, person, now);
+  // The account has one of these addresses already, so only the sign-in itself is counted.
+  // Otherwise another address could keep people out of an account that is theirs.
+  if (!chosen.own && !(await addIdentity(db, userId, person, now, []))) return { error: "service_full" };
   await refresh(db, userId, person, now);
   return { userId };
 }
@@ -165,16 +197,15 @@ export async function createAccount(db, person, now = unixNow()) {
   const { provider, subject, login } = person;
   const { accounts, disabled } = await accountsFor(db, person);
   if (disabled) return { error: "disabled" };
-  if (accounts.length >= MAX_ACCOUNTS) return { error: "too_many_accounts" };
   const id = crypto.randomUUID();
   const [created] = await db.batch([
-    // Two clicks at the same time create one account.
+    // Two clicks at the same time create one account, and two services at the same time keep to the limits.
     db
       .prepare(
-        `INSERT INTO users (id, login, created_at) SELECT ?1, ?2, ?3
-         WHERE (SELECT count(*) FROM identities WHERE provider = ?4 AND subject = ?5) = ?6`,
+        `INSERT INTO users (id, login, created_at) SELECT ?5, ?6, ?7
+         WHERE (SELECT count(*) FROM identities WHERE provider = ?1 AND subject = ?2) = ?8 AND ${HAS_ROOM}`,
       )
-      .bind(id, login, now, provider, subject, accounts.filter(({ own }) => own).length),
+      .bind(...(await roomFor(person, null)), id, login, now, accounts.filter(({ own }) => own).length),
     db
       .prepare(
         `INSERT INTO identities (provider, subject, user_id, login, added_at)
@@ -184,8 +215,9 @@ export async function createAccount(db, person, now = unixNow()) {
     db
       .prepare("INSERT INTO audit_log (at, actor, action, org, subject) SELECT created_at, id, 'user.create', NULL, ?2 FROM users WHERE id = ?1")
       .bind(id, `${provider}:${subject}`),
+    ...keepEmails(db, person),
   ]);
-  if (created.meta.changes === 0) return signIn(db, person, { now });
+  if (created.meta.changes === 0) return (await accountLimit(db, person)) ?? signIn(db, person, { now });
   await refresh(db, id, person, now);
   return { userId: id };
 }
@@ -220,27 +252,36 @@ export async function endSignup(db, secret) {
 
 /**
  * Let a signed-in person use one more sign-in, whatever its address and
- * whichever other accounts it opens. False when one of those is switched off.
+ * whichever other accounts it opens. Returns null, or `{ error }`: "disabled"
+ * when one of those is switched off, or what `accountLimit` says.
  */
 export async function connectIdentity(db, userId, person, now = unixNow()) {
-  if ((await accountsFor(db, person)).disabled) return false;
-  await addIdentity(db, userId, person, now);
+  if ((await accountsFor(db, person)).disabled) return { error: "disabled" };
+  if (!(await addIdentity(db, userId, person, now))) return (await accountLimit(db, person, userId)) ?? { error: "service_full" };
   await refresh(db, userId, person, now);
-  return true;
+  return null;
 }
 
-const addIdentity = (db, userId, { provider, subject, login }, now) =>
-  db.batch([
+/** False when the account does not have this sign-in, because there was no room for it. `emails` are those to count. */
+async function addIdentity(db, userId, person, now, emails) {
+  const { provider, subject, login } = person;
+  const has = "EXISTS (SELECT 1 FROM identities WHERE provider = ?1 AND subject = ?2 AND user_id = ?3)";
+  const [, , found] = await db.batch([
     db
-      .prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")
-      .bind(provider, subject, userId, login, now),
-    audit(db, now, userId, "user.link", null, `${provider}:${subject}`),
+      .prepare(`INSERT INTO identities (provider, subject, user_id, login, added_at) SELECT ?1, ?2, ?4, ?5, ?6 WHERE ${HAS_ROOM} ON CONFLICT DO NOTHING`)
+      .bind(...(await roomFor(person, userId, emails)), login, now),
+    db
+      .prepare(`INSERT INTO audit_log (at, actor, action, org, subject) SELECT ?4, ?3, 'user.link', NULL, ?1 || ':' || ?2 WHERE ${has}`)
+      .bind(provider, subject, userId, now),
+    db.prepare(`SELECT ${has} AS linked`).bind(provider, subject, userId),
+    ...keepEmails(db, person),
   ]);
+  return Boolean(found.results[0].linked);
+}
 
 /** Keep what this sign-in says: names, the addresses, and the account it proves. */
 async function refresh(db, userId, person, now) {
   const { provider, subject, login, account = null } = person;
-  const emails = verifiedEmails(person);
   await db.batch([
     db.prepare("DELETE FROM account_proofs WHERE expires_at <= ?").bind(now),
     ...(account === null ? [] : [
@@ -266,12 +307,23 @@ async function refresh(db, userId, person, now) {
     db
       .prepare("UPDATE identities SET login = ?, email_sha256 = NULL WHERE provider = ? AND subject = ?")
       .bind(login, provider, subject),
-    db.prepare("DELETE FROM identity_emails WHERE provider = ? AND subject = ?").bind(provider, subject),
-    db
-      .prepare("INSERT INTO identity_emails (provider, subject, email, is_main) SELECT ?1, ?2, value, value IS ?4 FROM json_each(?3)")
-      .bind(provider, subject, JSON.stringify(emails), person.email && person.emailVerified ? plain(person.email) : null),
+    ...keepEmails(db, person),
   ]);
 }
+
+/**
+ * Replace the addresses of a sign-in that some account has. This belongs in the
+ * transaction that adds the sign-in, because the limits count these rows.
+ */
+const keepEmails = (db, person) => [
+  db.prepare("DELETE FROM identity_emails WHERE provider = ? AND subject = ?").bind(person.provider, person.subject),
+  db
+    .prepare(
+      `INSERT INTO identity_emails (provider, subject, email, is_main) SELECT ?1, ?2, value, value IS ?4 FROM json_each(?3)
+       WHERE EXISTS (SELECT 1 FROM identities WHERE provider = ?1 AND subject = ?2)`,
+    )
+    .bind(person.provider, person.subject, JSON.stringify(verifiedEmails(person)), person.email && person.emailVerified ? plain(person.email) : null),
+];
 
 /**
  * How this person can sign in, each with its addresses. `emails` is empty when

@@ -128,8 +128,8 @@ export function continuePage(user, name, href, cookies) {
   );
 }
 
-/** Where a sign-in may open more than one account. `emails` are those of the sign-in, and `accounts` are from `describeAccounts`. */
-export function choosePage({ login }, emails, service, accounts, canCreate) {
+/** Where a sign-in may open more than one account. `emails` are those of the sign-in, `accounts` are from `describeAccounts`, and `limit` is HTML that says why there cannot be another one. */
+export function choosePage({ login }, emails, service, accounts, limit) {
   const several = (items, total, one) =>
     items.length ? `${items.map(one).join(", ")}${total > items.length ? ` and ${total - items.length} more` : ""}` : "none";
   const cards = accounts.map(
@@ -147,7 +147,7 @@ export function choosePage({ login }, emails, service, accounts, canCreate) {
      }
      <p>${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."}</p>
      ${cards.join("")}
-     ${canCreate ? `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>` : ""}`,
+     ${limit ? `<p class="note">${limit}</p>` : `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>`}`,
   );
 }
 
