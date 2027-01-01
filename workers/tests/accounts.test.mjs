@@ -3229,8 +3229,11 @@ test("packages and orgs are found by what they do", async () => {
   assert.match((await view(`/organizations?q=${q("near near-org/sql.gone")}`)).html, /Nothing matches/);
   for (const path of ["/organizations?q=down", "/packages?q=down"]) {
     const { status, html } = await view(path);
-    assert.deepEqual([status, /Nothing matches/.test(html)], [200, true], path);
+    assert.deepEqual([status, /Nothing matches/.test(html)], [200, false], `${path}: nobody knows that`);
+    assert.ok(html.includes(`<a href="${path}">Search again</a>`), path);
+    assert.match((await view(`${path}&by=text`)).html, /Nothing matches/, "the quick answer is not the whole one anyway");
   }
+  for (const path of [`/packages?q=${near}`, `/organizations?q=${near}`, "/packages", "/organizations"]) assert.doesNotMatch((await view(path)).html, /id="partial"/, path);
 
   const search = async (query) => (await (await call("registry", `${REGISTRY}/v1/search?${query}`)).json()).items.map(({ org, project, name }) => `${org}/${project}.${name}`);
   assert.deepEqual(await search(`q=${near}`), ["near-org/sql.pool"]);
@@ -3279,7 +3282,7 @@ test("the list follows what people type, and comes back when they clear it", asy
 
   const on = {};
   const listen = (name, run) => { on[name] = run; };
-  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => (what === "tbody tr" && !address.includes("none") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
+  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => ((what === "tbody tr" && !address.includes("none")) || (what === "#partial" && address === "/packages?q=down") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
   const box = { value: "xyz", defaultValue: "xyz", addEventListener: listen };
   const byId = { "search-status": {}, results: list("/packages?q=xyz"), search: { elements: { q: box }, getAttribute: () => "/packages", addEventListener: listen } };
   const asked = [];
@@ -3328,6 +3331,13 @@ test("the list follows what people type, and comes back when they clear it", asy
   await type("ab");
   assert.equal(asked.at(-1).address, "/packages?q=ab", "two letters have no meaning yet, so one question");
   assert.equal(asked.length, 10);
+
+  const again = () => asked.filter(({ address }) => address === "/packages?q=down").length;
+  await type("down");
+  await answer("/packages?q=down");
+  assert.deepEqual([shown, again()], ["/packages?q=down", 1]);
+  on.submit({ preventDefault() {} });
+  assert.equal(again(), 2, "an answer without the meaning is not kept");
 });
 
 test("a version is scanned when it is published, and only members see where a secret is", async () => {
