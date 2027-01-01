@@ -37,6 +37,8 @@ const MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
 const MAX_ENTRIES = 100_000;
 const BLOCK = 512;
 const SLICE = 64 * 1024;
+/** How much of one file `look` gets to see. */
+export const MAX_LOOK_BYTES = 2 * 1024 * 1024;
 /** Times and a long path. Others would only be a chance to be misread. */
 const PAX_KEYS = new Set(["path", "mtime", "atime", "ctime"]);
 
@@ -44,12 +46,20 @@ const SECOND = "the archive has more than one Atto manifest at its root";
 
 class Refused extends Error {}
 
-/** Null when the archive may be published as this package, or what is wrong. */
-export async function manifestProblem(bytes, fullName, version) {
+/**
+ * Null when the archive may be published as this package, or what is wrong.
+ *
+ * `look`, if given, sees every file on the way as `{ path, size, data }`. `data`
+ * holds only until `look` returns, and at most the first `MAX_LOOK_BYTES`. It is
+ * null for a file of a zip that is larger or cannot be unpacked. When `look`
+ * returns false it has seen enough, and nothing more is unpacked for it. What it
+ * sees is what the check reads, so the two cannot disagree about an archive.
+ */
+export async function manifestProblem(bytes, fullName, version, look = null) {
   try {
     // Installers go by the first bytes and not by the declared format.
     const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-    for (const found of zip ? zipManifests(bytes) : await tarManifests(bytes)) check(found, fullName, version);
+    for (const found of zip ? zipManifests(bytes, look) : await tarManifests(bytes, look)) check(found, fullName, version);
     return null;
   } catch (error) {
     return error instanceof Refused ? error.message : "the archive cannot be read";
@@ -142,7 +152,7 @@ function unpacked(bytes) {
   return source.pipe(gunzip);
 }
 
-async function tarManifests(bytes) {
+async function tarManifests(bytes, look) {
   const reader = new Blocks(unpacked(bytes));
   const found = [];
   let longName = null;
@@ -176,6 +186,11 @@ async function tarManifests(bytes) {
         if (found.length > 0) throw new Refused(SECOND);
         if (size > MAX_MANIFEST_BYTES) throw new Refused("the Atto manifest is larger than 1 MiB");
         found.push({ file, bytes: (await reader.exactly(padded)).slice(0, size) });
+        look?.({ path, size, data: found.at(-1).bytes });
+      } else if (look && type !== "5") {
+        const seen = Math.min(size, MAX_LOOK_BYTES);
+        if (look({ path, size, data: await reader.exactly(seen) }) === false) look = null;
+        await reader.skip(padded - seen);
       } else {
         await reader.skip(padded);
       }
@@ -297,7 +312,7 @@ class Blocks {
  * Only the plain form that `zed` writes: one list of files at the very end,
  * and no comment, second list or 64-bit part that could hide another.
  */
-function zipManifests(bytes) {
+function zipManifests(bytes, look) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = bytes.byteLength - 22;
   const unclear = () => new Refused("the archive is not a plain zip file");
@@ -322,18 +337,35 @@ function zipManifests(bytes) {
     const path = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(at + 46, at + 46 + nameLength));
     if (path.includes("\0")) throw unclear();
     const file = manifestAt(path);
-    if (file !== null) {
-      if (found.length > 0) throw new Refused(SECOND);
+    const content = () => {
       const local = view.getUint32(at + 42, true);
       if (local + 30 > start || view.getUint32(local, true) !== 0x04034b50) throw unclear();
       const from = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
       if (from + packed > start) throw unclear();
-      found.push({ file, bytes: zipEntry(bytes.subarray(from, from + packed), method) });
+      return bytes.subarray(from, from + packed);
+    };
+    if (file !== null) {
+      if (found.length > 0) throw new Refused(SECOND);
+      found.push({ file, bytes: zipEntry(content(), method) });
+      look?.({ path, size: found.at(-1).bytes.byteLength, data: found.at(-1).bytes });
+    } else if (look && !path.endsWith("/")) {
+      if (look({ path, size: view.getUint32(at + 24, true), data: zipPreview(content, method) }) === false) look = null;
     }
     at = next;
   }
   if (at !== end) throw unclear();
   return found;
+}
+
+/** A file that is not a manifest was never a reason to refuse an archive, so what cannot be read is null. */
+function zipPreview(content, method) {
+  try {
+    const data = content();
+    if (method === 8) return new Uint8Array(inflateRawSync(data, { maxOutputLength: MAX_LOOK_BYTES }));
+    return method === 0 && data.byteLength <= MAX_LOOK_BYTES ? data : null;
+  } catch {
+    return null;
+  }
 }
 
 function zipEntry(data, method) {

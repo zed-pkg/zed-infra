@@ -41,6 +41,13 @@ name = "ACCOUNT_LIMIT"
 namespace_id = "7303"
 simple = { limit = 60, period = 60 }
 
+# How often the website and the registry may ask the model for people without an
+# account, all together. Above it, their searches match only the text.
+[[ratelimits]]
+name = "PUBLIC_LIMIT"
+namespace_id = "7304"
+simple = { limit = 600, period = 60 }
+
 [observability]
 enabled = true
 head_sampling_rate = 1

@@ -90,6 +90,12 @@ redact_query_string = true
 binding = "CDN"
 service = "zpkg-cdn"
 
+# Finds packages by what they do. Without it, searches match only the text.
+[[services]]
+binding = "SEARCH"
+service = "zpkg-mcp"
+entrypoint = "finder"
+
 # Canonical client route. Keep this path-scoped so the zpkg.net website can
 # continue to own non-registry paths on the apex hostname.
 [[routes]]
