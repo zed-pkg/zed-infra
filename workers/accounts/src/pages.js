@@ -4,6 +4,7 @@ import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
 import { icon } from "./icons.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
+import { movedNote, moveLinks, openMoves } from "./move-pages.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { addressesOf, EMAIL_PROVIDER } from "../../shared/account-emails.js";
@@ -66,7 +67,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
+</style>${nav ?? visitor}${notices(user?.notices ?? [])}${openMoves(user?.moves ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
     { status, headers },
   );
 }
@@ -290,13 +291,14 @@ export function packagePage(user, found, scan) {
   );
   return page(
     packageName(org, name),
-    `${found.description ? `<p>${escape(found.description)}</p>` : ""}
+    `${movedNote(found)}${found.description ? `<p>${escape(found.description)}</p>` : ""}
      ${repositoryLink(found.repo_url)}
      <p>Organization <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></p>
      ${table(["Version", "Published", "Size", "By", ""], rows)}
      <p class="note">Nobody can newly install a withdrawn version. Projects that already have it in their lockfile
        keep working. You can restore it at any time.</p>
-     ${found.versions.length ? scanSection(found.versions[0].version, scan) : ""}`,
+     ${found.versions.length ? scanSection(found.versions[0].version, scan) : ""}
+     ${moveLinks(found)}`,
     { user },
   );
 }
@@ -410,7 +412,7 @@ export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize =
   const members = org.members.map(({ login, role }) => `<tr><td>${escape(login)}</td><td>${escape(role)}</td></tr>`);
   const activity = org.activity.map(
     (row) => `<tr><td>${day(row.at)}</td><td>${escape(row.actor)}</td>
-      <td>${ACTIONS[row.action] ?? escape(row.action)}${row.action.startsWith("version.") ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
+      <td>${ACTIONS[row.action] ?? escape(row.action)}${/^(version|package)\./.test(row.action) ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
   );
   return page(
     orgName(org.slug),
@@ -478,6 +480,16 @@ const ACTIONS = {
   "org.transfer.stopped": "stopped the transfer",
   "org.transfer.expired": "got no answer to the transfer in time",
   "org.transfer.void": "could no longer hand the organization over",
+  "package.move.start": "offered to move",
+  "package.move.approve": "agreed to the move of",
+  "package.move.done": "moved",
+  "package.move.received": "took over",
+  "package.move.cancelled": "cancelled the move of",
+  "package.move.declined": "declined the move of",
+  "package.move.stopped": "stopped the move of",
+  "package.move.expired": "got no answer in time to the move of",
+  "package.move.void": "could no longer move",
+  "package.reopen": "opened the old name again:",
   "token.create": "created a token for this organization",
   "version.publish": "published",
   "version.yank": "withdrew",
