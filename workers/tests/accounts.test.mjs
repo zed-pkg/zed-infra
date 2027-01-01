@@ -3071,6 +3071,21 @@ test("text from a package or a name cannot become markup", async () => {
   }
 });
 
+test("every page has the mark, and its icon files load without signing in", async () => {
+  const { html, headers } = await view("/login");
+  assert.match(html, /<p class="mark"><a href="\/"><svg /);
+  assert.match(headers.get("content-security-policy"), / img-src 'self';/, "the browser would refuse the icon");
+  const linked = [...html.matchAll(/<link rel="[\w -]+"[^>]* href="([^"]+)"|<link rel="[\w -]+" href="([^"]+)"/g)].map((found) => found[1] ?? found[2]);
+  assert.deepEqual(linked.sort(), ["/apple-touch-icon.png", "/favicon.ico", "/favicon.svg"]);
+  const starts = { "/favicon.svg": ["image/svg+xml", "3c737667"], "/favicon.ico": ["image/x-icon", "00000100"], "/apple-touch-icon.png": ["image/png", "89504e47"] };
+  for (const [path, [type, start]] of Object.entries(starts)) {
+    const response = await call("app", `${SITE}${path}`);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get("content-type"), type);
+    assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0, 4).toString("hex"), start, path);
+  }
+});
+
 test("anybody can go from all packages to an org and its packages", async () => {
   const pat = await signIn(9050, "open-pat");
   await proveLogin("open-pat", "open-org");
@@ -3128,6 +3143,8 @@ test("packages and orgs are found by what they do", async () => {
   const packages = await view(`/packages?q=${near}`);
   assert.match(packages.html, /<h2>Similar to your search<\/h2>[^]*near-org\/sql\.pool/);
   assert.doesNotMatch(packages.html, /sql\.gone<|packages\/nobody|Nothing matches/);
+  assert.match((await view(`/packages?by=text&q=${near}`)).html, /Nothing matches/, "without the model");
+  assert.match((await view(`/organizations?by=text&q=${near}`)).html, /Nothing matches/);
   const both = await view(`/packages?q=sql.pool`);
   assert.doesNotMatch(both.html, /Similar to your search/);
 
@@ -3188,7 +3205,7 @@ test("the list follows what people type, and comes back when they clear it", asy
 
   const on = {};
   const listen = (name, run) => { on[name] = run; };
-  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, querySelector: () => null, querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
+  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => (what === "tbody tr" && !address.includes("none") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
   const box = { value: "xyz", defaultValue: "xyz", addEventListener: listen };
   const byId = { "search-status": {}, results: list("/packages?q=xyz"), search: { elements: { q: box }, getAttribute: () => "/packages", addEventListener: listen } };
   const asked = [];
@@ -3214,15 +3231,29 @@ test("the list follows what people type, and comes back when they clear it", asy
   await soon();
   assert.deepEqual([shown, bar], ["/packages", "/packages"]);
 
+  const answer = async (address) => {
+    asked.find((one) => one.address === address).answer();
+    await soon();
+  };
   await type("old");
   await type("new");
-  asked[2].answer();
-  await soon();
-  asked[1].answer();
-  await soon();
+  await answer("/packages?q=new&by=text");
+  assert.deepEqual([shown, bar], ["/packages?q=new&by=text", "/packages"], "what matches the text comes first");
+  await answer("/packages?q=new");
+  await answer("/packages?q=old&by=text");
+  await answer("/packages?q=old");
   assert.deepEqual([shown, bar], ["/packages?q=new", "/packages?q=new"], "a late answer changes nothing");
+
+  await type("none");
+  await answer("/packages?q=none&by=text");
+  assert.equal(shown, "/packages?q=new", "something similar may still come, so not \"Nothing matches\"");
+  await type("half");
+  await answer("/packages?q=half&by=text");
   await type("");
-  assert.deepEqual([shown, asked.length], ["/packages", 3], "the whole list is still there");
+  assert.deepEqual([shown, asked.length], ["/packages", 9], "the whole list is still there");
+  await type("ab");
+  assert.equal(asked.at(-1).address, "/packages?q=ab", "two letters have no meaning yet, so one question");
+  assert.equal(asked.length, 10);
 });
 
 test("a version is scanned when it is published, and only members see where a secret is", async () => {
