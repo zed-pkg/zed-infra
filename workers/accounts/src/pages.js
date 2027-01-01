@@ -1,4 +1,6 @@
-/** The HTML of app.zpkg.net. The only scripts are those in last-sign-in.js, live-search.js and passkey-script.js. */
+/** The HTML of app.zpkg.net. The only scripts are those in last-sign-in.js, loading.js, live-search.js and passkey-script.js. */
+
+import { createHash } from "node:crypto";
 
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { contactIn, SEEN } from "../../shared/org-privacy.js";
@@ -6,8 +8,9 @@ import { collisionKey, orgName, packageName, reversed } from "../../shared/packa
 import { addressChoice, contactSection, NO_ADDRESS } from "./contact-pages.js";
 import { icon } from "./icons.js";
 import { ICON_LINKS, MARK } from "./site-icon.js";
-import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
+import { LAST_SIGN_IN, LAST_SIGN_IN_SCRIPT } from "./last-sign-in.js";
 import { keysSection } from "./key-pages.js";
+import { LOADING, LOADING_SCRIPT, LOADING_STYLE } from "./loading.js";
 import { inviteNotices, membersSection } from "./member-pages.js";
 import { movedNote, moveLinks, openMoves } from "./move-pages.js";
 import { notices } from "./transfer-pages.js";
@@ -23,6 +26,10 @@ import { passkeysPart } from "./passkeys.js";
 import { authenticatorPart } from "./second-factor-pages.js";
 
 const TOKEN_DAYS = [30, 90, 365];
+
+/** The same on every page, so that the content security policy can name its hash. Other scripts run only on the pages that name theirs too. */
+const SCRIPT = `${LAST_SIGN_IN_SCRIPT}\n${LOADING_SCRIPT}`;
+const SCRIPT_HASH = `'sha256-${createHash("sha256").update(SCRIPT).digest("base64")}'`;
 
 const policy = (scripts, more = "") =>
   `default-src 'none'; script-src ${scripts};${more} style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
@@ -76,7 +83,8 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${MARK}${nav ?? visitor}${notices(user?.notices ?? [])}${inviteNotices(user?.invites ?? [])}${openMoves(user?.moves ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
+${LOADING_STYLE}
+</style>${MARK}${nav ?? visitor}${notices(user?.notices ?? [])}${inviteNotices(user?.invites ?? [])}${openMoves(user?.moves ?? [])}<h1>${escape(title)}</h1>${body}${LOADING}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
     { status, headers },
   );
 }
