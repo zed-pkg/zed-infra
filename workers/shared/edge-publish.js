@@ -669,7 +669,7 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
 /** Why this archive cannot be published as this package, or null. */
 export function archiveProblem(bytes, route) {
   const { project, name } = splitPackageSegment(route.name) ?? {};
-  return manifestProblem(bytes, project ? `@${route.org}.${project}.${name}` : `${route.org}/${route.name}`);
+  return manifestProblem(bytes, project ? `@${route.org}.${project}.${name}` : `${route.org}/${route.name}`, route.version);
 }
 
 /**

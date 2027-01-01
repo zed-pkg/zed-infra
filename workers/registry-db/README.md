@@ -60,6 +60,15 @@ The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finish
 
 A publisher must control the repository that the manifest names. On GitHub and GitLab it holds `.well-known/zpkg-verify.txt` with the line `zpkg-verify=<org id>`; on GitHub the owner's `.github` repository can hold it for all of them. A refused publish prints the exact line. A repository that was renamed must be declared by its current name. Other Git hosts are not checked yet, and are recorded as `unchecked_host`. A manifest without a repository is refused. `repo_id` is the permanent id at the host that the address names.
 
+The registry opens every archive and checks the Atto manifest at its root (`shared/artifact-manifest.js`). `zed publish` and `zed pack` check the same, but anybody can send an archive without them, and a checksum or signature says only that the archive is the one somebody sent.
+
+- `.atto.toml` and `.atto.app.toml` describe an app, and an app cannot be published.
+- `.atto.pkg.toml`, `.atto.cli.toml` and `.atto.daemon.toml` must have the name of the package, and its version if they give one. An archive has at most one of them.
+- Each of their `[dependencies]` has an exact version such as `1.4.2`. A range, or a path without a version, is refused.
+- The older `.ores.pkg.toml` is checked for its name only. What was published before these rules stays as it is.
+
+`shared/atto-published-manifests-v1.json` has the cases. zed-cli tests against a copy of it, so change both together.
+
 ### From the website
 
 `app.zpkg.net/publish` takes a file, a Git tag or an address, and follows the same rules (`registry-proxy/src/web-publish.js`). The accounts Worker passes the form on and cannot write packages itself.

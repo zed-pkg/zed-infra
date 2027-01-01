@@ -220,6 +220,20 @@ test("what zed pack made keeps its bytes, and its address becomes a second sourc
   assert.ok(isPacked(readArchive((await stored("5.1.0")).bytes)));
 });
 
+test("an app, or a library with a range, is not published from the website either", async () => {
+  const app = tarEntry("h/.atto.toml", '[package]\nname = "@acme.net.http"\n');
+  const library = (version) => tarEntry("h/.atto.pkg.toml", `[package]\nname = "@acme.net.http"\n[dependencies]\n"@acme.net.low" = "${version}"\n`);
+  const refused = await send("file", { file: tarGz(app), ...typed("6.1.0") });
+  assert.deepEqual([refused.status, refused.error], [422, "invalid_artifact"]);
+  assert.match(refused.detail, /an app cannot be published/);
+  assert.match((await send("file", { file: tarGz(library("^1.0.0")), ...typed("6.1.0") })).detail, /needs an exact version/);
+  assert.equal((await send("file", { file: tarGz(library("1.0.0")), ...typed("6.1.0") })).status, 201);
+
+  const code = `https://codeload.github.com/acme/http/tar.gz/${COMMIT}`;
+  answers.set(code, tarGz(app, tarEntry("h/.zpkg.toml", manifest("3.0.2"))));
+  assert.match((await send("tag", typed("3.0.2"))).detail, /an app cannot be published/);
+});
+
 test("an archive cannot pass for another package or be larger than it may", async () => {
   const other = tarGz(tarEntry(".atto.pkg.toml", '[package]\nname = "@other.net.http"\n'));
   assert.match((await send("file", { file: other, ...typed("6.0.0") })).detail, /name of another package/);
