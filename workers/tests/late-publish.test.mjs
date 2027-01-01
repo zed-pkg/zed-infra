@@ -220,3 +220,11 @@ test("of two changes to one version at once, the later one is refused", { timeou
   assert.deepEqual(await yank("ana", "1.0.0", false), [503, "version_busy"]);
   assert.deepEqual(await isYanked("1.0.0"), [true, true, true]);
 });
+
+test("repairing a withdrawn version keeps it withdrawn", { timeout: 60_000 }, async () => {
+  assert.deepEqual(await publish("ana", "1.0.0"), [201, undefined]);
+  assert.deepEqual(await yank("ana", "1.0.0", true), [200, undefined]);
+  await run("DELETE FROM versions WHERE org = ?", org);
+  assert.deepEqual(await publish("ana", "1.0.0"), [409, "version_already_published"]);
+  assert.deepEqual(await isYanked("1.0.0"), [true, true, true]);
+});
