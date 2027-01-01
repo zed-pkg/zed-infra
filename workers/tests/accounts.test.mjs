@@ -569,8 +569,8 @@ test("an operator makes a code, and its owner takes the name with it once", asyn
   const row = (slug) => db.prepare("SELECT o.verified_by, u.login FROM orgs o JOIN org_members m ON m.org = o.slug JOIN users u ON u.id = m.user_id WHERE o.slug = ?").bind(slug).all();
 
   // Only operators, and only soon after signing in.
-  assert.match((await view("/orgs", boss)).html, /href="\/codes"/);
-  assert.doesNotMatch((await view("/orgs", owner)).html, /href="\/codes"/);
+  assert.match((await view("/orgs?tab=code", boss)).html, /href="\/codes"/);
+  assert.doesNotMatch((await view("/orgs?tab=code", owner)).html, /href="\/codes"/);
   assert.equal((await view("/codes", owner)).status, 404);
   assert.deepEqual(await make("stripe", owner), { status: 404, code: undefined });
   assert.equal((await post("/codes/cancel", owner, { org: "stripe" })).status, 404);
@@ -1128,7 +1128,7 @@ test("Bitbucket and Hugging Face are ways to sign in too", async () => {
   assert.deepEqual(givenBack, [["huggingface", "hf"]]);
   assert.equal(await userOf("hf-4613"), await userOf("4610"));
   assert.match((await view("/account", cookie)).html, /bea-hf \(Hugging Face\)/);
-  assert.doesNotMatch((await view("/orgs", cookie)).html, /Show my Hugging Face/, "it proves no org name");
+  assert.doesNotMatch((await view("/orgs?tab=name", cookie)).html, /Show my Hugging Face/, "it proves no org name");
 });
 
 test("the browser remembers who signed in last, and shows them above the buttons", async () => {
@@ -1784,7 +1784,7 @@ test("the buttons to add and to show a service look like those to sign in", asyn
   const logo = '<svg [^>]+aria-hidden="true"><path d="[^"]+"/></svg>';
   const account = (await view("/account", cookie)).html;
   assert.match(account, new RegExp(`<ul class="buttons providers"><li><form [^>]+>[^]*?<button class="button">${logo}Add GitHub</button></form></li>`));
-  assert.match((await view("/orgs", cookie)).html, new RegExp(`<ul class="buttons providers"><li><a class="button" href="/show\\?with=github">${logo}Show my GitHub names</a></li>`));
+  assert.match((await view("/orgs?tab=name", cookie)).html, new RegExp(`<ul class="buttons providers"><li><a class="button" href="/show\\?with=github">${logo}Show my GitHub names</a></li>`));
 });
 
 test("a person adds a service with another address, from our page and soon after signing in", async () => {
@@ -2803,6 +2803,9 @@ test("a person claims an org, and withdraws and restores a version on the websit
   assert.match(org.html, /published <code>net.http@1.0.0<\/code>/);
   assert.match(org.html, /href="\/packages\/site-acme\/net\.http"/, "the org's page lists its packages");
   assert.match((await view("/", ann)).html, /@site-acme\.net\.http/);
+  // With an org and a package, the way to another org stays.
+  for (const path of ["/", "/publish"]) assert.match((await view(path, ann)).html, /<a class="button" href="\/orgs#new">Create new org<\/a>/, path);
+  assert.match((await view("/orgs", ann)).html, /<td>owner<\/td>.*<h2 id="new">Create new org<\/h2>/s);
 
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0" };
   const read = async () =>
@@ -2983,7 +2986,7 @@ test("a person publishes a file on the website", async () => {
   for (const from of ["file", "tag", "url"]) {
     assert.match((await view(`/publish?from=${from}`, ann)).html, new RegExp(`name="from" value="${from}"`));
   }
-  assert.match((await view("/publish", await signIn(9003, "site-new"))).html, /Claim one first/);
+  assert.match((await view("/publish", await signIn(9003, "site-new"))).html, /<a href="\/orgs">Claim an org<\/a>/);
   const send = async (fields) => {
     const form = new FormData();
     for (const [name, value] of Object.entries({ from: "file", org: "site-acme", project: "net", name: "web", version: "1.0.0", tag: "v1.0.0", repository: "https://github.com/site-acme/x", ...fields })) form.set(name, value);
@@ -3093,6 +3096,24 @@ test("every page has the mark, and its icon files load without signing in", asyn
     assert.equal(response.headers.get("content-type"), type);
     assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0, 4).toString("hex"), start, path);
   }
+});
+
+test("each way to claim an org has its own tab", async () => {
+  const cookie = await signIn(9090, "tab-fan");
+  const current = (html) => html.match(/<nav class="tabs".*?<\/nav>/)[0].match(/<a href="([^"]+)" aria-current="page">/)[1];
+  const only = { "/orgs": /What do you have\?/, "/orgs?tab=domain": /The domain is the only proof/, "/orgs?tab=name": /Show an account</, "/orgs?tab=code": /action="\/codes\/use"/ };
+  for (const path of Object.keys(only)) {
+    const { html } = await view(path, cookie);
+    assert.equal(current(html), path);
+    for (const [other, text] of Object.entries(only)) assert.equal(text.test(html), other === path, `${other} on ${path}`);
+    for (const [, tab] of html.matchAll(/href="\/orgs\?tab=(\w+)"/g)) assert.ok(`/orgs?tab=${tab}` in only, tab);
+  }
+  for (const tab of ["nothing", "constructor", "%22%3E%3Cimg"]) assert.equal(current((await view(`/orgs?tab=${tab}`, cookie)).html), "/orgs");
+
+  // What somebody has shown stands first, and leads on to the second proof.
+  await show("github", cookie);
+  const { html } = await view("/orgs", cookie);
+  assert.match(html, /Names you started to claim.*needs a domain of this name, or an account on a second host\. <a href="\/orgs\?tab=name">Continue<\/a>/s);
 });
 
 test("anybody can go from all packages to an org and its packages", async () => {
