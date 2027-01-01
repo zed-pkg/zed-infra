@@ -20,7 +20,7 @@ GITLAB_CLIENT_ID = "8d943583c773b62b6bc9c416fc4aa4ad8db8baf8706447ee751922f733a1
 GOOGLE_CLIENT_ID = ""
 ATLASSIAN_CLIENT_ID = "JUrKjP948TnANmiUMGQjfiR2uuU5WZnR"
 # Only to show who owns a workspace, not to sign in.
-BITBUCKET_CLIENT_ID = ""
+BITBUCKET_CLIENT_ID = "X8HyT4G8QJbzmjSwyU9C7LWcnvASJKZg"
 
 # Handing an organization to somebody else is off until zed tells people about a
 # new owner. "true" switches on the pages and the schedule below.
