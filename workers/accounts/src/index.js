@@ -35,7 +35,7 @@ import * as cli from "./cli.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
 import { checkCode, checkRecord, sendCode, showRecord } from "./domains.js";
-import { choosePrimary, enterEmailCode, sendEmailCode } from "./emails.js";
+import { confirmChange, startChange } from "./emails.js";
 import {
   newTokenPage,
   notClaimedPage,
@@ -152,9 +152,8 @@ const SIGNED_IN = {
   "POST /account/avatar": withForm(pickAvatar),
   "GET /account/username": username,
   "POST /account/username": withForm(pickUsername),
-  "POST /account/emails": withForm(sendEmailCode),
-  "POST /account/emails/code": withForm(enterEmailCode),
-  "POST /account/emails/primary": withForm(choosePrimary),
+  "POST /account/emails": withForm(startChange),
+  "POST /account/emails/confirm": withForm(confirmChange),
   "POST /cli/allow": withForm(cli.allow),
   "POST /cli/refuse": withForm(cli.refuse),
   "POST /account/passkeys": withForm(startPasskey),
