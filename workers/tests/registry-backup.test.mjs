@@ -41,7 +41,8 @@ before(async () => {
   bucket = await mf.getR2Bucket("BACKUPS");
   await migrate(db);
   const run = (sql, ...values) => db.prepare(sql).bind(...values).run();
-  await run("INSERT INTO users VALUES ('u1', 'o''brien', 1, NULL, 7)");
+  await run("INSERT INTO users (id, login, created_at, disabled_at, avatar) VALUES ('u1', 'o''brien', 1, NULL, 7)");
+  await run("INSERT INTO usernames VALUES ('obrien', 'o-brien', 'u1', 1)");
   await run("INSERT INTO identities VALUES ('github', '7', 'u1', 'o''brien', 'address-hash', 1)");
   await run("INSERT INTO identity_emails VALUES ('github', '7', 'o''brien@x.test', 1)");
   await run("INSERT INTO sessions VALUES ('session-hash', 'u1', 1, 2, 1)");
@@ -74,7 +75,7 @@ test("every table is copied, apart from sessions, proofs, counted uploads, unfin
   const { results } = await db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf_%' ESCAPE '\\'")
     .all();
-  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "domain_codes", "package_vectors", "reserved_orgs", "sessions", "signups", "uploads"].sort());
+  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "domain_codes", "email_codes", "package_vectors", "reserved_orgs", "sessions", "signups", "uploads", "version_scans"].sort());
 });
 
 test("a backup restores into an empty database", async () => {

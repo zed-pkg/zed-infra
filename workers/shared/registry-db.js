@@ -7,7 +7,7 @@
  */
 
 import { isOtherRegistryName } from "./native-registry-catalog.js";
-import { collisionKey, isDomainOrg, isOrg, reversed, splitPackageSegment } from "./package-segment.js";
+import { collisionKey, isDomainOrg, isOrg, reversed, splitPackageSegment, usernameKey } from "./package-segment.js";
 import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
@@ -40,7 +40,7 @@ export const TOKEN_SCOPES = ["upload", "yank", "claim", "read"];
  * `isOtherRegistryName`, domain endings in `TOP_LEVEL_DOMAINS`, and well-known
  * companies in the table `reserved_orgs`.
  */
-const RESERVED_ORGS = new Set([
+export const RESERVED_ORGS = new Set([
   "admin", "alloc", "api", "atto", "atto-lang", "attolang", "cargo", "core", "crates", "crates-io",
   "go", "maven", "npm", "nuget", "official", "ores", "pip", "pypi", "root", "rubygems", "std",
   "support", "system", "zed", "zed-pkg", "zpkg", "zpkg-net",
@@ -118,7 +118,7 @@ export async function accountsFor(db, person) {
   const emails = verifiedEmails(person);
   const { results } = await db
     .prepare(
-      `SELECT u.id, u.login, u.avatar, u.created_at, u.disabled_at,
+      `SELECT u.id, coalesce(u.username, u.login) AS login, u.username, u.avatar, u.created_at, u.disabled_at,
          EXISTS (SELECT 1 FROM identities WHERE user_id = u.id AND provider = ?1 AND subject = ?2) AS own
        FROM users u WHERE u.id IN (
          SELECT user_id FROM identities WHERE provider = ?1 AND subject = ?2 UNION ${withEmail("?3", "?4")})
@@ -197,20 +197,25 @@ export async function openAccount(db, person, userId, now = unixNow()) {
   return { userId };
 }
 
-/** A new account, also for somebody who has one already. */
-export async function createAccount(db, person, now = unixNow()) {
+/** A new account, also for somebody who has one already. `username` has passed `usernameRefusal`, and is checked again here. */
+export async function createAccount(db, person, username = null, now = unixNow()) {
   const { provider, subject, login } = person;
   const { accounts, disabled } = await accountsFor(db, person);
   if (disabled) return { error: "disabled" };
   const id = crypto.randomUUID();
+  const key = username && usernameKey(username);
   const [created] = await db.batch([
     // Two clicks at the same time create one account, and two services at the same time keep to the limits.
     db
       .prepare(
-        `INSERT INTO users (id, login, created_at) SELECT ?5, ?6, ?7
-         WHERE (SELECT count(*) FROM identities WHERE provider = ?1 AND subject = ?2) = ?8 AND ${HAS_ROOM}`,
+        `INSERT INTO users (id, login, created_at, username) SELECT ?5, ?6, ?7, ?9
+         WHERE (SELECT count(*) FROM identities WHERE provider = ?1 AND subject = ?2) = ?8 AND ${HAS_ROOM}
+           AND NOT EXISTS (SELECT 1 FROM usernames WHERE collision_key = ?10)`,
       )
-      .bind(...(await roomFor(person, null)), id, login, now, accounts.filter(({ own }) => own).length),
+      .bind(...(await roomFor(person, null)), id, login, now, accounts.filter(({ own }) => own).length, username, key),
+    db
+      .prepare("INSERT INTO usernames (collision_key, username, user_id, since) SELECT ?2, username, id, created_at FROM users WHERE id = ?1 AND username IS NOT NULL")
+      .bind(id, key),
     db
       .prepare(
         `INSERT INTO identities (provider, subject, user_id, login, added_at)
@@ -401,7 +406,7 @@ export async function sessionUser(db, secret, now = unixNow()) {
   if (!secret) return null;
   return db
     .prepare(
-      `SELECT u.id, u.login, u.avatar FROM sessions s JOIN users u ON u.id = s.user_id
+      `SELECT u.id, coalesce(u.username, u.login) AS login, u.username, u.username_changed_at, u.avatar FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_sha256 = ? AND s.expires_at > ? AND s.second_factor = 1 AND u.disabled_at IS NULL`,
     )
     .bind(await sha256Text(secret), now)
@@ -826,19 +831,20 @@ export async function listChanges(db, after, limit) {
 
 /** Packages with at least one version, newest first, optionally matching `query`. */
 export async function searchPackages(db, query, limit, offset = 0) {
-  const pattern = `%${query.replace(/^@/, "").replace(/[\\%_]/g, "\\$&")}%`;
-  const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0)
-    AND (p.org || '/' || p.name LIKE ?1 ESCAPE '\\' OR p.org || '.' || p.name LIKE ?1 ESCAPE '\\' OR p.description LIKE ?1 ESCAPE '\\')`;
+  // Not LIKE: D1 refuses a pattern of more than 50 bytes, and a question is often longer.
+  const wanted = query.replace(/^@/, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL)
+    AND (instr(p.org || '/' || p.name, ?1) > 0 OR instr(p.org || '.' || p.name, ?1) > 0 OR instr(lower(p.description), ?1) > 0)`;
   const [items, total] = await db.batch([
     db
       .prepare(
         `SELECT p.org, p.name, p.description,
            (SELECT v.version FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0
-            ORDER BY v.received_at DESC, v.rowid DESC LIMIT 1) AS latest
+              AND v.removed_at IS NULL ORDER BY v.received_at DESC, v.rowid DESC LIMIT 1) AS latest
          FROM packages p WHERE ${where} ORDER BY p.updated_at DESC, p.org, p.name LIMIT ?2 OFFSET ?3`,
       )
-      .bind(pattern, limit, offset),
-    db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(pattern),
+      .bind(wanted, limit, offset),
+    db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(wanted),
   ]);
   const shown = items.results.filter((row) => !isOtherRegistryName(row.org));
   return {
@@ -936,6 +942,15 @@ export async function publicPackage(db, org, name) {
   return versions.results.length ? { ...found.results[0], versions: versions.results } : null;
 }
 
+/** Where the archive of a version is, or null unless anybody can install it. */
+export async function publicVersion(db, org, name, version) {
+  if (isOtherRegistryName(org)) return null;
+  return db
+    .prepare("SELECT sha256, size FROM versions WHERE org = ? AND name = ? AND version = ? AND yanked = 0 AND removed_at IS NULL")
+    .bind(org, name, version)
+    .first();
+}
+
 /** One package with its last 200 versions, or null unless this person belongs to its org. */
 export async function packageOfUser(db, userId, org, name) {
   const [found, versions] = await db.batch([
@@ -947,7 +962,7 @@ export async function packageOfUser(db, userId, org, name) {
       .bind(userId, org, name),
     db
       .prepare(
-        `SELECT v.version, v.size, v.received_at, v.yanked, u.login AS publisher
+        `SELECT v.version, v.size, v.received_at, v.yanked, coalesce(u.username, u.login) AS publisher
          FROM versions v JOIN org_members m ON m.org = v.org LEFT JOIN users u ON u.id = v.published_by
          WHERE m.user_id = ? AND v.org = ? AND v.name = ? AND v.removed_at IS NULL
          ORDER BY v.received_at DESC, v.rowid DESC LIMIT 200`,
@@ -964,13 +979,13 @@ export async function orgOfUser(db, userId, org, offset = 0) {
     db.prepare(`SELECT slug, id, verified_by FROM orgs WHERE slug = ?1 AND ${belongs}`).bind(org, userId),
     db
       .prepare(
-        `SELECT u.login, m.role FROM org_members m JOIN users u ON u.id = m.user_id
-         WHERE m.org = ?1 AND ${belongs} ORDER BY m.role, u.login`,
+        `SELECT coalesce(u.username, u.login) AS login, m.role FROM org_members m JOIN users u ON u.id = m.user_id
+         WHERE m.org = ?1 AND ${belongs} ORDER BY m.role, 1`,
       )
       .bind(org, userId),
     db
       .prepare(
-        `SELECT a.at, a.action, a.subject, coalesce(u.login, a.actor) AS actor
+        `SELECT a.at, a.action, a.subject, coalesce(u.username, u.login, a.actor) AS actor
          FROM audit_log a LEFT JOIN users u ON u.id = a.actor
          WHERE a.org = ?1 AND ${belongs} ORDER BY a.seq DESC LIMIT 50`,
       )

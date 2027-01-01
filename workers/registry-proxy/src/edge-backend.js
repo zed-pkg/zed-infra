@@ -4,6 +4,7 @@
  */
 
 import { authenticate, handleEdgePublish, handleEdgeYank, refuseScope } from "../../shared/edge-publish.js";
+import { nearInMeaning, packagesAt } from "../../shared/catalogue-search.js";
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { jsonResponse, parseRegistryPath } from "../../shared/github-fallback.js";
 import { publicNativeHostFromOrg } from "../../shared/native-public.js";
@@ -128,9 +129,20 @@ async function list(request, env, url) {
   const limit = boundedInteger(url.searchParams.get("limit"), 50, 1, 100);
   const offset = boundedInteger(url.searchParams.get("offset"), 0, 0, 100000);
   const { items, total } = await searchPackages(env.DB, query, limit, offset);
-  const body = url.pathname === "/v1/search" ? { query, items } : { items, total };
+  const isSearch = url.pathname === "/v1/search";
+  // After all that match the text, so that a search for a name stays what it was.
+  const more = isSearch && offset === 0 && items.length < limit ? await closeInMeaning(env, query, items) : [];
+  const body = isSearch ? { query, items: [...items, ...more].slice(0, limit) } : { items, total };
   const response = jsonResponse(body, 200, { source: "edge-d1" });
   return request.method === "HEAD" ? new Response(null, response) : response;
+}
+
+/** Packages that do what `query` says, without those in `items`. Empty when that search is down. */
+async function closeInMeaning(env, query, items) {
+  const near = await nearInMeaning(env, query);
+  const keyOf = ({ org, project, name }) => `${org}/${project ? `${project}.` : ""}${name}`;
+  const known = new Set(items.map(keyOf));
+  return packagesAt(env.DB, (near ?? []).filter((ref) => !known.has(keyOf(ref))));
 }
 
 /** Every published version in the order it arrived, for those who keep copies. */

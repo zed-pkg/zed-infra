@@ -12,6 +12,7 @@
  *
  * The cookie says which one it was, and holds what only this browser knows.
  *
+ * Every new account gets a username at /signup.
  * The first two end at /verify (second-factor.js). Only a code from the
  * person's authenticator app creates an account or starts a session.
  */
@@ -32,10 +33,13 @@ import {
   verifiedEmails,
 } from "../../shared/registry-db.js";
 import { authenticatorOf } from "../../shared/second-factor.js";
+import { cleanUsername, nextChange, setUsername, suggestUsername, usernameRefusal } from "../../shared/usernames.js";
+import { primaryEmail } from "../../shared/account-emails.js";
 import { AVATARS } from "./avatar.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
+import { canMail } from "./emails.js";
 import { whoCookie } from "./last-sign-in.js";
-import { accountPage, choosePage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
+import { accountPage, choosePage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage, usernamePage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providerName, providersFor } from "./providers.js";
 import { clearSignup, expired, keptSignup, LIMITS, limitText, refuse, secondStep, TARGETS } from "./second-factor.js";
 
@@ -79,20 +83,33 @@ export async function signup({ request, env, url, user }) {
     return redirect(href, cookies);
   }
   const other = url.searchParams.has("other");
-  if (user && !other) return redirect("/");
   const kept = other ? null : await keptSignup(request, env);
-  if (kept) return createAccountPage(kept.person, providerName(kept.person.provider));
+  if (kept) return newAccount(env, kept, { error: url.searchParams.has("taken") ? "username_taken" : undefined });
+  if (user && !other) return redirect("/");
   return signUpPage(providersFor(env, "person"), to);
 }
 
-/** The person agreed to an account. It is created once they have an authenticator app. */
-export async function createAccount({ request, env }) {
+/** The page that creates an account, for somebody whom a service has just named. */
+async function newAccount(env, { person }, { typed, error } = {}) {
+  const found = await findPerson(env.DB, person);
+  const limit = found.error ? found : await accountLimit(env.DB, person);
+  if (limit) return refuse(limit, person);
+  const username = typed ?? (await suggestUsername(env.DB, null, person.login));
+  return createAccountPage(person, providerName(person.provider), { username, error, another: found.accounts.length > 0 });
+}
+
+/** The person agreed to an account and picked its username. It is created once they have an authenticator app. */
+export async function createAccount({ request, env, form }) {
   const kept = await keptSignup(request, env);
   if (!kept) return expired();
   const { accounts, error } = await findPerson(env.DB, kept.person);
   if (error) return refuse({ error }, kept.person);
   // They got an account in the meantime.
-  return accounts.length > 0 ? redirect("/choose") : secondStep(env, kept, accounts, "new");
+  if (accounts.length > 0 && form?.get("another") !== "yes") return redirect("/choose");
+  const username = cleanUsername(form?.get("username"));
+  const refused = await usernameRefusal(env.DB, null, username);
+  if (refused) return newAccount(env, kept, { typed: username, error: refused });
+  return secondStep(env, kept, accounts, "new", username);
 }
 
 /** Which account to sign in to. Everybody confirms it, also with only one. */
@@ -114,7 +131,11 @@ export async function chosen({ request, env, form }) {
   const { accounts, error } = await findPerson(env.DB, kept.person);
   if (error) return refuse({ error }, kept.person);
   const id = form?.get("account") ?? "";
-  if (id !== "new" && !accounts.some((account) => account.id === id)) return redirect("/choose");
+  if (id === "new") {
+    const limit = await accountLimit(env.DB, kept.person);
+    return limit ? refuse(limit, kept.person) : redirect("/signup");
+  }
+  if (!accounts.some((account) => account.id === id)) return redirect("/choose");
   return secondStep(env, kept, accounts, id);
 }
 
@@ -144,8 +165,12 @@ export async function connect({ env, form, user, recent }) {
 export async function account({ env, url, user }) {
   const from = Number(url.searchParams.get("pictures") ?? 0);
   const first = Number.isInteger(from) && from >= 0 && from < AVATARS ? from : 0;
-  const [identities, authenticator] = await Promise.all([identitiesOf(env.DB, user.id), authenticatorOf(env.DB, user.id)]);
-  return accountPage(user, identities, providersFor(env, "person"), first, authenticator);
+  const [identities, authenticator, primary] = await Promise.all([
+    identitiesOf(env.DB, user.id),
+    authenticatorOf(env.DB, user.id),
+    primaryEmail(env.DB, user.id),
+  ]);
+  return accountPage(user, identities, providersFor(env, "person"), { firstAvatar: first, authenticator, primary, canMail: canMail(env) });
 }
 
 export async function pickAvatar({ env, form, user }) {
@@ -153,6 +178,19 @@ export async function pickAvatar({ env, form, user }) {
   if (!/^\d{1,3}$/.test(picked) || Number(picked) >= AVATARS) return problem("Nothing was changed", "There is no such picture.", "/account", user);
   await setAvatar(env.DB, user.id, Number(picked));
   return redirect("/account");
+}
+
+/** Pick or change the username. `to` is where a sign-in was leading. */
+export async function username({ env, url, user }) {
+  const suggested = user.username ?? (await suggestUsername(env.DB, user.id, user.login));
+  return usernamePage(user, { username: suggested, to: targetOf(url), until: nextChange(user) });
+}
+
+export async function pickUsername({ env, form, user }) {
+  const [typed, to] = [cleanUsername(form?.get("username")), form?.get("to") ?? ""];
+  const error = await setUsername(env.DB, user.id, typed);
+  if (error) return usernamePage(user, { username: typed, to, until: nextChange(user), error });
+  return redirect(Object.hasOwn(TARGETS, to) ? TARGETS[to] : user.username ? "/account" : "/");
 }
 
 export async function logout({ request, env }) {
@@ -176,7 +214,7 @@ export async function callback({ request, env, url, user }) {
     if (!person) return unconfirmed(provider);
     return mode === "connect"
       ? await finishConnect(env, user, provider, person)
-      : await finishSignIn(env, person, to, mode === "sign-up");
+      : await finishSignIn(env, person, to);
   } finally {
     // We never use this access again, so nobody else should be able to. It is no error if this fails.
     await provider.giveBack?.(env, token, mode === "show");
@@ -186,13 +224,11 @@ export async function callback({ request, env, url, user }) {
 const stop = (title, html, status) => page(title, html, { status, cookies: [clearLogin, clearSignup] });
 const unconfirmed = ({ name }) => stop(`${name} did not confirm the sign-in`, '<p>Nothing was changed. <a href="/">Start again</a>.</p>', 502);
 
-async function finishSignIn(env, person, to, isSignUp) {
+async function finishSignIn(env, person, to) {
   const { accounts, error } = await findPerson(env.DB, person);
   if (error) return refuse({ error }, person, [clearLogin]);
-  const kept = { person, to, secret: await keepSignup(env.DB, person) };
-  const cookies = [clearLogin, whoCookie(person)];
-  if (isSignUp && accounts.length === 0) return secondStep(env, kept, accounts, "new", cookies);
-  return redirect(accounts.length > 0 ? "/choose" : "/signup", [...cookies, cookie(SIGNUP_COOKIE, `${kept.secret}.${to}`, SIGNUP_SECONDS)]);
+  const secret = await keepSignup(env.DB, person);
+  return redirect(accounts.length > 0 ? "/choose" : "/signup", [clearLogin, whoCookie(person), cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS)]);
 }
 
 async function finishShow(env, user, provider, key, token, to) {
