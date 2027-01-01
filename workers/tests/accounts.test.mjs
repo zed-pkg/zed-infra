@@ -489,7 +489,7 @@ test("reserved names, other spellings and orgs with older packages cannot be cla
     ["before_accounts", 409, "org_has_packages"],
     ["legacy-co", 409, "org_taken"],
     ["my-co", 409, "org_taken"],
-    ["has.dot", 422, "invalid_org"],
+    ["has_a.dot", 422, "invalid_org"],
     ["UPPER", 422, "invalid_org"],
   ]) {
     assert.deepEqual(await status(claim(token, slug)), [code, error], slug);
@@ -777,7 +777,7 @@ test("a domain is proved by a TXT record that is made for this person", async ()
   const check = (domain = "dora-co.org") => post("/domains", cookie, { domain });
   const host = "_zpkg.dora-co.org";
   const record = (data, more = {}) => ({ name: host, type: 16, data, ...more });
-  const has = async () => (await db.prepare("SELECT count(*) AS n FROM account_proofs WHERE subject = 'dora-co.org'").first()).n === 1;
+  const has = async () => (await db.prepare("SELECT count(*) AS n FROM account_proofs WHERE subject = 'dora-co.org' AND provider = 'dns'").first()).n === 1;
   for (const [records, why] of [
     [undefined, /not there yet/],
     ["down", /did not answer/],
@@ -807,7 +807,7 @@ test("a domain is proved by a code that is mailed to its administrator", async (
   const mails = async () => (await call("mail", "https://mail.test/")).json();
   const send = async (mailbox, domain = "mia-co.org", who = cookie) => (await post("/domains/mail", who, { domain, mailbox })).text();
   const use = async (code, domain = "mia-co.org", who = cookie) => post("/domains/code", who, { domain, code });
-  const proofs = async () => (await db.prepare("SELECT subject, account FROM account_proofs WHERE subject LIKE 'mia-%'").all()).results;
+  const proofs = async () => (await db.prepare("SELECT subject, account FROM account_proofs WHERE subject LIKE 'mia-%' AND provider = 'dns'").all()).results;
 
   assert.match((await view("/domains?domain=mia-co.org", cookie)).html, /<option value="admin">admin@mia-co\.org/);
   for (const mailbox of ["mia", "", "admin@evil.test,admin", "Admin"]) assert.match(await send(mailbox), /Choose one of the addresses/);
@@ -846,6 +846,70 @@ test("a domain is proved by a code that is mailed to its administrator", async (
   assert.match(await send("admin"), /We sent a code/);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM domain_codes").first()).n, 1, "old rows are deleted");
   await mails();
+});
+
+test("the owner of a domain can claim it without anything else, and publish", async () => {
+  const cookie = await signIn(548, "dom");
+  const token = await tokenFor(cookie);
+  const add = (rows) =>
+    db
+      .prepare(
+        `INSERT INTO account_proofs (user_id, provider, subject, account, expires_at)
+         SELECT users.id, p.value ->> 0, p.value ->> 1, p.value ->> 2, unixepoch() + 60 FROM users, json_each(?) p WHERE login = 'dom'`,
+      )
+      .bind(JSON.stringify(rows))
+      .run();
+  const refused = async (org, error, code = 403) => assert.deepEqual(await status(claimOnly(token, org)), [code, error], org);
+
+  // On some hosts an account can be called like a domain. That proves nothing about the domain.
+  await add([["gitlab", "g1", "com.dom-co"], ["bitbucket", "b1", "com.dom-co"], ["github", "h1", "com.dom-co"]]);
+  await refused("com.dom-co", "domain_unproven");
+  await proveDomain("dom", "dom-co");
+  await refused("org.dom-co", "domain_unproven");
+  await db.prepare("DELETE FROM account_proofs WHERE account = 'com.dom-co'").run();
+
+  const show = async (domain) => {
+    const { html } = await view(`/domains?domain=${domain}`, cookie);
+    txt.set(`_zpkg.${domain}`, [{ name: `_zpkg.${domain}`, type: 16, data: `"${html.match(/zpkg-verify=[0-9a-f]{40}/)[0]}"` }]);
+    assert.equal((await post("/domains", cookie, { domain })).headers.get("location"), "/orgs");
+  };
+  await show("dom-co.com");
+  const { html } = await view("/orgs", cookie);
+  assert.match(html, /Claim com\.dom-co<\/button>/);
+  assert.doesNotMatch(html, /Claim @dom-co/, "one domain is not enough for the short name");
+  await refused("dom-co", "org_unproven");
+  for (const org of ["com.dom-co.sub", "com.dom-other", "net.dom-co"]) await refused(org, "domain_unproven");
+  for (const org of ["com.gitlab.dom", "com.dom_co", "com..dom", "@com.dom-co"]) await refused(org, "invalid_org", 422);
+
+  assert.equal((await post("/orgs", cookie, { org: "com.dom-co" })).headers.get("location"), "/orgs/com.dom-co");
+  assert.equal((await db.prepare("SELECT verified_by FROM orgs WHERE slug = 'com.dom-co'").first()).verified_by, "dns:dom-co.com");
+  const page = await view("/orgs/com.dom-co", cookie);
+  assert.match(page.html, /proved with the domain dom-co\.com/);
+  assert.match(page.html, /<h1>com\.dom-co<\/h1>/);
+
+  controlFiles.set("/dom/x", `zpkg-verify=${(await db.prepare("SELECT id FROM orgs WHERE slug = 'com.dom-co'").first()).id}`);
+  assert.equal((await publish(token, "com.dom-co", "net.http", "1.0.0", undefined, "https://github.com/dom/x")).status, 201);
+  const found = await (await call("registry", `${REGISTRY}/v1/packages/com.dom-co/net.http/versions/1.0.0`)).json();
+  assert.deepEqual([found.org, found.project, found.name], ["com.dom-co", "net", "http"]);
+  assert.equal((await (await call("registry", `${REGISTRY}/v1/packages/com.dom-co/net.http`)).json()).org, "com.dom-co");
+  for (const query of ["com.dom-co.net.http", "com.dom-co/net"]) {
+    assert.match((await view(`/packages?q=${query}`)).html, /href="\/packages\/com\.dom-co\/net\.http"><code>com\.dom-co\.net\.http</, query);
+  }
+  assert.match((await view("/packages/com.dom-co/net.http")).html, /<h1>com\.dom-co\.net\.http<\/h1>/);
+
+  // A reserved or taken short name says nothing about the domain.
+  await show("stripe.dev");
+  assert.equal((await claimOnly(token, "dev.stripe")).status, 201);
+  // But who had a name before it became a domain ending keeps everything under it.
+  await db.prepare("INSERT INTO orgs (slug, collision_key, created_at, id) VALUES ('app', 'app', 1, 'before-the-ending')").run();
+  await show("dom-co.app");
+  await refused("app.dom-co", "ending_taken", 409);
+  await db.prepare("DELETE FROM orgs WHERE id = 'before-the-ending'").run();
+
+  // Another person cannot use this proof, and an old one does not count.
+  assert.deepEqual(await status(claimOnly(await tokenFor(await signIn(549, "not-dom")), "app.dom-co")), [403, "domain_unproven"]);
+  await db.prepare("UPDATE account_proofs SET expires_at = unixepoch() WHERE provider = 'domain'").run();
+  await refused("app.dom-co", "domain_unproven");
 });
 
 test("without a sender address no mail is offered or sent", async () => {
@@ -1162,8 +1226,9 @@ test("somebody with several accounts chooses one, and sees what belongs to each"
   const { signup, html, ids } = await offered("/login?with=github&to=account");
   const [homeId, workId] = [await userIdOf("Home (Google)"), await userIdOf("work (GitLab)")];
   assert.deepEqual(ids.toSorted(), [homeId, workId, "new"].toSorted());
-  assert.match(html, /Home \(Google\)<\/strong>\s*<p>Organizations: @home-org \(owner\)<\/p>\s*<p>Packages: @home-org\.net\.http<\/p>/);
-  assert.match(html, /work \(GitLab\)<\/strong>\s*<p>Organizations: none<\/p>\s*<p>Packages: none<\/p>/);
+  assert.match(html, /GitHub as <strong>both<\/strong>, with these verified email addresses:<\/p><ul><li><strong>home@x\.test<\/strong><\/li><li><strong>work@y\.test<\/strong><\/li><\/ul>/);
+  assert.match(html, /Home \(Google\)<\/strong>\s*<p>Emails:<\/p><ul><li><strong>home@x\.test<\/strong> <span class="note">Google<\/span><\/li><\/ul>\s*<p>Organizations: @home-org \(owner\)<\/p>\s*<p>Packages: @home-org\.net\.http<\/p>/);
+  assert.match(html, /work \(GitLab\)<\/strong>\s*<p>Emails:<\/p><ul><li><strong>work@y\.test<\/strong> <span class="note">GitLab<\/span><\/li><\/ul>\s*<p>Organizations: none<\/p>\s*<p>Packages: none<\/p>/);
   assert.equal(html.match(/<svg class="avatar"/g).length, 2);
 
   // Only what was offered, only from our page, and only once.
@@ -1259,7 +1324,7 @@ test("nothing opens an account without its code, and no code works twice", async
   // Somebody else controls the address at another service.
   claims.google = { sub: "g-7010", name: "Thief", email: "guarded@x.test", email_verified: true };
   const { signup: thief, html: choice } = await offered("/login?with=google");
-  assert.match(choice, /Google as <strong>Thief \(Google\)<\/strong> with guarded@x\.test/);
+  assert.match(choice, /Google as <strong>Thief \(Google\)<\/strong>, with these verified email addresses:<\/p><ul><li><strong>guarded@x\.test<\/strong><\/li><\/ul>/);
   assert.match(choice, /<svg class="avatar"[^]*<strong>guarded<\/strong>/);
   assert.equal((await view("/verify", thief)).headers.get("location"), "/choose", "no account is chosen yet");
   await post("/choose", thief, { account: await userIdOf("guarded") });
@@ -1383,14 +1448,43 @@ test("an address that is known only as a hash still finds its account, and is sh
     db.prepare("DELETE FROM identity_emails WHERE subject = '597'"),
     db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = '597'").bind(createHash("sha256").update("hashed@x.test").digest("hex")),
   ]);
-  assert.match((await view("/account", cookie)).html, /Primary email: not known[^]*We do not know your address at GitHub yet/);
+  const unknown = /Primary email: not known[^]*We have no verified email address from GitHub\./;
+  assert.match((await view("/account", cookie)).html, unknown);
+  // From before hashes were kept.
+  await db.prepare("UPDATE identities SET email_sha256 = NULL WHERE subject = '597'").run();
+  assert.match((await view("/account", cookie)).html, unknown);
+  await db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = '597'").bind(createHash("sha256").update("hashed@x.test").digest("hex")).run();
   claims.atlassian = { account_id: "5f:597", name: "Evil", email: "hashed@x.test" };
   assert.equal((await signInWith("atlassian")).status, 409);
   claims.google = { sub: "g-597", name: "Hashed", email: "Hashed@x.test", email_verified: true };
   const { cookie: same } = await signInWith("google");
   assert.match((await view("/account", same)).html, /Sign out hashed<[^]*Primary email: <strong>hashed@x\.test/);
   await signIn(597, "hashed", { email: "hashed@x.test" });
-  assert.doesNotMatch((await view("/account", cookie)).html, /We do not know your address/);
+  assert.doesNotMatch((await view("/account", cookie)).html, /no verified email address/);
+});
+
+test("the choice shows the addresses of old sign-ins too, but none that this person has not shown", async () => {
+  const old = (subject, email) =>
+    db.batch([
+      db.prepare("DELETE FROM identity_emails WHERE subject = ?").bind(subject),
+      db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = ?").bind(email && createHash("sha256").update(email).digest("hex"), subject),
+    ]);
+  const card = (html, name) => html.match(new RegExp(`<strong>${name}</strong>\\s*<p>Emails:</p><ul>(.*?)</ul>`))[1].split("</li>").slice(0, -1).map((item) => item.replace(/<[^>]+>/g, ""));
+  // One account from before any address was kept, and one from when we kept a hash.
+  await signIn(601, "oldest", { email: "oldest@x.test", more: [] });
+  await old("601", null);
+  claims.google = { sub: "g-601", name: "Older", email: "older@y.test", email_verified: true };
+  await signInWith("google");
+  await old("g-601", "older@y.test");
+  // The second one also has a sign-in whose address this person does not show now.
+  await db.prepare("INSERT INTO identities (provider, subject, user_id, login, email_sha256, added_at) VALUES ('gitlab', '601', ?, 'older', ?, 9e9)")
+    .bind(await userIdOf("Older (Google)"), createHash("sha256").update("secret@z.test").digest("hex")).run();
+
+  profile = { id: 601, login: "oldest", email: "oldest@x.test", more: ["older@y.test"] };
+  const { html } = await offered("/login?with=github");
+  assert.deepEqual(card(html, "oldest"), ["oldest@x.test GitHub", "older@y.test GitHub"]);
+  assert.deepEqual(card(html, "Older \\(Google\\)"), ["older@y.test Google", "none known from GitLab"]);
+  assert.doesNotMatch(html, /secret@/);
 });
 
 test("every account has a picture, and its holder picks another", async () => {

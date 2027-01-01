@@ -1,7 +1,7 @@
 /** The HTML of app.zpkg.net. The only script is the one in last-sign-in.js. */
 
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
-import { collisionKey } from "../../shared/package-segment.js";
+import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
 import { icon } from "./icons.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { notices } from "./transfer-pages.js";
@@ -55,7 +55,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}.qr{width:15rem;max-width:100%}.qr svg{display:block}.code{font-size:1.4rem;letter-spacing:.2em;width:9em}
 .providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
 .providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}.providers .used{border-width:2px;font-weight:600}
-.who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p{margin:.2rem 0}
+.who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
 </style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script></html>`,
@@ -131,31 +131,40 @@ export function continuePage(user, name, href, cookies) {
   );
 }
 
-/** Which account to sign in to. `accounts` are from `describeAccounts`. */
-export function choosePage({ login, email, emailVerified }, service, accounts, canCreate) {
+/** Which account to sign in to. `emails` are those of the sign-in, and `accounts` are from `describeAccounts`. */
+export function choosePage({ login }, emails, service, accounts, canCreate) {
   const several = (items, total, one) =>
     items.length ? `${items.map(one).join(", ")}${total > items.length ? ` and ${total - items.length} more` : ""}` : "none";
   const cards = accounts.map(
     (account) => `<div class="card person">${avatar(account, 56)}<div><strong>${escape(account.login)}</strong>
-      <p>Organizations: ${several(account.orgs, account.orgs.length, ({ org, role }) => `@${escape(org)} (${escape(role)})`)}</p>
-      <p>Packages: ${several(account.packages, account.packages[0]?.total ?? 0, ({ org, name }) => escape(`@${org}.${name}`))}</p>
+      <p>Emails:</p><ul>${emailItems(account.identities)}</ul>
+      <p>Organizations: ${several(account.orgs, account.orgs.length, ({ org, role }) => `${escape(orgName(org))} (${escape(role)})`)}</p>
+      <p>Packages: ${several(account.packages, account.packages[0]?.total ?? 0, ({ org, name }) => escape(packageName(org, name)))}</p>
       <p class="note">Since ${day(account.created_at)}</p>
       <form method="post" action="/choose">${hidden({ account: account.id })}<button>Use this account</button></form></div></div>`,
   );
   return page(
     "Choose an account",
-    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>${email && emailVerified ? ` with ${escape(email)}` : ""}.
-       ${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."} Next we ask for a code from your authenticator app.</p>
+    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>${
+       emails.length ? `, with these verified email addresses:</p><ul>${emails.map((email) => `<li><strong>${escape(email)}</strong></li>`).join("")}</ul>` : ", without a verified email address.</p>"
+     }
+     <p>${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."} Next we ask for a code from your authenticator app.</p>
      ${cards.join("")}
      ${canCreate ? `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>` : ""}
      <p>Not the one you are looking for? <a href="/login">Use another service</a>.</p>`,
   );
 }
 
+/** The addresses of an account, and the services that gave us none. */
+function emailItems(identities) {
+  const silent = new Set(identities.filter(({ emails }) => emails.length === 0).map(({ provider }) => providerName(provider)));
+  return [...addressesOf(identities), ...[...silent].map((name) => `<span class="note">none known from ${escape(name)}</span>`)].map((one) => `<li>${one}</li>`).join("");
+}
+
 /** Each address once, the main one of the oldest sign-in first, with the services that know it. */
 function addressesOf(identities) {
   const found = new Map();
-  const all = identities.flatMap(({ provider, emails }) => (emails ?? []).map((email) => ({ ...email, provider })));
+  const all = identities.flatMap(({ provider, emails }) => emails.map((email) => ({ ...email, provider })));
   for (const { email, provider } of [...all.filter(({ main }) => main), ...all.filter(({ main }) => !main)]) {
     found.set(email, (found.get(email) ?? new Set()).add(providerName(provider)));
   }
@@ -164,7 +173,7 @@ function addressesOf(identities) {
 
 export function accountPage(user, identities, providers, firstAvatar, authenticator) {
   const [primary, ...others] = addressesOf(identities);
-  const unseen = identities.filter(({ emails }) => emails === null).map(({ provider }) => providerName(provider));
+  const unseen = identities.filter(({ emails }) => emails.length === 0).map(({ provider }) => providerName(provider));
   const rows = identities.map(
     (row) => `<tr><td>${escape(providerName(row.provider))}</td><td>${escape(row.login)}</td>
       <td>${row.added_at === null ? "" : day(row.added_at)}</td></tr>`,
@@ -176,7 +185,7 @@ export function accountPage(user, identities, providers, firstAvatar, authentica
     `<div class="person">${avatar(user, 72)}<div><p><strong>${escape(user.login)}</strong></p>
        <p>Primary email: ${primary ?? "not known"}</p>
        ${others.length ? `<p>Other emails:</p><ul>${others.map((one) => `<li>${one}</li>`).join("")}</ul>` : ""}</div></div>
-     ${unseen.length ? `<p class="notice">We do not know your address at ${escape([...new Set(unseen)].join(", "))} yet. It appears here after your next sign-in there.</p>` : ""}
+     ${unseen.length ? `<p class="notice">We have no verified email address from ${escape([...new Set(unseen)].join(", "))}. If you have one there, it appears here after your next sign-in with that service.</p>` : ""}
      <p><a href="/login?to=account">Switch to another account</a> or <a href="/signup?other=yes">create another one</a>.</p>
      <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
        .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)
@@ -233,7 +242,7 @@ export function packagePage(user, found) {
     packageName(org, name),
     `${found.description ? `<p>${escape(found.description)}</p>` : ""}
      ${repositoryLink(found.repo_url)}
-     <p>Organization <a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></p>
+     <p>Organization <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></p>
      ${table(["Version", "Published", "Size", "By", ""], rows)}
      <p class="note">Nobody can newly install a withdrawn version. Projects that already have it in their lockfile
        keep working. You can restore it at any time.</p>`,
@@ -243,7 +252,7 @@ export function packagePage(user, found) {
 
 /** Where to ask for a reserved name. `org` is what they tried to claim, if anything. */
 function askForName(org = "") {
-  const subject = encodeURIComponent(org ? `The name @${org} on zpkg` : "A reserved name on zpkg");
+  const subject = encodeURIComponent(org ? `The name ${orgName(org)} on zpkg` : "A reserved name on zpkg");
   return `<a href="mailto:${OPERATOR_CONTACT}?subject=${escape(subject)}">${OPERATOR_CONTACT}</a> by email or Google Chat`;
 }
 
@@ -261,18 +270,21 @@ export function notClaimedPage(user, org, { error, detail }, status) {
 export function orgsPage(user, orgs, proofs, providers, operator = false) {
   const rows = orgs.map(
     ({ org, role, verified_by: proof }) =>
-      `<tr><td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
+      `<tr><td><a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
   );
   return page(
     "Your organizations",
     `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
      <h2>Claim an organization</h2>
-     <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.
-       To claim <code>acme</code>, show that the name is yours in one of these ways:</p>
+     <p>Every package belongs to one. There are two kinds.</p>
+     <p><strong>With your domain:</strong> if you show that acme.com is yours, you can claim <code>com.acme</code> at once. Its packages have
+       names such as <code>com.acme.net.http</code>, without an <code>@</code>.</p>
+     <p><strong>With a short name:</strong> the packages of <code>@acme</code> have names such as <code>@acme.net.http</code>.
+       To claim it, show that the name is yours in one of these ways:</p>
      <ul><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code>, and an account or organization
        <code>acme</code> on GitHub, GitLab or Bitbucket</li>
        <li>an account or organization <code>acme</code> on two of GitHub, GitLab and Bitbucket</li></ul>
-     <p>Names of well-known companies, other package registries and domain endings are reserved. If one is yours, write to ${askForName()},
+     <p>Short names of well-known companies, other package registries and domain endings are reserved. If one is yours, write to ${askForName()},
        from an address at its own domain. You get a code to enter here.</p>
      <form method="post" action="/codes/use"><label>Code <input name="code" required maxlength="64" autocomplete="off" spellcheck="false"></label>
        <button>Use code</button></form>
@@ -300,20 +312,23 @@ function claims(orgs, proofs) {
   }
   if (byName.size === 0) return "";
   const rows = [...byName].map(([name, shown]) => {
+    const claim = `<form method="post" action="/orgs">${hidden({ org: name })}<button>Claim ${escape(orgName(name))}</button></form>`;
+    const row = (next) => `<tr><td><code>${escape(name)}</code></td><td>${[...new Set(shown.map((proof) => escape(placeOf(proof))))].join("<br>")}</td><td>${next}</td></tr>`;
+    if (shown.some(({ provider }) => provider === "domain")) return row(claim);
     const domain = shown.some(({ provider }) => provider === "dns");
     const hosts = new Set(shown.map(({ provider }) => provider).filter((provider) => provider !== "dns")).size;
     // Claims compare names as a domain would spell them.
     const next = name.includes("_") || name.includes(".")
       ? "cannot be claimed, because only letters, digits and hyphens count"
       : hosts > 1 || (domain && hosts === 1)
-        ? `<form method="post" action="/orgs">${hidden({ org: name })}<button>Claim @${escape(name)}</button></form>`
+        ? claim
         : domain ? "needs an account of this name" : "needs a domain of this name, or an account on a second host";
-    return `<tr><td><code>${escape(name)}</code></td><td>${shown.map((proof) => escape(placeOf(proof))).join("<br>")}</td><td>${next}</td></tr>`;
+    return row(next);
   });
   return `<h2>Shown in the last hour</h2>${table(["Name", "Yours", ""], rows)}`;
 }
 
-const placeOf = ({ provider, subject, account }) => (provider === "dns" ? subject : `${HOSTS[provider] ?? provider}/${account}`);
+const placeOf = ({ provider, subject, account }) => (["dns", "domain"].includes(provider) ? subject : `${HOSTS[provider] ?? provider}/${account}`);
 const HOSTS = { github: "github.com", gitlab: "gitlab.com", bitbucket: "bitbucket.org" };
 
 export function domainPage(user, { domain, name }, { host, text }, { notice, mailboxes = [] } = {}) {
@@ -325,7 +340,7 @@ export function domainPage(user, { domain, name }, { host, text }, { notice, mai
      ${table(["Type", "Name", "Value"], [`<tr><td>TXT</td><td><code>${escape(host)}</code></td><td><code>${escape(text)}</code></td></tr>`])}
      <p class="note">Some providers add the domain by themselves. There the name is only <code>_zpkg</code>.</p>
      <form method="post" action="/domains">${hidden({ domain })}<button>Check now</button></form>
-     <p>It counts towards the name <code>${escape(name)}</code> for an hour. You can remove the record after you have claimed the name.
+     <p>For an hour you can then claim <code>${escape(reversed(domain))}</code>, and it is one of the two proofs for <code>@${escape(name)}</code>. You can remove the record after you have claimed the name.
        <a href="/orgs">Go back</a></p>`,
     { user },
   );
@@ -347,7 +362,7 @@ export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize =
       <td>${ACTIONS[row.action] ?? escape(row.action)}${row.action.startsWith("version.") ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
   );
   return page(
-    `@${org.slug}`,
+    orgName(org.slug),
     `<p>Ownership: ${proofText(org.verified_by, org.slug)}</p>
      <h2>Packages</h2>${org.packages.items.length ? packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, pageSize) : "<p>None yet.</p>"}
      <p><a class="button" href="/publish?org=${escape(org.slug)}">Publish a package</a></p>
@@ -365,7 +380,7 @@ export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize =
 export function tokensPage(user, orgs, tokens, { forMcp = false } = {}) {
   const rows = tokens.map(
     (token) => `<tr><td>${escape(token.name)}</td>
-      <td>${token.org ? `<code>@${escape(token.org)}</code>` : "all your organizations"}</td>
+      <td>${token.org ? `<code>${escape(orgName(token.org))}</code>` : "all your organizations"}</td>
       <td>${escape(token.scopes.replaceAll(" ", ", "))}</td><td>${day(token.expires_at)}</td>
       <td><form method="post" action="/tokens/revoke">${hidden({ id: token.id })}<button>Revoke</button></form></td></tr>`,
   );
@@ -376,7 +391,7 @@ export function tokensPage(user, orgs, tokens, { forMcp = false } = {}) {
      <form method="post" action="/tokens">
        <label>Name <input name="name" required maxlength="64" placeholder="My laptop"${forMcp ? ' value="AI tool"' : ""}></label>
        <label>Works for <select name="org"><option value="">All my organizations</option>
-         ${orgs.map(({ org }) => `<option value="${escape(org)}">@${escape(org)}</option>`).join("")}</select></label>
+         ${orgs.map(({ org }) => `<option value="${escape(org)}">${escape(orgName(org))}</option>`).join("")}</select></label>
        <label>Lasts <select name="days">
          ${TOKEN_DAYS.map((days) => `<option value="${days}"${days === 90 ? " selected" : ""}>${days} days</option>`).join("")}</select></label>
        <fieldset><legend>May</legend>
@@ -417,11 +432,6 @@ const ACTIONS = {
   "version.yank": "withdrew",
   "version.unyank": "restored",
 };
-
-/** `@org.project.name`, or `org/name` for an older two-level package. */
-export function packageName(org, name) {
-  return name.includes(".") ? `@${org}.${name}` : `${org}/${name}`;
-}
 
 export function packageHref(org, name) {
   return `/packages/${encodeURIComponent(org)}/${encodeURIComponent(name)}`;

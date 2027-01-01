@@ -31,7 +31,7 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
-`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. `/choose` shows each with its picture, organizations and packages, and the person confirms one, also when there is only one. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Then `/verify` asks for a code ("Second step" below). Until that is done, `signups` keeps what the provider said and what the person chose, for ten minutes after each step.
+`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. `/choose` shows each with its picture, addresses, organizations and packages, and the person confirms one, also when there is only one. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Then `/verify` asks for a code ("Second step" below). Until that is done, `signups` keeps what the provider said and what the person chose, for ten minutes after each step.
 
 Somebody who signs up and has an account already may create another one, up to five. The publishing limits count all accounts that share a sign-in or an address together, so this gives nobody more room.
 
@@ -65,7 +65,11 @@ npx wrangler d1 execute zpkg-registry --remote --config registry-proxy/wrangler.
 
 ## Orgs
 
-The name `foo` takes two proofs, shown by one person within an hour:
+There are two kinds of names. No domain starts with `@`, so they never meet, whatever endings domains get (`shared/package-segment.js`).
+
+**`com.foo`** belongs to the owner of foo.com, and its packages are `com.foo.net.http`. It takes that domain alone, shown in the last hour. It does not matter for it whether `foo` is reserved or taken. Only the registered domain counts, not a subdomain. An account cannot stand in for it: on some hosts, accounts can be called `com.foo`. If somebody had the org `foo` before `.foo` became a domain ending, nobody gets `foo.shop`, because its packages would pass for theirs.
+
+**`foo`**, written `@foo` as in `@foo.net.http`, takes two proofs, shown by one person within an hour:
 
 - an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`);
 - either a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` or a code mailed to its administrator (`accounts/src/domains.js`), or the name `foo` on a second of these hosts. Subdomains such as foo.github.io do not count, and neither do two domains.

@@ -29,6 +29,7 @@ import {
   setAvatar,
   sha256Text,
   SIGNUP_SECONDS,
+  verifiedEmails,
 } from "../../shared/registry-db.js";
 import { authenticatorOf } from "../../shared/second-factor.js";
 import { AVATARS } from "./avatar.js";
@@ -101,7 +102,8 @@ export async function choose({ request, env }) {
   const { accounts, error } = await findPerson(env.DB, kept.person);
   if (error) return refuse(error, kept.person);
   if (accounts.length === 0) return redirect("/signup");
-  return choosePage(kept.person, providerName(kept.person.provider), await describeAccounts(env.DB, accounts), accounts.length < MAX_ACCOUNTS);
+  const described = await describeAccounts(env.DB, accounts, kept.person);
+  return choosePage(kept.person, verifiedEmails(kept.person), providerName(kept.person.provider), described, accounts.length < MAX_ACCOUNTS);
 }
 
 export async function chosen({ request, env, form }) {

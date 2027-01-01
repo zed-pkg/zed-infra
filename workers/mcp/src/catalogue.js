@@ -1,7 +1,7 @@
 /** What the tools read from the registry database. Only versions that can be newly installed count. */
 
 import { isOtherRegistryName } from "../../shared/native-registry-catalog.js";
-import { isPackageCoordinate, splitPackageSegment } from "../../shared/package-segment.js";
+import { isPackageCoordinate, orgName, packageName, parsePackageName } from "../../shared/package-segment.js";
 
 const AVAILABLE = "FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL";
 /** SQL: the rowid of the newest version of package `p`. */
@@ -10,20 +10,18 @@ export const NEWEST = `(SELECT v.rowid ${AVAILABLE} ORDER BY v.received_at DESC,
 const MAX_VERSIONS = 20;
 const MAX_OWN = 100;
 
-/** `name` is the path segment, such as `net.http`. */
-export const fullName = (org, name) => (splitPackageSegment(name)?.project ? `@${org}.${name}` : `${org}/${name}`);
-
-/** Reads `@org.project.name`, `org/project.name` or an older `org/name`, or gives null. */
+/** Reads `@org.project.name`, with or without its `@`, `org/project.name` or an older `org/name`, or gives null. */
 export function parseName(text) {
-  const found = /^@?([a-z0-9][a-z0-9_-]*)[./]([a-z0-9][a-z0-9._-]*)$/.exec(text.trim());
-  if (!found || !isPackageCoordinate(found[1], found[2]) || isOtherRegistryName(found[1])) return null;
-  return { org: found[1], name: found[2] };
+  const wanted = text.trim();
+  const [, org, name] = /^@?([^/]+)\/([^/]+)$/.exec(wanted) ?? [];
+  const found = org === undefined ? (parsePackageName(wanted) ?? parsePackageName(`@${wanted}`)) : isPackageCoordinate(org, name) && { org, name };
+  return found && !isOtherRegistryName(found.org) ? found : null;
 }
 
 const isoDay = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
 
 const summary = (env, row) => ({
-  name: fullName(row.org, row.name),
+  name: packageName(row.org, row.name),
   ...(row.description && { description: row.description }),
   latest: row.latest,
   page: `${env.SITE_URL}/packages/${row.org}/${row.name}`,
@@ -76,7 +74,7 @@ export async function ownPackages(env, { userId, tokenOrg }) {
     ).bind(userId, tokenOrg),
   ]);
   return {
-    organizations: orgs.results.map(({ org, role }) => ({ name: `@${org}`, role })),
+    organizations: orgs.results.map(({ org, role }) => ({ name: orgName(org), role })),
     packages: packages.results.map((row) => summary(env, row)),
   };
 }
