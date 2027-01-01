@@ -101,7 +101,11 @@ There is an older way without a code, for a person who has signed in with GitHub
 
 ### Transfers
 
-`shared/org-transfers.js` hands an org to somebody else. An owner names an account, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+`shared/org-transfers.js` hands an org to somebody else. An owner names an account by its username, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+
+**Nothing happens halfway.** Each step is one D1 transaction that checks everything again. A version is also a file in R2, which no transaction covers, so there is a lock for each org too: the Durable Object `OrgLock` in the registry Worker (`shared/org-lock.js`). Publishing and withdrawing share it, and a handover takes it alone. A handover that cannot get it runs an hour later, and a publish gets 503 `org_busy`. A lock that nobody gives back ends after 30 seconds.
+
+Before you switch transfers on, `zed` has to warn people when a package they use comes from a new owner. It notes `owner_id` in the lockfile, but a release that compares it is still missing.
 
 The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. When orgs can have more than one owner, the co-owners need that notice after the transfer too.
 

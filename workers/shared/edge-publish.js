@@ -40,6 +40,7 @@ import { manifestProblem } from "./artifact-manifest.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { isPackageCoordinate, packageName, splitPackageSegment } from "./package-segment.js";
+import { BUSY, withOrgLock } from "./org-lock.js";
 import { stillMayPublish } from "./org-transfers.js";
 import { countUpload, hasMembers, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
@@ -767,24 +768,26 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     },
   });
 
-  if (env.DB && !principal.operator && !(await stillMayPublish(env.DB, principal, route.org, record.orgId))) {
-    return {
-      status: 403,
-      body: { error: "not_an_org_member", detail: `${route.org} changed hands, or this token was revoked, during the upload` },
-    };
-  }
-
-  // The claim. `If-None-Match: *` makes this one create-if-absent operation in
-  // R2, so exactly one of any number of concurrent publishes establishes the
-  // version. `put` answers null when the precondition fails.
-  const claimed = await env.ARTIFACTS.put(versionKey, JSON.stringify(versionMetadata), {
-    customMetadata: { ...record, visibility: "public" },
-    httpMetadata: { contentType: "application/json" },
-    onlyIf: new Headers({ "If-None-Match": "*" }),
+  const refused = await underLock(env, route.org, async () => {
+    if (env.DB && !principal.operator && !(await stillMayPublish(env.DB, principal, route.org, record.orgId))) {
+      return {
+        status: 403,
+        body: { error: "not_an_org_member", detail: `${route.org} changed hands, or this token was revoked, during the upload` },
+      };
+    }
+    // The claim. `If-None-Match: *` makes this one create-if-absent operation in
+    // R2, so exactly one of any number of concurrent publishes establishes the
+    // version. `put` answers null when the precondition fails.
+    const claimed = await env.ARTIFACTS.put(versionKey, JSON.stringify(versionMetadata), {
+      customMetadata: { ...record, visibility: "public" },
+      httpMetadata: { contentType: "application/json" },
+      onlyIf: new Headers({ "If-None-Match": "*" }),
+    });
+    if (claimed === null) return alreadyPublished(env, route, versionKey, digest);
+    if (env.DB) await recordVersion(env.DB, route, versionMetadata, record);
+    return null;
   });
-  if (claimed === null) return alreadyPublished(env, route, versionKey, digest);
-
-  if (env.DB) await recordVersion(env.DB, route, versionMetadata, record);
+  if (refused) return refused;
 
   // GitHub Packages is a second home for the same bytes, so the package
   // survives losing the bucket. It runs only inside this already-authenticated
@@ -807,6 +810,16 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
       version: route.version,
       sha256: digest,
     },
+  };
+}
+
+/** Do `work` while the org cannot change hands. Without accounts, no org ever does. */
+async function underLock(env, org, work) {
+  const result = env.DB ? await withOrgLock(env, org, "shared", work) : await work();
+  return result !== BUSY ? result : {
+    status: 503,
+    retryAfter: 30,
+    body: { error: "org_busy", detail: `${org} is changing hands right now. Try again in a minute` },
   };
 }
 
@@ -879,7 +892,9 @@ export async function handleEdgeYank(request, env, route) {
 }
 
 /** Withdraw or restore a version for someone who may write to its org. */
-export async function setYanked(principal, env, route, yanked) {
+export const setYanked = (principal, env, route, yanked) => underLock(env, route.org, () => changeYanked(principal, env, route, yanked));
+
+async function changeYanked(principal, env, route, yanked) {
   const refusal = await refuseWrite(principal, env, route.org, "yank");
   if (refusal) return refusal;
   if (typeof yanked !== "boolean") {

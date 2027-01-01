@@ -47,6 +47,7 @@ before(async () => {
           compatibilityFlags: ["nodejs_compat"],
           d1Databases: { DB: "registry" },
           r2Buckets: { ARTIFACTS: "artifacts" },
+          durableObjects: { ORG_LOCK: { className: "OrgLock", useSQLite: true } },
           bindings: { EDGE_PUBLISH_ENABLED: "true", REGISTRY_BACKEND: "edge", ORIGIN_URL: "" },
           outboundService: (request) => {
             asked.push(request.url);
