@@ -35,7 +35,7 @@ export function redirect(location, cookies = []) {
 export function page(title, body, { status = 200, cookies = [], user = null, open = false } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
   for (const value of cookies) headers.append("set-cookie", value);
-  const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a></nav>' : "";
+  const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a> <a href="/signup">Sign up</a></nav>' : "";
   const nav =
     user &&
     `<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/">Your packages</a>
@@ -62,23 +62,55 @@ export function problem(title, reason, back, user, status = 400) {
   return page(title, `<p>${escape(reason)}</p><p><a href="${escape(back)}">Go back</a></p>`, { status, user });
 }
 
-/** `to` is where the sign-in leads. Nothing to sign in with means that none is set up. */
-export function signInPage(providers, to) {
-  if (providers.length === 0) {
-    return page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
-  }
+const WHAT_WE_READ = `We read only your name, your id there and your email address. We keep the address only as a hash, to recognize you.
+       This browser remembers your name and address, to show them when you sign in next time.`;
+
+/** One button for each service. `path` is "/login" or "/signup", and `to` is where it leads. */
+function serviceButtons(providers, path, label, to) {
   const buttons = providers.map(
-    ({ key, name }) => `<li><a class="button" data-with="${key}" href="/login?with=${key}${to && `&amp;to=${escape(to)}`}">${icon(key)}Sign in with ${escape(name)}</a></li>`,
+    ({ key, name }) => `<li><a class="button" data-with="${key}" href="${path}?with=${key}${to && `&amp;to=${escape(to)}`}">${icon(key)}${label} with ${escape(name)}</a></li>`,
   );
+  return `<ul class="buttons providers">${buttons.join("")}</ul>`;
+}
+
+const notSetUp = () => page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
+
+/** Nothing to sign in with means that none is set up. */
+export function signInPage(providers, to) {
+  if (providers.length === 0) return notSetUp();
   return page(
     "Sign in to zpkg",
     `<p>You need an account to publish packages, claim an organization and manage them here.
        Only installing public packages works without one.</p>
-     ${LAST_SIGN_IN}<ul class="buttons providers">${buttons.join("")}</ul>
-     <p class="note">It does not matter which one you choose: the same email address is the same account. We read only your name,
-       your id there and your email address. We keep the address only as a hash, to recognize you.
-       This browser remembers your name and address, to show them here next time.</p>`,
+     ${LAST_SIGN_IN}${serviceButtons(providers, "/login", "Sign in", to)}
+     <p>New here? <a href="/signup${to && `?to=${escape(to)}`}">Sign up</a>.</p>
+     <p class="note">It does not matter which one you choose: the same email address is the same account. ${WHAT_WE_READ}</p>`,
     { open: true },
+  );
+}
+
+export function signUpPage(providers, to) {
+  if (providers.length === 0) return notSetUp();
+  return page(
+    "Sign up for zpkg",
+    `<p>An account lets you publish packages and claim an organization. There is no password: you sign in with a service that you
+       use already.</p>
+     ${serviceButtons(providers, "/signup", "Sign up", to)}
+     <p>Do you have an account? <a href="/login${to && `?to=${escape(to)}`}">Sign in</a>.</p>
+     <p class="note">You can add more services later. ${WHAT_WE_READ}</p>`,
+    { open: true },
+  );
+}
+
+/** For somebody who signed in with a service and has no account yet. */
+export function createAccountPage({ login }, service) {
+  return page(
+    "Create your account",
+    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>, and there is no zpkg account for that yet.</p>
+     <form method="post" action="/signup"><button>Create account</button></form>
+     <p>Do you have an account already? <a href="/login">Sign in the way you did before</a>. Then you can add ${escape(service)} under
+       "Account". Or <a href="/signup?other=yes">sign up with another service</a>.</p>
+     <p class="note">${WHAT_WE_READ}</p>`,
   );
 }
 
