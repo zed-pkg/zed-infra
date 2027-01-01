@@ -31,6 +31,7 @@ import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { isOperator } from "../../shared/org-codes.js";
+import * as cli from "./cli.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
 import { checkCode, checkRecord, sendCode, showRecord } from "./domains.js";
@@ -72,6 +73,8 @@ export default {
     if (url.origin !== env.PUBLIC_URL) return toSite(url, env);
     const route = findRoute(request.method, url.pathname);
     if (!route) return page("Not found", "<p>There is nothing here.</p>", { status: 404 });
+    // A program has no cookies, and these look at none.
+    if (route.program) return answerProgram(route, request, env);
     // Browsers send Origin on every form post, so this stops another site
     // from posting with the visitor's cookie.
     if (request.method === "POST" && request.headers.get("origin") !== env.PUBLIC_URL) {
@@ -108,6 +111,16 @@ function toSite(url, env) {
   return redirect(`${env.PUBLIC_URL}/`);
 }
 
+async function answerProgram({ handler }, request, env) {
+  try {
+    return await handler({ request, env });
+  } catch (error) {
+    console.error("accounts request failed", error);
+    return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
+  }
+}
+
+const PROGRAMS = { "POST /cli/start": cli.start, "POST /cli/token": cli.token };
 const OPEN = {
   "GET /": home,
   "GET /login": login,
@@ -119,6 +132,7 @@ const OPEN = {
   "POST /verify": withForm(factor.verified),
   "GET /passkey": passkeyLogin,
   "POST /passkey": withForm(passkeySignIn),
+  "GET /cli": cli.show,
   "GET /callback": callback,
   "POST /logout": logout,
   "GET /packages": browse,
@@ -141,6 +155,8 @@ const SIGNED_IN = {
   "POST /account/emails": withForm(sendEmailCode),
   "POST /account/emails/code": withForm(enterEmailCode),
   "POST /account/emails/primary": withForm(choosePrimary),
+  "POST /cli/allow": withForm(cli.allow),
+  "POST /cli/refuse": withForm(cli.refuse),
   "POST /account/passkeys": withForm(startPasskey),
   "POST /account/passkeys/save": withForm(savePasskey),
   "POST /account/passkeys/remove": withForm(dropPasskey),
@@ -183,6 +199,7 @@ function withForm(handler) {
 
 function findRoute(method, pathname) {
   const key = `${method} ${pathname}`;
+  if (Object.hasOwn(PROGRAMS, key)) return { handler: PROGRAMS[key], program: true };
   if (Object.hasOwn(OPEN, key)) return { handler: OPEN[key], signedIn: false };
   if (Object.hasOwn(SIGNED_IN, key)) return { handler: SIGNED_IN[key], signedIn: true };
   if (Object.hasOwn(TRANSFERS, key)) return transferRoute(TRANSFERS[key]);

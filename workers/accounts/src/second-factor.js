@@ -40,7 +40,7 @@ import { providerName } from "./providers.js";
 import { codePage, recoveryPage, setupPage } from "./second-factor-pages.js";
 
 /** Where a sign-in may lead: `?to=...`. */
-export const TARGETS = { orgs: "/orgs", transfers: "/transfers", account: "/account" };
+export const TARGETS = { orgs: "/orgs", transfers: "/transfers", account: "/account", cli: "/cli" };
 export const clearSignup = cookie(SIGNUP_COOKIE, "", 0);
 const WRONG = "That code is not right. Enter the one that the app shows now.";
 
