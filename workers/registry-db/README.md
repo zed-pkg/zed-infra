@@ -56,14 +56,18 @@ Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avat
 
 ### Second step
 
-Every sign-in takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
+Every sign-in with a service takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
 
 - **A new account** is created by the first right code. **An account from before this** gets its app at its next sign-in, and all sessions from before have ended. Until then, whoever can sign in with one of its addresses can connect theirs.
 - **Nothing changes before the code is right:** the sign-in is not added to the account, and no session starts. A session without a code (`sessions.second_factor` is 0) is not accepted.
 - **Each code works once**, within 30 seconds of its time. From the fifth wrong code in a row, each has to wait twice as long as the one before, from one minute up to a day. D1 counts this for the account, because Cloudflare's rate limits are separate in each of its locations.
 - **Recovery codes:** ten, shown once, each works once. They are not held up by somebody else's wrong codes. We keep only their hashes.
-- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes. Another app ends all other sessions.
+- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes that took a code. Another app ends all other sessions.
 - **Access tokens** are not affected. They work in `zed` and CI without a code, and only somebody who is signed in can make one.
+
+- **A passkey** replaces both the service and the code (`shared/passkeys.js`). The device keeps the key and checks a fingerprint, face or PIN before it signs; we insist on that. Adding one takes a code from the app, not a recovery code, and removing one a sign-in from the last 10 minutes. An account can have ten. Whoever signed in with one cannot replace the authenticator app or make recovery codes (`sessions.second_factor` is 2), because that would also open what takes the app, such as the primary email. Each signature is for a challenge that works once, for five minutes and for one purpose. Passkeys belong to the host in `PUBLIC_URL`: if that changes, nobody can use theirs any more.
+
+- **A program** such as `zed` gets a token that its person allows in the browser (`shared/cli-requests.js`, after RFC 8628). `POST /cli/start` names it and what it asks for: permissions, one organization or all, and up to 365 days. The person opens `/cli`, compares the code, and confirms with a passkey or a code from the app, because a session alone would let a stranger's link do it. One network can have ten requests open (`cli_requests.network_sha256`). The program asks `POST /cli/token` until then, and the token is made when it is fetched. A passkey always needs a person, so what runs on its own uses such a token.
 
 `authenticators.secret` is encrypted with the Worker secret `TOTP_KEY` (AES-GCM), so the database or a backup alone gives nobody a code.
 
@@ -73,6 +77,7 @@ Somebody who has lost both the phone and the recovery codes writes to the operat
 npx wrangler d1 execute zpkg-registry --remote --config registry-proxy/wrangler.toml --command "
   DELETE FROM sessions WHERE user_id = '<id>';
   DELETE FROM recovery_codes WHERE user_id = '<id>';
+  DELETE FROM passkeys WHERE user_id = '<id>';
   DELETE FROM authenticators WHERE user_id = '<id>';"
 ```
 
@@ -175,6 +180,15 @@ Repository and mirror addresses must be `https` with a public host name, or `git
 Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.
 
 A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
+
+**Circular dependencies.** Packages that depend on each other compile and install, with a warning, but nobody can publish them: with exact versions, no one of them can be released or checked alone. `shared/circular.js` follows everything a new version depends on, through the versions an installer would take now. It refuses when it finds any circle, also one that the new version only leads to, and names up to ten of them. `zed publish` does the same before it uploads, and also looks at packages in local folders. What the registry cannot see:
+
+- The first package of a circle passes, because the others do not exist yet. The one that closes the circle is refused, so no circle can be complete.
+- Withdrawing a version always works, and can make a range take an older one that closes a circle. Restoring a version is checked like publishing it.
+- Two uploads at the same moment can close a circle together. The next version of anything that leads to it is refused.
+- Packages that are not in our bucket, such as those found on GitHub only, are not followed.
+
+A version keeps its `dependencies` in its document in R2. They come from the archive, and not from what the client says about it. A version from before this check has none in its document, so its archive is read then. A version that leads to more than 400 dependencies is refused, because it cannot be checked.
 
 ## Security scan
 

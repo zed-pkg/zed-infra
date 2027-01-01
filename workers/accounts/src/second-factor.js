@@ -40,7 +40,7 @@ import { providerName } from "./providers.js";
 import { codePage, recoveryPage, setupPage } from "./second-factor-pages.js";
 
 /** Where a sign-in may lead: `?to=...`. */
-export const TARGETS = { orgs: "/orgs", transfers: "/transfers", account: "/account" };
+export const TARGETS = { orgs: "/orgs", transfers: "/transfers", account: "/account", cli: "/cli" };
 export const clearSignup = cookie(SIGNUP_COOKIE, "", 0);
 const WRONG = "That code is not right. Enter the one that the app shows now.";
 
@@ -153,24 +153,35 @@ export async function verified({ request, env, form }) {
 
 const signedIn = async (env, userId) => [clearSignup, cookie(SESSION_COOKIE, await createSession(env.DB, userId), SESSION_SECONDS)];
 
-const signInFirst = (user) => problem("Sign in again first", "This step needs a sign-in from the last 10 minutes.", "/login?to=account", user, 403);
+/**
+ * A passkey does not do here. Otherwise it could replace the app, and then
+ * change what only the app may change, such as the primary email.
+ */
+const signInFirst = (user) =>
+  problem(
+    "Sign in again first",
+    "This step needs a sign-in from the last 10 minutes with a service, and with a code from your authenticator app or a recovery code. A passkey is not enough.",
+    "/login?to=account",
+    user,
+    403,
+  );
 
 /** Another app in place of the present one, such as for a new phone. */
-export async function startReplacement({ env, user, recent }) {
-  if (!(await recent())) return signInFirst(user);
+export async function startReplacement({ env, user, recentCode }) {
+  if (!(await recentCode())) return signInFirst(user);
   await prepareReplacement(env.DB, env.TOTP_KEY, user.id);
   return redirect("/account/authenticator");
 }
 
-export async function replacement({ env, user, recent }) {
-  if (!(await recent())) return signInFirst(user);
+export async function replacement({ env, user, recentCode }) {
+  if (!(await recentCode())) return signInFirst(user);
   const app = await authenticatorOf(env.DB, user.id);
   if (!app?.new_secret) return redirect("/account#authenticator");
   return setup(env, { secret: app.new_secret, label: app.label }, { user });
 }
 
-export async function replaced({ request, env, form, user, recent }) {
-  if (!(await recent())) return signInFirst(user);
+export async function replaced({ request, env, form, user, recentCode }) {
+  if (!(await recentCode())) return signInFirst(user);
   const app = await authenticatorOf(env.DB, user.id);
   if (!app?.new_secret) return redirect("/account#authenticator");
   const step = await stepOf(env.TOTP_KEY, app.new_secret, form?.get("code"));
@@ -179,7 +190,7 @@ export async function replaced({ request, env, form, user, recent }) {
   return codes ? recoveryPage(codes, { user, next: "/account" }) : redirect("/account#authenticator");
 }
 
-export async function renewRecovery({ env, user, recent }) {
-  if (!(await recent())) return signInFirst(user);
+export async function renewRecovery({ env, user, recentCode }) {
+  if (!(await recentCode())) return signInFirst(user);
   return recoveryPage(await newRecoveryCodes(env.DB, user.id), { user, next: "/account" });
 }
