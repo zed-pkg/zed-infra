@@ -71,6 +71,9 @@ export function parsePackageName(text) {
   return isPackageCoordinate(org, name) && packageName(org, name) === text ? { org, name } : null;
 }
 
+/** Two usernames with one key differ only in `-`; only one may exist. */
+export const usernameKey = (username) => username.replaceAll("-", "");
+
 /** Two names with one key differ only in `-` and `_`; only one may exist. */
 export function collisionKey(name) {
   return name.replaceAll("_", "-");
