@@ -174,6 +174,8 @@ async function finish(db, id, now) {
       )
       .bind(newId, id, now, MAX_ORGS_PER_USER),
     db.prepare(`UPDATE tokens SET revoked_at = ?2 WHERE org IN (${decided}) AND revoked_at IS NULL`).bind(newId, now),
+    // They still check the versions of before, but sign nothing for the new holder.
+    db.prepare(`UPDATE org_keys SET state = 'retired', ended_at = ?2 WHERE org IN (${decided}) AND state = 'active'`).bind(newId, now),
     db.prepare(`DELETE FROM org_members WHERE org IN (${decided})`).bind(newId),
     db
       .prepare("INSERT INTO org_members (org, user_id, role) SELECT org, to_user, 'owner' FROM org_transfers WHERE new_org_id = ?1")

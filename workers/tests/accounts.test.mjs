@@ -1,6 +1,6 @@
 import { archive, tarEntry, tarGz } from "./archive.mjs";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, generateKeyPairSync, sign } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
@@ -2035,6 +2035,111 @@ test("a signed release needs the time it was signed with", async () => {
     assert.deepEqual(await status(signed(time)), [422, "invalid_publish_meta"]);
   }
   assert.equal((await signed("2026-12-29T10:00:00Z")).status, 201);
+});
+
+/** A key as `zed key generate` makes it, and the signature that `zed publish` sends. */
+function signingKey(keyId) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const key = { key_id: keyId, public_key: base58(publicKey.export({ format: "der", type: "spki" }).subarray(-32)) };
+  const signed = (org, [project, name], version, content) => {
+    const bytes = Buffer.from(archive(content));
+    const meta = { published_at: "2026-12-29T10:00:00Z", vcs_commit: "c".repeat(40) };
+    const payload = {
+      org, project, name, version, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length,
+      format: "tar.gz", vcs_tag: `v${version}`, vcs_commit: meta.vcs_commit, published_at: meta.published_at,
+    };
+    const signature = base58(sign(null, Buffer.from(JSON.stringify(payload)), privateKey));
+    return { ...meta, signatures: [{ key_id: keyId, algorithm: "ed25519", signature_multibase: signature }] };
+  };
+  return { ...key, signed };
+}
+
+function base58(bytes) {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let text = "";
+  for (let number = BigInt(`0x${bytes.toString("hex")}`); number > 0n; number /= 58n) text = alphabet[Number(number % 58n)] + text;
+  return `z${"1".repeat(bytes.findIndex((byte) => byte !== 0))}${text}`;
+}
+
+test("an org with a signing key takes only what is signed with it", async () => {
+  const owner = await signIn(1500, "signer");
+  const token = await tokenFor(owner);
+  assert.equal((await claim(token, "signer")).status, 201);
+  const send = (version, key, { content = `signer ${version}`, as = content } = {}) =>
+    publish(token, "signer", "p.a", version, content, undefined, key?.signed("signer", ["p", "a"], version, as));
+  const read = async (path) => (await call("registry", `${REGISTRY}/v1${path}`)).json();
+  const keyPage = async (cookie = owner) => view("/keys?org=signer", cookie);
+  const add = (cookie, { key_id, public_key }) => post("/keys", cookie, { org: "signer", key_id, public_key });
+  const end = (cookie, { key_id }, state) => post("/keys/end", cookie, { org: "signer", key_id, state });
+  const [one, two] = [signingKey("one"), signingKey("two")];
+
+  assert.equal((await send("1.0.0")).status, 201);
+  assert.equal((await send("1.0.1", one)).status, 201, "a signature that nobody can check yet");
+  assert.equal((await read("/packages/signer/p.a/versions/1.0.1")).checks.signatures, "unchecked");
+  assert.deepEqual(await read("/orgs/signer/keys"), { keys: [] });
+  assert.equal((await read("/packages/signer/p.a")).signing_keys, undefined);
+  assert.match((await view("/orgs/signer", owner)).html, /Sign the packages of this organization/);
+
+  // Only an owner can add a key, on the website and soon after signing in.
+  const stranger = await signIn(1501, "signer-stranger");
+  assert.equal((await keyPage(stranger)).status, 403);
+  assert.equal((await add(stranger, one)).status, 403);
+  const member = await signIn(1502, "signer-member");
+  await db.prepare("INSERT INTO org_members (org, user_id, role) SELECT 'signer', id, 'publisher' FROM users WHERE login = 'signer-member'").run();
+  assert.equal((await add(member, one)).status, 403);
+  assert.doesNotMatch((await view("/orgs/signer", member)).html, /\/keys\?org/);
+  const put = await call("registry", `${REGISTRY}/v1/orgs/signer/keys`, { method: "PUT", body: "{}", headers: { authorization: `Bearer ${token}` } });
+  assert.deepEqual([put.status, (await put.json()).error], [403, "forbidden"]);
+  const sessions = (change) => db.prepare(`UPDATE sessions SET created_at = created_at ${change} WHERE user_id = (SELECT id FROM users WHERE login = 'signer')`).run();
+  await sessions("- 601");
+  assert.equal((await add(owner, one)).status, 403);
+  assert.match((await keyPage()).html, /sign-in from the last 10 minutes/);
+  await sessions("+ 601");
+  for (const bad of [{ key_id: "a/b" }, { key_id: "" }, { public_key: "zabc" }, { public_key: one.public_key.slice(1) }]) {
+    assert.equal((await add(owner, { ...one, ...bad })).status, 409, JSON.stringify(bad));
+  }
+  assert.deepEqual(await read("/orgs/signer/keys"), { keys: [] });
+
+  assert.equal((await add(owner, one)).status, 303);
+  assert.ok((await keyPage()).html.includes(one.public_key));
+  const { keys } = await read("/orgs/signer/keys");
+  assert.deepEqual(keys.map(({ key_id, algorithm, public_key_multibase, state }) => [key_id, algorithm, public_key_multibase, state]), [["one", "ed25519", one.public_key, "active"]]);
+  assert.deepEqual((await read("/packages/signer/p.a")).signing_keys, keys);
+  assert.ok((await read("/packages/signer/p.a/versions/1.0.0")).registry_received_at < keys[0].enrolled_at);
+
+  // A token alone is no longer enough, and nothing of a refused upload is kept.
+  const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
+  const uploads = () => db.prepare("SELECT count(*) AS n FROM uploads").first("n");
+  const before = await uploads();
+  assert.deepEqual(await status(send("2.0.0")), [422, "signature_required"]);
+  assert.deepEqual(await status(send("2.0.0", two)), [422, "invalid_signature"]);
+  assert.deepEqual(await status(send("2.0.0", one, { content: "changed", as: "signer 2.0.0" })), [422, "invalid_signature"]);
+  assert.equal(await bucket.head("metadata/signer/p.a/versions/2.0.0.json"), null);
+  assert.equal(await uploads(), before);
+  assert.equal((await send("2.0.0", one)).status, 201);
+  assert.equal((await read("/packages/signer/p.a/versions/2.0.0")).checks.signatures, "checked");
+  assert.match((await view("/orgs/signer")).html, /refuses one that is not/, "anybody can see the keys");
+
+  // Another key takes over. The same key cannot come back.
+  assert.equal((await add(owner, two)).status, 303);
+  assert.equal((await end(member, one, "retired")).status, 404);
+  assert.equal((await end(owner, one, "active")).status, 404);
+  assert.equal((await end(owner, one, "retired")).status, 303);
+  assert.equal((await add(owner, { ...one, key_id: "three" })).status, 409);
+  assert.deepEqual(await status(send("2.0.1", one)), [422, "invalid_signature"]);
+  assert.equal((await send("2.0.1", two)).status, 201);
+  assert.equal((await end(owner, one, "revoked")).status, 303, "it turned out to be stolen");
+  assert.match((await read("/orgs/signer/keys")).keys[0].revoked_reason, /^reported as stolen on \d{4}-/);
+  assert.match((await view("/orgs/signer", owner)).html, /added the signing key <code>two<\/code>/);
+
+  // Without the keys nobody can tell whether a signature is missing, so no new version is offered.
+  await db.prepare("ALTER TABLE org_keys RENAME TO org_keys_gone").run();
+  try {
+    assert.equal((await call("registry", `${REGISTRY}/v1/packages/signer/p.a`)).status, 503);
+    assert.equal((await call("registry", `${REGISTRY}/v1/packages/signer/p.a/versions/2.0.1`)).status, 200);
+  } finally {
+    await db.prepare("ALTER TABLE org_keys_gone RENAME TO org_keys").run();
+  }
 });
 
 test("repeating a publish repairs a version that was stored but not recorded", async () => {
