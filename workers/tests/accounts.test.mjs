@@ -698,6 +698,12 @@ test("the same verified address is one account, whichever service comes first", 
   assert.equal(await userIds("g-560", "561", "562"), 1);
 });
 
+test("the sign-in buttons are a list with a logo each", async () => {
+  const { html } = await view("/");
+  const names = [...html.matchAll(/<li><a class="button" href="\/login\?with=\w+"><svg [^>]+aria-hidden="true"><path d="[^"]+"\/><\/svg>Sign in with (\w+)<\/a><\/li>/g)].map(([, name]) => name);
+  assert.deepEqual(names, ["GitHub", "GitLab", "Google", "Atlassian"]);
+});
+
 test("an address that the service has not verified joins no account", async () => {
   await signIn(570, "victim", { email: "victim@x.test" });
   const before = (await db.prepare("SELECT count(*) AS n FROM users").first()).n;
