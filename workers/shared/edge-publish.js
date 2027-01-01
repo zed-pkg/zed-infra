@@ -43,6 +43,7 @@ import { isPackageCoordinate, packageName, splitPackageSegment } from "./package
 import { BUSY, withOrgLock } from "./org-lock.js";
 import { stillMayPublish } from "./org-transfers.js";
 import { countUpload, hasMembers, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
+import { movedTo } from "./package-moves.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
@@ -713,6 +714,8 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
   // new bytes each time would fill the bucket with files nobody counts.
   const isNew = !(await env.ARTIFACTS.head(versionKey));
   if (env.DB) {
+    const moved = isNew && (await refuseMoved(env, route));
+    if (moved) return moved;
     const upload = [env.DB, principal.userId, route.org, route.name, bytes.byteLength];
     const isLimited = isNew && !principal.operator;
     // Asked first, because looking at the repository uses up our quota there.
@@ -775,6 +778,9 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
         body: { error: "not_an_org_member", detail: `${route.org} changed hands, or this token was revoked, during the upload` },
       };
     }
+    // It may have moved during the upload too. A move takes this lock alone.
+    const moved = env.DB && (await refuseMoved(env, route));
+    if (moved) return moved;
     // The claim. `If-None-Match: *` makes this one create-if-absent operation in
     // R2, so exactly one of any number of concurrent publishes establishes the
     // version. `put` answers null when the precondition fails.
@@ -810,6 +816,15 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
       version: route.version,
       sha256: digest,
     },
+  };
+}
+
+/** A package that moved takes no new versions under its old name. */
+async function refuseMoved(env, { org, name }) {
+  const to = await movedTo(env.DB, org, name);
+  return to && {
+    status: 409,
+    body: { error: "package_moved", detail: `${packageName(org, name)} has moved to ${to}. Publish new versions under that name` },
   };
 }
 
