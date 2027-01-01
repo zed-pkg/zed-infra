@@ -27,6 +27,7 @@ import {
   SIGNUP_SECONDS,
 } from "../../shared/registry-db.js";
 import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
+import { whoCookie } from "./last-sign-in.js";
 import { accountPage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providerName, providersFor } from "./providers.js";
 
@@ -149,11 +150,14 @@ export async function callback({ request, env, url, user }) {
 const stop = (title, html, status) => page(title, html, { status, cookies: [clearLogin, clearSignup] });
 const unconfirmed = ({ name }) => stop(`${name} did not confirm the sign-in`, '<p>Nothing was changed. <a href="/">Start again</a>.</p>', 502);
 
+/** For the browser to remember. A kept sign-up has no address any more, and the browser got it before that. */
+const remembered = (person) => (person.email === undefined ? [] : [whoCookie(person)]);
+
 async function finishSignIn(env, { name }, person, to, create) {
   const { userId, error } = await signIn(env.DB, person, { create });
   if (error === "no_account") {
     const secret = await keepSignup(env.DB, person);
-    return redirect("/signup", [clearLogin, cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS)]);
+    return redirect("/signup", [clearLogin, cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS), ...remembered(person)]);
   }
   if (error === "known_email") {
     return stop(
@@ -166,7 +170,7 @@ async function finishSignIn(env, { name }, person, to, create) {
   }
   if (error) return stop("This account is disabled", "<p>Contact the registry operator.</p>", 403);
   const session = await createSession(env.DB, userId);
-  return redirect(TARGETS[to] ?? "/", [clearLogin, clearSignup, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
+  return redirect(TARGETS[to] ?? "/", [clearLogin, clearSignup, cookie(SESSION_COOKIE, session, SESSION_SECONDS), ...remembered(person)]);
 }
 
 async function finishShow(env, user, provider, key, token, to) {

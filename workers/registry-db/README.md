@@ -1,6 +1,6 @@
 # Registry database
 
-One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
+One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts` and `mcp`.
 
 - **D1 decides who may write:** users, sessions, tokens, orgs, members, the package catalogue and an audit log.
 - **R2 decides what exists.** A version is claimed by one create-if-absent write, and installs read only R2. If D1 is down, publishing stops and installs continue.
@@ -9,7 +9,7 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
 
 ## Set it up once
 
-1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts` and `registry-backup`.
+1. `npx wrangler d1 create zpkg-registry`, then put the printed id into the `wrangler.toml` of `registry-proxy`, `accounts`, `mcp` and `registry-backup`.
 2. Give the deploy token (`CLOUDFLARE_WORKERS_DEPLOY_TOKEN`) the "D1 Edit" permission.
 3. Create a GitHub OAuth app with the callback `https://auth.zpkg.net/callback`. Put its client id into `accounts/wrangler.toml` and `registry-proxy/wrangler.toml`, and its secret into the repository secret `ZPKG_OAUTH_CLIENT_SECRET`.
 4. For each other provider you want, make an OAuth app with the same callback. Put its client id into `accounts/wrangler.toml` and its secret into the repository secret. A provider without both is not offered.
@@ -19,7 +19,8 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy` and `accounts`.
    | GitLab | a group's Settings, Applications; "Confidential" | `openid`, `profile`, `email` | `ZPKG_GITLAB_CLIENT_SECRET` |
    | Google | Google Cloud console, OAuth client of type "Web application"; publish the consent screen | `openid`, `email`, `profile` | `ZPKG_GOOGLE_CLIENT_SECRET` |
    | Atlassian | developer.atlassian.com, OAuth 2.0 integration; switch on sharing under "Distribution", or only you can use it | User identity API, `read:me` | `ZPKG_ATLASSIAN_CLIENT_SECRET` |
-   | Bitbucket (shows workspaces, no sign-in) | a workspace's settings, OAuth consumers; "private consumer" | Account: Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
+   | Bitbucket | a workspace's settings, OAuth consumers; "private consumer" | Account: Email and Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
+   | Hugging Face (sign-in only, proves no org name) | huggingface.co/settings/applications/new | `openid`, `profile`, `email` | `ZPKG_HUGGINGFACE_CLIENT_SECRET` |
 
 5. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
@@ -27,7 +28,7 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 ## Accounts
 
-People sign in with GitHub, GitLab, Google or Atlassian. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
+People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
 `/signup` creates an account, and `/login` only finds one. Somebody who signs in without an account goes to `/signup`, which shows who they are at that provider and asks whether to create it, without another trip to the provider. Until then `signups` keeps what the provider said, for ten minutes, with the address only as a hash. Somebody who signs up and has an account already is signed in.
 
@@ -41,16 +42,20 @@ Accounts from before 0005 have no address until their next sign-in with GitHub. 
 
 The name `foo` takes two proofs, shown by one person within an hour:
 
-- a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` (`accounts/src/domains.js`). Subdomains such as foo.github.io do not count;
-- an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`).
+- an account or organization `foo` on GitHub, GitLab or Bitbucket, which they own (`accounts/src/providers.js`);
+- either a domain `foo.<any ending>`, by a TXT record at `_zpkg.<domain>` (`accounts/src/domains.js`), or the name `foo` on a second of these hosts. Subdomains such as foo.github.io do not count, and neither do two domains.
 
-One alone is not enough, because foo.com, foo.org and github.com/foo can be three different owners. With both, the org is plain `foo`, whatever the ending of the domain. If two people each have both, the first to claim gets it. npm cannot be a proof, because it has no sign-in for other sites.
+One alone is not enough, because foo.com, foo.org and github.com/foo can be three different owners. With two, the org is plain `foo`, whatever the ending of the domain. If two people each have two, the first to claim gets it. Two hosts are the weaker way: a name that is still free on both costs nothing to register. `verified_by` shows which way was used. npm cannot be a proof, because it has no sign-in for other sites.
 
-We read the list of organizations once, and GitHub's and GitLab's access is given back right after. Members who are not owners cannot claim. A GitLab group must be public, because GitLab tells us only its name and we look up its permanent id. `account_proofs` holds the proofs. `orgs.verified_by` keeps both, such as `github:123 dns:foo.org`; an org from before this rule has only the first. A person who renames the account or loses the domain later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
+We read the list of organizations once, and GitHub's and GitLab's access is given back right after. Members who are not owners cannot claim. A GitLab group must be public, because GitLab tells us only its name and we look up its permanent id. `account_proofs` holds the proofs. `orgs.verified_by` keeps both, such as `github:123 dns:foo.org` or `github:123 gitlab:456`; an org from before this rule has only the first. A person who renames the account or loses the domain later keeps the org, and the next holder of the name cannot take it. The operator settles disputes.
 
 `isReservedOrg` in `shared/registry-db.js` holds the names nobody can claim: ours, other registries, well-known hosts, and top-level domains (`shared/top-level-domains.js`), because `@com.acme.http` would read as a package of acme.com's owner. An org that already has packages in R2 cannot be claimed either, in any spelling; an operator gives it to its owner.
 
-To give a reserved name, or an org with older packages, to a person who has signed in, an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
+The table `reserved_orgs` adds well-known companies and projects. The list is in `migrations/0006_reserved_orgs.sql`, without `-` and `_`, so `red-hat` is as reserved as `redhat`. It leaves out companies whose name is an ordinary word that many projects use. To change it, add a migration. An org that has an owner already keeps its name.
+
+**Codes.** The owner of a reserved name writes to the operator (`shared/contact.js`), from an address at the company's own domain. Anybody can write any sender into an email, so always answer to that address and never to another one they mention. An operator makes a code at https://app.zpkg.net/codes and sends it there. Whoever signs in and enters it under "Your organizations" gets the name. It works once and for 20 days, a newer code replaces it, and it never takes a name from somebody who has it (`shared/org-codes.js`). We keep only the hash. `OPERATORS` in `accounts/wrangler.toml` lists who can make codes.
+
+There is an older way without a code, for a person who has signed in with GitHub: an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
 
 ### Transfers
 
@@ -105,7 +110,22 @@ Repository and mirror addresses must be `https` with a public host name, or `git
 
 Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.
 
-A token may do only what was ticked when it was made: `upload`, `yank` or `claim`.
+A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
+
+## Search for AI tools
+
+`mcp` serves `https://mcp.zpkg.net/mcp` with three tools: `search_packages`, `get_package` and `my_packages`. One account may send 60 requests a minute, with all its tokens together (`ACCOUNT_LIMIT`).
+
+A search joins two lists: the text search of the registry, and the packages nearest in meaning in the Vectorize index `zpkg-packages`. A package's vector comes from its name, its description and the start of its README. What the index finds is looked up in D1 before it is shown, so a withdrawn version never appears. When the model or the index is down, the text search answers alone and says so.
+
+Publishing knows nothing of the index. Every five minutes the Worker looks for packages whose newest version is not in `package_vectors`, 20 at a time. What fails waits five minutes, then twice as long each time, up to a day.
+
+Another model in `mcp/src/embed.js` indexes everything again. Vectors of two models cannot be compared, so make a new index for it and change `index_name` too. To rebuild the index, empty `package_vectors`.
+
+Set it up once, before the first deploy of `mcp`, which fails otherwise:
+
+1. `npx wrangler vectorize create zpkg-packages --dimensions=768 --metric=cosine`
+2. Check that the deploy token may bind Vectorize and Workers AI, and may create the hostname `mcp.zpkg.net`.
 
 ## Versions from before accounts
 
@@ -117,7 +137,7 @@ aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<a
 
 ## Backups
 
-`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs` and `uploads`. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads`, `package_vectors` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
 
 To restore, create a new database, apply the migrations, and then:
 

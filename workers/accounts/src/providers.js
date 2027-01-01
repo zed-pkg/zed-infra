@@ -164,14 +164,32 @@ const atlassian = {
   },
 };
 
-/** Atlassian's code host. It only shows who owns a workspace, and is no way to sign in. */
+/** Atlassian's code host. Its app has its own permissions there, and the scope here can only ask for some of them. */
 const bitbucket = {
   name: "Bitbucket",
   id: "BITBUCKET",
   authorize: "https://bitbucket.org/site/oauth2/authorize",
   token: "https://bitbucket.org/site/oauth2/access_token",
   basicAuth: true,
+  scope: "account email",
   ownedScope: "account",
+
+  async person(token) {
+    const [profile, emails] = await Promise.all([
+      askJson("https://api.bitbucket.org/2.0/user", bearer(token)),
+      askJson("https://api.bitbucket.org/2.0/user/emails?pagelen=100", bearer(token)),
+    ]);
+    // Without the list we could not know that this person has an account already.
+    const subject = String(profile?.uuid ?? "").replace(/[{}]/g, "");
+    if (!isSubject(subject) || !Array.isArray(emails?.values)) return null;
+    const main = emails.values.find((email) => email?.is_primary === true && email.is_confirmed === true);
+    return {
+      provider: "bitbucket",
+      subject,
+      login: shownName(profile.display_name, "Bitbucket"),
+      ...address(main?.email, main !== undefined),
+    };
+  },
 
   async owned(token) {
     const accounts = [];
@@ -189,7 +207,29 @@ const bitbucket = {
   },
 };
 
-const PROVIDERS = { github, gitlab, google, atlassian, bitbucket };
+const huggingface = {
+  name: "Hugging Face",
+  id: "HUGGINGFACE",
+  authorize: "https://huggingface.co/oauth/authorize",
+  token: "https://huggingface.co/oauth/token",
+  pkce: true,
+  scope: "openid profile email",
+
+  async person(token) {
+    const claims = await askJson("https://huggingface.co/oauth/userinfo", bearer(token));
+    return isSubject(claims?.sub)
+      ? { provider: "huggingface", subject: claims.sub, login: shownName(claims.preferred_username, "Hugging Face"), ...address(claims.email, claims.email_verified) }
+      : null;
+  },
+
+  giveBack: (env, token) =>
+    askJson("https://huggingface.co/oauth/revoke", {
+      method: "POST",
+      body: new URLSearchParams({ client_id: env.HUGGINGFACE_CLIENT_ID, client_secret: env.HUGGINGFACE_CLIENT_SECRET, token }),
+    }),
+};
+
+const PROVIDERS = { github, gitlab, bitbucket, atlassian, google, huggingface };
 export const providerName = (key) => PROVIDERS[key]?.name ?? key;
 
 const isReady = (env, { id }) => Boolean(env[`${id}_CLIENT_ID`] && env[`${id}_CLIENT_SECRET`]);
