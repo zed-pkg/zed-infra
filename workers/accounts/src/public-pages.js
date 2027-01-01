@@ -6,6 +6,7 @@
  */
 
 import { findOrgs, nearInMeaning, packagesAt } from "../../shared/catalogue-search.js";
+import { orgKeys } from "../../shared/org-keys.js";
 import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
 import { overBrowseLimit, overReadLimit } from "../../shared/read-limit.js";
 import { logosOf, withLogo } from "./logos.js";
@@ -13,7 +14,9 @@ import { filesHref } from "./package-files.js";
 import { SEARCH_SCRIPT } from "./live-search.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
 import { scanOf } from "../../shared/version-scans.js";
+import { keysSection } from "./key-pages.js";
 import { scanSection } from "./scan-section.js";
+import { movedNote } from "./move-pages.js";
 import { day, escape, packageHref, packageList, page, problem, repositoryLink, size, table } from "./pages.js";
 
 const MAX_QUERY_LENGTH = 200;
@@ -103,7 +106,8 @@ export const showOrg = limited(async ({ env, user, params, offset }) => {
   return page(
     orgName(org.slug),
     `${org.verified ? "<p>This name is verified.</p>" : ""}
-     <h2>Packages</h2>${packageList(org.packages, logos, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE)}`,
+     <h2>Packages</h2>${packageList(org.packages, logos, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE)}
+     ${keysSection(await orgKeys(env.DB, org.slug))}`,
     { user, open: true, logo: logos.org(org.slug, 40) },
   );
 });
@@ -118,7 +122,7 @@ export const showPackage = limited(async ({ env, user, params: { org, name } }) 
   const logos = await logosOf(env.DB, [{ org, name }]);
   return page(
     packageName(org, name),
-    `${found.description ? `<p>${escape(found.description)}</p>` : ""}${repositoryLink(found.repo_url)}
+    `${movedNote(found)}${found.description ? `<p>${escape(found.description)}</p>` : ""}${repositoryLink(found.repo_url)}
      <p>Organization ${logos.org(org)} <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></p>
      ${table(["Version", "Published", "Size"], rows)}
      ${scanSection(version, await scanOf(env.DB, { org, name, version }))}`,

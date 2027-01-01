@@ -8,7 +8,7 @@
  * `passkey_challenges` and `cli_requests`, which last some minutes, `domain_codes` and `email_codes`, which last a day, and `reserved_orgs`,
  * `package_vectors` and `version_scans`, which are made again.
  */
-export const TABLES = ["org_codes", "org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "icons", "identity_emails", "identities", "passkeys", "recovery_codes", "authenticators", "usernames", "users"];
+export const TABLES = ["org_keys", "org_codes", "org_transfers", "package_moves", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "icons", "identity_emails", "identities", "passkeys", "recovery_codes", "authenticators", "usernames", "users"];
 
 const FORMAT = 1;
 const PAGE = 500;

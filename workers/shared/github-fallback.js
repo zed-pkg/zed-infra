@@ -193,6 +193,7 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
     methods: ["PUT"],
   },
   { name: "claim_org", pattern: /^\/v1\/orgs$/, methods: ["POST"] },
+  { name: "org_keys", pattern: /^\/v1\/orgs\/([a-z0-9._-]+)\/keys$/, methods: ["GET", "HEAD", "PUT"] },
   {
     name: "audit_verify",
     pattern: /^\/v1\/orgs\/([a-z0-9-]+)\/audit\/verify$/,

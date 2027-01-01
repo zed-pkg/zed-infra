@@ -120,6 +120,18 @@ Before you switch transfers on, `zed` has to warn people when a package they use
 
 The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. When orgs can have more than one owner, the co-owners need that notice after the transfer too.
 
+### Moving one package
+
+`shared/package-moves.js` gives a package another name, in the same org or in another one. The org is part of the name, and the name is in every archive, so the old versions cannot go along:
+
+- **The old name** keeps its versions, and they still install. It takes no new ones (409 `package_moved`), its page points to the new name, and the registry's listing says so in `moved_to`, such as `"@acme.net.http"`, once a version can be installed there. Withdrawing a version there still works.
+- **The new name** gets the next versions. It may be a package that exists already, but not one that has moved away itself.
+- **Nobody is moved without noticing.** A project gets code from the new org only after somebody writes the new name into it. So this does not wait for `TRANSFERS_ENABLED`, but `zed` does not show `moved_to` yet.
+
+Somebody who owns both orgs moves a package at once. Otherwise an owner of the new org has five days to approve, and then either side can stop it for seven days. An owner of the old org can open the old name again at any time. Starting and approving need a sign-in from the last 10 minutes, and one person can start five a day.
+
+The last step is one D1 transaction under the lock of the old org, as for a transfer. The accounts Worker runs it every hour for moves that are due. `packages.moved_to_org` and `moved_to_name` say where a package is now, and `package_moves` is the history. The listing is the one answer about a move that installers read, and it leaves `moved_to` out when D1 does not answer within half a second.
+
 ## Publishing
 
 A publisher must control the repository that the manifest names. On GitHub and GitLab it holds `.well-known/zpkg-verify.txt` with the line `zpkg-verify=<org id>`; on GitHub the owner's `.github` repository can hold it for all of them. A refused publish prints the exact line. A repository that was renamed must be declared by its current name. Other Git hosts are not checked yet, and are recorded as `unchecked_host`. A manifest without a repository is refused. `repo_id` is the permanent id at the host that the address names.
@@ -170,6 +182,14 @@ Repository and mirror addresses must be `https` with a public host name, or `git
 Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.
 
 A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
+
+**Signatures.** An org can register the public keys it signs with (`org_keys`, `shared/org-keys.js`). As long as it has an active one, the registry refuses every upload without a good signature of an active key (`signature_required`, `invalid_signature`, 422), whatever the token, and also an upload from the website. So a stolen token is not enough. That is also why no token can change keys: an owner does it at `app.zpkg.net/keys?org=…`, at most 10 minutes after signing in with the second factor.
+
+- A retired key signs nothing new, and its older versions stay good. A revoked one was stolen: `zed` takes no version signed with it into a project any more. Neither can be undone, and no key is ever deleted.
+- When an org changes hands, its active keys are retired.
+- `GET /v1/orgs/{org}/keys` and `signing_keys` of a package show all keys. `zed` checks each version with them and keeps the key in the lockfile. Without the database a package answers 503, because `zed` could not tell that a signature is missing. Locked versions still install.
+- `enrolled_at` is rounded up, and the keys are read after `received_at` is set. So a version without a signature is always older than the first key, and `zed` refuses a newer one.
+- `shared/signed-versions-v1.json` has samples of the signed bytes. zed-cli has the same file.
 
 **Circular dependencies.** Packages that depend on each other compile and install, with a warning, but nobody can publish them: with exact versions, no one of them can be released or checked alone. `shared/circular.js` follows everything a new version depends on, through the versions an installer would take now. It refuses when it finds any circle, also one that the new version only leads to, and names up to ten of them. `zed publish` does the same before it uploads, and also looks at packages in local folders. What the registry cannot see:
 

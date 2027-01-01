@@ -243,6 +243,11 @@ test("a package is shown with its checksums", async () => {
   assert.deepEqual([shown.latest, shown.repository_proven, shown.organization_verified], ["1.1.0", true, true]);
   assert.deepEqual(shown.versions.map(({ version }) => version), ["1.1.0", "1.0.0"]);
   assert.deepEqual([shown.versions[0].sha256, shown.versions[0].published], [hash, "1970-01-02"]);
+  assert.equal(shown.moved_to, undefined);
+  await env.DB.prepare("UPDATE packages SET moved_to_org = 'other', moved_to_name = 'time.zones' WHERE org = 'acme' AND name = 'time.zones'").run();
+  assert.equal((await call("get_package", { name: "@acme.time.zones" })).structuredContent.moved_to, undefined, "nothing to install there yet");
+  await publish("other", "time.zones", "2.0.0", "Works with dates", "x", { at: 86400 });
+  assert.equal((await call("get_package", { name: "@acme.time.zones" })).structuredContent.moved_to, "@other.time.zones");
   assert.match((await call("get_package", { name: "no such thing" })).content[0].text, /not a package name/);
   assert.match((await call("get_package", { name: "@acme.time.none" })).content[0].text, /no such package/);
 });

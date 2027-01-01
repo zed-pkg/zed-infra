@@ -1,6 +1,6 @@
 import { archive, tarEntry, tarGz } from "./archive.mjs";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, generateKeyPairSync, sign } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
@@ -2343,6 +2343,111 @@ test("a signed release needs the time it was signed with", async () => {
   assert.equal((await signed("2026-12-29T10:00:00Z")).status, 201);
 });
 
+/** A key as `zed key generate` makes it, and the signature that `zed publish` sends. */
+function signingKey(keyId) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const key = { key_id: keyId, public_key: base58(publicKey.export({ format: "der", type: "spki" }).subarray(-32)) };
+  const signed = (org, [project, name], version, content) => {
+    const bytes = Buffer.from(archive(content));
+    const meta = { published_at: "2026-12-29T10:00:00Z", vcs_commit: "c".repeat(40) };
+    const payload = {
+      org, project, name, version, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length,
+      format: "tar.gz", vcs_tag: `v${version}`, vcs_commit: meta.vcs_commit, published_at: meta.published_at,
+    };
+    const signature = base58(sign(null, Buffer.from(JSON.stringify(payload)), privateKey));
+    return { ...meta, signatures: [{ key_id: keyId, algorithm: "ed25519", signature_multibase: signature }] };
+  };
+  return { ...key, signed };
+}
+
+function base58(bytes) {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let text = "";
+  for (let number = BigInt(`0x${bytes.toString("hex")}`); number > 0n; number /= 58n) text = alphabet[Number(number % 58n)] + text;
+  return `z${"1".repeat(bytes.findIndex((byte) => byte !== 0))}${text}`;
+}
+
+test("an org with a signing key takes only what is signed with it", async () => {
+  const owner = await signIn(1500, "signer");
+  const token = await tokenFor(owner);
+  assert.equal((await claim(token, "signer")).status, 201);
+  const send = (version, key, { content = `signer ${version}`, as = content } = {}) =>
+    publish(token, "signer", "p.a", version, content, undefined, key?.signed("signer", ["p", "a"], version, as));
+  const read = async (path) => (await call("registry", `${REGISTRY}/v1${path}`)).json();
+  const keyPage = async (cookie = owner) => view("/keys?org=signer", cookie);
+  const add = (cookie, { key_id, public_key }) => post("/keys", cookie, { org: "signer", key_id, public_key });
+  const end = (cookie, { key_id }, state) => post("/keys/end", cookie, { org: "signer", key_id, state });
+  const [one, two] = [signingKey("one"), signingKey("two")];
+
+  assert.equal((await send("1.0.0")).status, 201);
+  assert.equal((await send("1.0.1", one)).status, 201, "a signature that nobody can check yet");
+  assert.equal((await read("/packages/signer/p.a/versions/1.0.1")).checks.signatures, "unchecked");
+  assert.deepEqual(await read("/orgs/signer/keys"), { keys: [] });
+  assert.equal((await read("/packages/signer/p.a")).signing_keys, undefined);
+  assert.match((await view("/orgs/signer", owner)).html, /Sign the packages of this organization/);
+
+  // Only an owner can add a key, on the website and soon after signing in.
+  const stranger = await signIn(1501, "signer-stranger");
+  assert.equal((await keyPage(stranger)).status, 403);
+  assert.equal((await add(stranger, one)).status, 403);
+  const member = await signIn(1502, "signer-member");
+  await db.prepare("INSERT INTO org_members (org, user_id, role) SELECT 'signer', id, 'publisher' FROM users WHERE login = 'signer-member'").run();
+  assert.equal((await add(member, one)).status, 403);
+  assert.doesNotMatch((await view("/orgs/signer", member)).html, /\/keys\?org/);
+  const put = await call("registry", `${REGISTRY}/v1/orgs/signer/keys`, { method: "PUT", body: "{}", headers: { authorization: `Bearer ${token}` } });
+  assert.deepEqual([put.status, (await put.json()).error], [403, "forbidden"]);
+  const sessions = (change) => db.prepare(`UPDATE sessions SET created_at = created_at ${change} WHERE user_id = (SELECT id FROM users WHERE login = 'signer')`).run();
+  await sessions("- 601");
+  assert.equal((await add(owner, one)).status, 403);
+  assert.match((await keyPage()).html, /sign-in from the last 10 minutes/);
+  await sessions("+ 601");
+  for (const bad of [{ key_id: "a/b" }, { key_id: "" }, { public_key: "zabc" }, { public_key: one.public_key.slice(1) }]) {
+    assert.equal((await add(owner, { ...one, ...bad })).status, 409, JSON.stringify(bad));
+  }
+  assert.deepEqual(await read("/orgs/signer/keys"), { keys: [] });
+
+  assert.equal((await add(owner, one)).status, 303);
+  assert.ok((await keyPage()).html.includes(one.public_key));
+  const { keys } = await read("/orgs/signer/keys");
+  assert.deepEqual(keys.map(({ key_id, algorithm, public_key_multibase, state }) => [key_id, algorithm, public_key_multibase, state]), [["one", "ed25519", one.public_key, "active"]]);
+  assert.deepEqual((await read("/packages/signer/p.a")).signing_keys, keys);
+  assert.ok((await read("/packages/signer/p.a/versions/1.0.0")).registry_received_at < keys[0].enrolled_at);
+
+  // A token alone is no longer enough, and nothing of a refused upload is kept.
+  const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
+  const uploads = () => db.prepare("SELECT count(*) AS n FROM uploads").first("n");
+  const before = await uploads();
+  assert.deepEqual(await status(send("2.0.0")), [422, "signature_required"]);
+  assert.deepEqual(await status(send("2.0.0", two)), [422, "invalid_signature"]);
+  assert.deepEqual(await status(send("2.0.0", one, { content: "changed", as: "signer 2.0.0" })), [422, "invalid_signature"]);
+  assert.equal(await bucket.head("metadata/signer/p.a/versions/2.0.0.json"), null);
+  assert.equal(await uploads(), before);
+  assert.equal((await send("2.0.0", one)).status, 201);
+  assert.equal((await read("/packages/signer/p.a/versions/2.0.0")).checks.signatures, "checked");
+  assert.match((await view("/orgs/signer")).html, /refuses one that is not/, "anybody can see the keys");
+
+  // Another key takes over. The same key cannot come back.
+  assert.equal((await add(owner, two)).status, 303);
+  assert.equal((await end(member, one, "retired")).status, 404);
+  assert.equal((await end(owner, one, "active")).status, 404);
+  assert.equal((await end(owner, one, "retired")).status, 303);
+  assert.equal((await add(owner, { ...one, key_id: "three" })).status, 409);
+  assert.deepEqual(await status(send("2.0.1", one)), [422, "invalid_signature"]);
+  assert.equal((await send("2.0.1", two)).status, 201);
+  assert.equal((await end(owner, one, "revoked")).status, 303, "it turned out to be stolen");
+  assert.match((await read("/orgs/signer/keys")).keys[0].revoked_reason, /^reported as stolen on \d{4}-/);
+  assert.match((await view("/orgs/signer", owner)).html, /added the signing key <code>two<\/code>/);
+
+  // Without the keys nobody can tell whether a signature is missing, so no new version is offered.
+  await db.prepare("ALTER TABLE org_keys RENAME TO org_keys_gone").run();
+  try {
+    assert.equal((await call("registry", `${REGISTRY}/v1/packages/signer/p.a`)).status, 503);
+    assert.equal((await call("registry", `${REGISTRY}/v1/packages/signer/p.a/versions/2.0.1`)).status, 200);
+  } finally {
+    await db.prepare("ALTER TABLE org_keys_gone RENAME TO org_keys").run();
+  }
+});
+
 test("repeating a publish repairs a version that was stored but not recorded", async () => {
   assert.equal((await publish(OPERATOR, "legacy-co", "repair")).status, 201);
   await db.prepare("DELETE FROM versions WHERE name = 'repair'").run();
@@ -3213,6 +3318,93 @@ test("either person can stop a transfer from an old session", async () => {
   assert.equal((await post("/transfers/end", taker, { id })).status, 303);
   assert.equal((await post("/transfers/end", owner, { id })).status, 409);
   assert.match(await (await call("app", `${SITE}/transfers`, { headers: { cookie: owner } })).text(), /the other person declined/);
+});
+
+test("a package moves to another name on the website", async () => {
+  const mover = await signIn(910, "mover");
+  const other = await signIn(911, "other-mover");
+  const [token, otherToken] = [await tokenFor(mover), await tokenFor(other)];
+  for (const [who, org] of [[token, "mover"], [otherToken, "other-mover"]]) assert.equal((await claim(who, org)).status, 201);
+  for (const name of ["net.http", "net.two"]) assert.equal((await publish(token, "mover", name)).status, 201);
+  const get = async (path, cookie = "") => (await call("app", `${SITE}${path}`, { headers: { cookie } })).text();
+  const send = async (path, cookie, fields) => {
+    const response = await post(path, cookie, fields);
+    return [response.status, response.headers.get("location") ?? (await response.text())];
+  };
+  const listing = async (org, name) => (await call("registry", `${REGISTRY}/v1/packages/${org}/${name}`)).json();
+
+  // In one org, at once.
+  assert.match(await get("/packages/mover/net.http", mover), /\/moves\/new\?org=mover&#38;name=net\.http/);
+  assert.match(await get("/moves/new?org=mover&name=net.http", mover), /action="\/moves"/);
+  const fields = { org: "mover", name: "net.http", to: " @mover.net.web " };
+  assert.equal((await send("/moves", other, fields))[0], 403);
+  assert.match((await send("/moves", mover, { ...fields, to: "net web" }))[1], /whole new name/);
+  assert.equal((await listing("mover", "net.http")).moved_to, undefined);
+  const [status1, path1] = await send("/moves", mover, fields);
+  assert.equal(status1, 303, path1);
+  assert.match(await get(path1, mover), /moved to <code>@mover\.net\.web/);
+  assert.equal((await listing("mover", "net.http")).moved_to, undefined, "nothing can be installed there yet");
+  assert.match(await get("/packages/mover/net.http"), /has moved to <code>@mover\.net\.web<\/code>\. The first version there is not out yet/);
+  const late = await publish(token, "mover", "net.http", "1.0.1");
+  assert.equal(late.status, 409);
+  const refusal = await late.json();
+  assert.deepEqual([refusal.error, refusal.detail], ["package_moved", "@mover.net.http has moved to @mover.net.web. Publish new versions under that name"]);
+  assert.deepEqual(await status(publish(token, "mover", "net.http")), [409, "version_already_published"]);
+  assert.equal((await call("registry", `${REGISTRY}/v1/packages/mover/net.http/versions/1.0.0`)).status, 200, "it still installs");
+  const yank = await call("registry", `${REGISTRY}/v1/packages/mover/net.http/versions/1.0.0/yank`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: '{"yanked":false}' });
+  assert.equal(yank.status, 200, "an old version can still be withdrawn or restored");
+  assert.equal((await publish(token, "mover", "net.web", "1.0.1")).status, 201);
+  const moved = await listing("mover", "net.http");
+  assert.deepEqual([moved.moved_to, moved.versions], ["@mover.net.web", ["1.0.0"]]);
+  assert.match(await get("/packages/mover/net.http"), /has moved to <a href="\/packages\/mover\/net\.web"/);
+
+  // Without the database, the listing only says nothing about the move.
+  await db.prepare("ALTER TABLE packages RENAME COLUMN moved_to_org TO gone").run();
+  try {
+    const without = await listing("mover", "net.http");
+    assert.deepEqual([without.versions, without.moved_to], [["1.0.0"], undefined]);
+  } finally {
+    await db.prepare("ALTER TABLE packages RENAME COLUMN gone TO moved_to_org").run();
+  }
+
+  assert.equal((await send("/moves/reopen", other, { org: "mover", name: "net.http" }))[0], 403);
+  assert.equal((await send("/moves/reopen", mover, { org: "mover", name: "net.http" }))[0], 303);
+  // It moves during an upload.
+  duringUpload = () => db.prepare("UPDATE packages SET moved_to_org = 'mover', moved_to_name = 'net.web' WHERE org = 'mover' AND name = 'net.http'").run();
+  assert.deepEqual(await status(publish(token, "mover", "net.http", "1.0.2")), [409, "package_moved"]);
+  assert.equal((await call("registry", `${REGISTRY}/v1/packages/mover/net.http/versions/1.0.2`)).status, 404);
+
+  // To somebody else's org.
+  const [, path] = await send("/moves", mover, { org: "mover", name: "net.two", to: "@other-mover.net.two" });
+  const id = path.split("/").at(-1);
+  assert.match(await get("/", other), /wants to move <code>@mover\.net\.two/);
+  assert.match(await get(path, other), /action="\/moves\/approve"/);
+  assert.doesNotMatch(await get(path, mover), /action="\/moves\/approve"/);
+  await db.prepare("UPDATE sessions SET created_at = created_at - 601").run();
+  assert.equal((await send("/moves/approve", other, { id }))[0], 403, "an old session is not enough");
+  assert.equal((await send("/moves", mover, fields))[0], 403);
+  await db.prepare("UPDATE sessions SET created_at = created_at + 601").run();
+  assert.equal((await send("/moves/approve", other, { id }))[0], 303);
+  assert.match(await get("/packages/mover/net.two", mover), /about to move/);
+  assert.match(await get("/", mover), /moves to/);
+  await db.prepare("UPDATE package_moves SET finish_at = unixepoch() WHERE id = ?").bind(id).run();
+
+  const locks = await mf.getDurableObjectNamespace("ORG_LOCK", "registry");
+  const lock = (action) =>
+    locks.get(locks.idFromName("mover")).fetch("https://org-lock/", { method: "POST", body: JSON.stringify({ action, kind: "shared", id: "test" }) });
+  const schedule = async () =>
+    assert.equal((await (await mf.getWorker("accounts")).scheduled({ scheduledTime: new Date(), cron: "41 * * * *" })).outcome, "ok");
+  await lock("acquire");
+  await schedule();
+  const isMoved = async () => (await get("/packages/mover/net.two")).includes("has moved to");
+  assert.equal(await isMoved(), false, "not in the middle of a publish");
+  await lock("release");
+  await schedule();
+  assert.equal(await isMoved(), true);
+  assert.match(await get("/orgs/other-mover", other), /took over <code>net\.two from mover\/net\.two/);
+  assert.equal((await publish(otherToken, "other-mover", "net.two", "2.0.0")).status, 201);
+  assert.equal((await listing("mover", "net.two")).moved_to, "@other-mover.net.two");
+  assert.deepEqual(await status(publish(token, "other-mover", "net.two", "2.0.1")), [403, "not_an_org_member"]);
 });
 
 test("without the switch there are no transfers", async () => {

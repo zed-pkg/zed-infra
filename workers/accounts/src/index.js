@@ -30,7 +30,9 @@ import {
 import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
+import { finishMoves, moveNotices } from "../../shared/package-moves.js";
 import { isOperator } from "../../shared/org-codes.js";
+import { orgKeys } from "../../shared/org-keys.js";
 import { withOrgLock } from "../../shared/org-lock.js";
 import * as cli from "./cli.js";
 import * as codes from "./codes.js";
@@ -52,10 +54,12 @@ import {
   redirect,
   tokensPage,
 } from "./pages.js";
+import * as moves from "./moves.js";
 import { dropPasskey, passkeyLogin, passkeySignIn, savePasskey, startPasskey } from "./passkeys.js";
 import { providersFor } from "./providers.js";
 import { mcpPage } from "./mcp-page.js";
 import { showFiles } from "./package-files.js";
+import * as keys from "./keys.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
 import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, pickUsername, show, signup, username, welcome } from "./sign-in.js";
@@ -88,7 +92,12 @@ export default {
       const user = await sessionUser(env.DB, readCookie(request, SESSION_COOKIE));
       if (route.signedIn && !user) return redirect("/");
       if (route.transfers && !transfersOn(env)) return notYours(user);
-      if (user && transfersOn(env)) user.notices = await noticesFor(env.DB, user.id);
+      if (user) {
+        [user.notices, user.moves] = await Promise.all([
+          transfersOn(env) ? noticesFor(env.DB, user.id) : [],
+          moveNotices(env.DB, user.id),
+        ]);
+      }
       return await route.handler({ request, env, url, user, params: route.params });
     } catch (error) {
       console.error("accounts request failed", error);
@@ -97,8 +106,9 @@ export default {
   },
 
   async scheduled(event, env) {
-    if (!transfersOn(env)) return holdTransfers(env.DB);
     const locked = (org, work) => withOrgLock(env, org, "exclusive", work);
+    console.log(`${await finishMoves(env.DB, locked)} packages moved`);
+    if (!transfersOn(env)) return holdTransfers(env.DB);
     console.log(`${await finishTransfers(env.DB, locked)} orgs changed hands`);
   },
 };
@@ -177,6 +187,14 @@ const SIGNED_IN = {
   "POST /codes": withForm(codes.issue),
   "POST /codes/cancel": withForm(codes.cancel),
   "POST /codes/use": withForm(codes.use),
+  "GET /keys": withForm(keys.show),
+  "POST /keys": withForm(keys.add),
+  "POST /keys/end": withForm(keys.end),
+  "GET /moves/new": withForm(moves.ask),
+  "POST /moves": withForm(moves.start),
+  "POST /moves/approve": withForm(moves.approve),
+  "POST /moves/end": withForm(moves.end),
+  "POST /moves/reopen": withForm(moves.reopen),
   "GET /publish": publishForm,
   "POST /publish": sendToRegistry,
   "POST /icons": saveIcon,
@@ -220,6 +238,9 @@ function findRoute(method, pathname) {
   }
   if (area === "icons" && name === undefined && SHA256.test(org)) return { handler: showIcon, signedIn: false, params: { sha256: org } };
   if (area === "transfers" && name === undefined && UUID.test(org)) return transferRoute(transfers.show, { id: org });
+  if (area === "moves" && name === undefined && UUID.test(org)) {
+    return { handler: withForm(moves.show), signedIn: true, params: { id: org } };
+  }
   if (area === "packages" && isPackageCoordinate(org, name)) {
     return { handler: onePackage, signedIn: false, params: { org, name } };
   }
@@ -283,12 +304,13 @@ async function oneOrg(context) {
   const offset = offsetOf(url);
   const found = user && (await orgOfUser(env.DB, user.id, params.org, offset));
   if (!found) return open.showOrg({ ...context, offset });
-  const [logos, role] = await Promise.all([
+  const [logos, role, signing] = await Promise.all([
     logosOf(env.DB, [params, ...found.packages.items]),
     memberRole(env.DB, user.id, params.org),
+    orgKeys(env.DB, params.org),
   ]);
   const isOwner = role === "owner";
-  return orgPage(user, found, logos, { isOwner, canTransfer: isOwner && transfersOn(env), offset, pageSize: PACKAGES_PER_PAGE });
+  return orgPage(user, found, logos, { isOwner, canTransfer: isOwner && transfersOn(env), keys: signing, offset, pageSize: PACKAGES_PER_PAGE });
 }
 
 async function claimOrg({ request, env, user }) {

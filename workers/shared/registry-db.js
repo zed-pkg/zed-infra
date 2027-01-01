@@ -933,11 +933,15 @@ export async function publicOrg(db, org, offset = 0) {
   return { ...found.results[0], packages: onePage(packages.results) };
 }
 
+/** SQL: 1 when package `p` has moved and a version can be installed under its new name. */
+export const MOVE_READY = `EXISTS (SELECT 1 FROM versions v
+  WHERE v.org = p.moved_to_org AND v.name = p.moved_to_name AND v.yanked = 0 AND v.removed_at IS NULL)`;
+
 /** What anybody may see of a package with its last 200 versions, or null when none can be installed. */
 export async function publicPackage(db, org, name) {
   if (isOtherRegistryName(org)) return null;
   const [found, versions] = await db.batch([
-    db.prepare("SELECT description, repo_url FROM packages WHERE org = ? AND name = ?").bind(org, name),
+    db.prepare(`SELECT p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready FROM packages p WHERE p.org = ? AND p.name = ?`).bind(org, name),
     db
       .prepare(
         `SELECT v.version, v.size, v.received_at FROM packages p JOIN versions v ON v.org = p.org AND v.name = p.name
@@ -963,7 +967,9 @@ export async function packageOfUser(db, userId, org, name) {
   const [found, versions] = await db.batch([
     db
       .prepare(
-        `SELECT p.org, p.name, p.description, p.repo_url FROM packages p JOIN org_members m ON m.org = p.org
+        `SELECT p.org, p.name, p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready, m.role,
+           (SELECT id FROM package_moves WHERE org = p.org AND name = p.name AND ended_at IS NULL) AS move_id
+         FROM packages p JOIN org_members m ON m.org = p.org
          WHERE m.user_id = ? AND p.org = ? AND p.name = ?`,
       )
       .bind(userId, org, name),
