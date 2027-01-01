@@ -38,6 +38,7 @@ import {
 import { terraformModuleUrl } from "../../shared/native-terraform-module.js";
 import { edgeIsBackend, handleEdgeBackend, publishResponse } from "./edge-backend.js";
 import { NonPublicObjectError } from "../../shared/public-visibility.js";
+import { overInstallLimit } from "../../shared/read-limit.js";
 
 
 const MAX_NATIVE_DIGEST_BYTES = 32 * 1024 * 1024;
@@ -74,6 +75,13 @@ export default {
 
     if (decision.action === REGISTRY_ACTION.HEALTH && env.REGISTRY_BACKEND === "edge") {
       return responseForMethod(request.method, await edgeHealth(env));
+    }
+
+    if (["GET", "HEAD"].includes(request.method) && decision.action !== REGISTRY_ACTION.HEALTH && (await overInstallLimit(request, env))) {
+      return responseForMethod(
+        request.method,
+        problem(429, "rate_limited", "too many requests from this address; try again in a minute", { "retry-after": "60" }),
+      );
     }
 
     if (edgeIsBackend(env)) {

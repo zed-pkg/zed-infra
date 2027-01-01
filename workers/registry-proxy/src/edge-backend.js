@@ -57,6 +57,7 @@ export function publishResponse(result) {
   // The response body stays exactly the published contract; the mirror outcome
   // rides in a header so an operator can see it.
   if (result.ghcr) headers["x-zpkg-ghcr"] = result.ghcr.ok ? "mirrored" : result.ghcr.reason;
+  if (result.retryAfter) headers["retry-after"] = String(result.retryAfter);
   return jsonResponse(result.body, result.status, { source: "edge-r2", headers });
 }
 

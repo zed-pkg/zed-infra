@@ -28,7 +28,7 @@ const claim = (person, name, now = T0) => claimOrg(db, person, name, async () =>
 const outcome = async (id) => (await first("SELECT outcome FROM org_transfers WHERE id = ?", id)).outcome;
 const publishOne = (name) =>
   db.batch([
-    db.prepare("INSERT INTO packages VALUES (?, 'net.http', 'net.http', NULL, NULL, 1, 1)").bind(name),
+    db.prepare("INSERT INTO packages (org, name, collision_key, description, repo_url, created_at, updated_at) VALUES (?, 'net.http', 'net.http', NULL, NULL, 1, 1)").bind(name),
     db.prepare("INSERT INTO versions VALUES (?, 'net.http', '1.0.0', 'aa', 3, 'x', 'none', NULL, NULL, NULL, 5, 0, NULL)").bind(name),
   ]);
 /** As if github.com/<name> and the domain <name>.org now belong to this person. */

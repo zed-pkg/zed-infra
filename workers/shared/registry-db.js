@@ -17,8 +17,12 @@ export const PROOF_SECONDS = 3600;
 export const MAX_TOKEN_DAYS = 365;
 export const MAX_ACTIVE_TOKENS = 50;
 export const MAX_ORGS_PER_USER = 10;
-/** What one account may publish in 24 hours. */
-export const MAX_DAILY_VERSIONS = 200;
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+const WEEK = 7 * DAY;
+/** What one account may publish: how many, in how many seconds. */
+export const VERSION_LIMITS = [[5, HOUR], [100, WEEK]];
+export const NEW_PACKAGE_LIMITS = [[3, 20 * 60], [10, DAY], [20, WEEK]];
 export const MAX_DAILY_BYTES = 1024 ** 3;
 export const TOKEN_SCOPES = ["upload", "yank", "claim"];
 
@@ -71,6 +75,8 @@ const isUnused = (user) =>
    AND NOT EXISTS (SELECT 1 FROM orgs WHERE created_by = ${user})
    AND NOT EXISTS (SELECT 1 FROM tokens WHERE user_id = ${user})
    AND NOT EXISTS (SELECT 1 FROM versions WHERE published_by = ${user})
+   AND NOT EXISTS (SELECT 1 FROM packages WHERE created_by = ${user})
+   AND NOT EXISTS (SELECT 1 FROM uploads WHERE user_id = ${user})
    AND NOT EXISTS (SELECT 1 FROM org_transfers WHERE ${user} IN (started_by, to_user))`;
 
 /**
@@ -467,16 +473,70 @@ export async function reservePackage(db, principal, org, name, now = unixNow()) 
   return holder.name === name ? null : holder.name;
 }
 
-/** Parallel uploads can pass this a little; it only has to stop a flood. */
-export async function overDailyLimit(db, userId, size, now = unixNow()) {
-  const { versions, bytes } = await db
-    .prepare(
-      `SELECT count(*) AS versions, coalesce(sum(size), 0) AS bytes FROM versions
-       WHERE published_by = ? AND received_at > ?`,
-    )
-    .bind(userId, now - 86400)
-    .first();
-  return versions >= MAX_DAILY_VERSIONS || bytes + size > MAX_DAILY_BYTES;
+/** SQL: this account is below all of `limits`. ?1 is the account and ?2 the time. */
+const isBelow = (limits, table, user, at) =>
+  limits.map(([most, seconds]) => `(SELECT count(*) FROM ${table} WHERE ${user} = ?1 AND ${at} > ?2 - ${seconds}) < ${most}`).join(" AND ");
+
+/**
+ * Count one upload of a new version, and reserve its package if that is new
+ * too. Returns null, or what `reachedLimit` says.
+ *
+ * Checking and counting are one statement, so uploads at the same time cannot
+ * all pass on the same free place. A package with another spelling of the name
+ * counts nothing here; `reservePackage` refuses it.
+ */
+export async function countUpload(db, userId, org, name, size, now = unixNow()) {
+  const id = crypto.randomUUID();
+  const key = collisionKey(name);
+  const [, counted] = await db.batch([
+    db.prepare("DELETE FROM uploads WHERE user_id = ? AND at <= ?").bind(userId, now - WEEK),
+    db
+      .prepare(
+        `INSERT INTO uploads (id, user_id, at, size) SELECT ?3, ?1, ?2, ?4
+         WHERE ${isBelow(VERSION_LIMITS, "uploads", "user_id", "at")}
+           AND (SELECT coalesce(sum(size), 0) FROM uploads WHERE user_id = ?1 AND at > ?2 - ${DAY}) + ?4 <= ${MAX_DAILY_BYTES}
+           AND (EXISTS (SELECT 1 FROM packages WHERE org = ?5 AND name = ?6)
+             OR (NOT EXISTS (SELECT 1 FROM packages WHERE org = ?5 AND collision_key = ?7)
+               AND ${isBelow(NEW_PACKAGE_LIMITS, "packages", "created_by", "created_at")}))`,
+      )
+      .bind(userId, now, id, size, org, name, key),
+    db
+      .prepare(
+        `INSERT INTO packages (org, name, collision_key, created_at, updated_at, created_by)
+         SELECT ?1, ?2, ?3, ?4, ?4, ?5 WHERE EXISTS (SELECT 1 FROM uploads WHERE id = ?6) ON CONFLICT DO NOTHING`,
+      )
+      .bind(org, name, key, now, userId, id),
+  ]);
+  return counted.meta.changes > 0 ? null : reachedLimit(db, userId, org, name, size, now);
+}
+
+/** The limit that stops this upload, as `{ limit, most, seconds, wait }` with `wait` in seconds, or null. */
+export async function reachedLimit(db, userId, org, name, size, now = unixNow()) {
+  const [known, ...oldest] = await db.batch([
+    db.prepare("SELECT 1 FROM packages WHERE org = ? AND collision_key = ?").bind(org, collisionKey(name)),
+    // A limit of 5 is reached while the fifth newest still counts.
+    ...VERSION_LIMITS.map(([most]) =>
+      db.prepare("SELECT at FROM uploads WHERE user_id = ? ORDER BY at DESC LIMIT 1 OFFSET ?").bind(userId, most - 1)),
+    ...NEW_PACKAGE_LIMITS.map(([most]) =>
+      db.prepare("SELECT created_at AS at FROM packages WHERE created_by = ? ORDER BY created_at DESC LIMIT 1 OFFSET ?").bind(userId, most - 1)),
+    // The newest upload that leaves no room for this one, together with those after it.
+    db
+      .prepare(
+        `SELECT max(at) AS at FROM (SELECT at, sum(size) OVER (ORDER BY at DESC, id) AS used FROM uploads WHERE user_id = ? AND at > ?)
+         WHERE used + ? > ${MAX_DAILY_BYTES}`,
+      )
+      .bind(userId, now - DAY, size),
+  ]);
+  const limits = [
+    ...VERSION_LIMITS.map((limit) => ["versions", ...limit]),
+    ...NEW_PACKAGE_LIMITS.map((limit) => ["packages", ...limit]),
+    ["bytes", MAX_DAILY_BYTES, DAY],
+  ];
+  const reached = limits
+    .map(([limit, most, seconds], n) => ({ limit, most, seconds, wait: (oldest[n].results[0]?.at ?? -Infinity) + seconds - now }))
+    .filter(({ limit, wait }) => wait > 0 && (limit !== "packages" || known.results.length === 0));
+  // The one that lasts longest, so that nobody waits for nothing.
+  return reached.sort((a, b) => b.wait - a.wait)[0] ?? null;
 }
 
 /**

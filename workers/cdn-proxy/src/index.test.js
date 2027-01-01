@@ -366,3 +366,23 @@ test("explicitly public objects remain downloadable", async () => {
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "public");
 });
+
+test("downloads share the budget for installs, and a refusal reads nothing", async () => {
+  const key = `artifacts/${SHA}.tar.gz`;
+  const env = { INSTALL_LIMIT: { limit: async () => ({ success: false }) } };
+  const headers = { "cf-connecting-ip": "203.0.113.7" };
+  for (const method of ["GET", "HEAD"]) {
+    const { response, store } = await call(`/${key}`, { method, headers, objects: { [key]: "payload" }, env });
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get("retry-after"), "60");
+    assert.deepEqual(store.reads, []);
+  }
+  assert.equal((await call("/healthz", { headers, env })).response.status, 200);
+  const fromRegistry = await call(`/${key}`, { objects: { [key]: "payload" }, env });
+  assert.equal(fromRegistry.response.status, 200, "the registry has counted this one already");
+});
+
+test("the registry and the CDN count installs together", async () => {
+  const limitOf = async (worker) => (await readFile(new URL(`../../${worker}/wrangler.toml`, import.meta.url), "utf8")).match(/name = "INSTALL_LIMIT"\n.*\n.*/)[0];
+  assert.equal(await limitOf("cdn-proxy"), await limitOf("registry-proxy"));
+});
