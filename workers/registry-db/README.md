@@ -120,7 +120,15 @@ Repository and mirror addresses must be `https` with a public host name, or `git
 
 Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.
 
-A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
+A token may do only what was ticked when it was made: `upload`, `circular`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
+
+`circular` is for packages that depend on each other in a circle. They install, with a warning, but an Atto compiler refuses them, and with exact versions no one of them can be released alone. So publishing one takes this permission besides `upload`, and the website, which has no token, cannot do it. A version keeps its `dependencies` in its document in R2, and an upload follows them (`shared/circular.js`) through the versions an installer would take now. What that cannot see:
+
+- The first package of a circle passes, because the others do not exist yet. The one that closes the circle is refused.
+- Two uploads at the same moment can close a circle together.
+- Packages that are not in our bucket, such as those found on GitHub only, are not followed.
+
+The dependencies come from the archive, and not from what the client says about it. A version from before this check has none in its document, so its archive is read then. Above 200 dependencies to follow, the permission is needed too.
 
 ## Search for AI tools
 

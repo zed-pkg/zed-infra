@@ -23,6 +23,8 @@ import { parse } from "../node_modules/smol-toml/dist/index.js";
 import { parsePackageName } from "./package-segment.js";
 
 const LEGACY = ".ores.pkg.toml";
+/** `zed` installs by this one. Every package has it, also one with an Atto manifest. */
+const ZED = ".zpkg.toml";
 /** The manifests of what can be published, with the kind that each stands for. */
 const KINDS = new Map([[".atto.pkg.toml", "library"], [".atto.cli.toml", "cli"], [".atto.daemon.toml", "daemon"], [LEGACY, "library"]]);
 const APPS = new Set([".atto.toml", ".atto.app.toml"]);
@@ -46,17 +48,38 @@ class Refused extends Error {}
 
 /** Null when the archive may be published as this package, or what is wrong. */
 export async function manifestProblem(bytes, fullName, version) {
+  return (await readManifest(bytes, fullName, version)).problem;
+}
+
+/**
+ * `{ problem }` as above, and without one the `dependencies` that installers
+ * and compilers find in the archive. `=1.4.2` means that version only.
+ */
+export async function readManifest(bytes, fullName, version) {
   try {
+    const dependencies = {};
     // Installers go by the first bytes and not by the declared format.
     const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-    for (const found of zip ? zipManifests(bytes) : await tarManifests(bytes)) check(found, fullName, version);
-    return null;
+    for (const found of zip ? zipManifests(bytes) : await tarManifests(bytes)) {
+      Object.assign(dependencies, found.file === ZED ? zedDependencies(found.bytes) : check(found, fullName, version));
+    }
+    return { problem: null, dependencies };
   } catch (error) {
-    return error instanceof Refused ? error.message : "the archive cannot be read";
+    return { problem: error instanceof Refused ? error.message : "the archive cannot be read" };
   }
 }
 
 const isTable = (value) => typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
+
+/** An installer cannot read a broken one either, so that is not for us to refuse. */
+function zedDependencies(bytes) {
+  try {
+    const { dependencies } = parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return isTable(dependencies) ? dependencies : {};
+  } catch {
+    return {};
+  }
+}
 
 function check({ file, bytes }, fullName, version) {
   let document;
@@ -81,11 +104,12 @@ function check({ file, bytes }, fullName, version) {
   if (kind === "library" && document.overrides !== undefined && !(isTable(document.overrides) && Object.keys(document.overrides).length === 0)) {
     throw new Refused(`${file} cannot have [overrides]; only the app, command or daemon that uses it decides`);
   }
-  checkDependencies(file, document.dependencies ?? {}, fullName);
+  return checkDependencies(file, document.dependencies ?? {}, fullName);
 }
 
 function checkDependencies(file, dependencies, fullName) {
   if (!isTable(dependencies)) throw new Refused(`${file}: [dependencies] has to be a table`);
+  const own = {};
   for (const [name, value] of Object.entries(dependencies)) {
     const wanted = isTable(value) ? value : { version: value };
     const unknown = Object.keys(wanted).find((field) => !DEPENDENCY_FIELDS.has(field));
@@ -98,7 +122,9 @@ function checkDependencies(file, dependencies, fullName) {
     if (typeof wanted.version !== "string" || !EXACT.test(wanted.version)) {
       throw new Refused(`${file}: ${name} needs an exact version such as "1.4.2"; only an app may use a range or a path alone`);
     }
+    if ((wanted.source ?? "zed") === "zed") own[name] = `=${wanted.version}`;
   }
+  return own;
 }
 
 function checkName(document, fullName) {
@@ -114,7 +140,7 @@ function checkName(document, fullName) {
 }
 
 /**
- * Which Atto manifest of the package this path is, or null. The path counts as
+ * Which manifest of the package this path is, or null. The path counts as
  * an installer on any system sees it, in lower case.
  */
 function manifestAt(path) {
@@ -124,7 +150,7 @@ function manifestAt(path) {
   if (APPS.has(file)) {
     throw new Refused(`an app cannot be published, and the archive has ${file}; only a library (.atto.pkg.toml), command or daemon can`);
   }
-  return KINDS.has(file) ? file : null;
+  return KINDS.has(file) || file === ZED ? file : null;
 }
 
 /**
@@ -173,8 +199,8 @@ async function tarManifests(bytes) {
       longName = null;
       const file = type === "5" ? null : manifestAt(path);
       if (file !== null) {
-        if (found.length > 0) throw new Refused(SECOND);
-        if (size > MAX_MANIFEST_BYTES) throw new Refused("the Atto manifest is larger than 1 MiB");
+        if (file !== ZED && found.some((other) => other.file !== ZED)) throw new Refused(SECOND);
+        if (size > MAX_MANIFEST_BYTES) throw new Refused("the manifest is larger than 1 MiB");
         found.push({ file, bytes: (await reader.exactly(padded)).slice(0, size) });
       } else {
         await reader.skip(padded);
@@ -323,7 +349,7 @@ function zipManifests(bytes) {
     if (path.includes("\0")) throw unclear();
     const file = manifestAt(path);
     if (file !== null) {
-      if (found.length > 0) throw new Refused(SECOND);
+      if (file !== ZED && found.some((other) => other.file !== ZED)) throw new Refused(SECOND);
       const local = view.getUint32(at + 42, true);
       if (local + 30 > start || view.getUint32(local, true) !== 0x04034b50) throw unclear();
       const from = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
@@ -337,7 +363,7 @@ function zipManifests(bytes) {
 }
 
 function zipEntry(data, method) {
-  const tooLarge = "the Atto manifest is larger than 1 MiB";
+  const tooLarge = "the manifest is larger than 1 MiB";
   if (method === 0) {
     if (data.byteLength > MAX_MANIFEST_BYTES) throw new Refused(tooLarge);
     return data;

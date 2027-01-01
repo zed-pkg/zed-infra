@@ -268,6 +268,7 @@ async function newToken({ request, env, user }) {
       invalid_name: "Give the token a name of up to 64 characters.",
       invalid_expiry: "Choose how long the token lasts.",
       invalid_scope: "Choose what the token may do.",
+      circular_needs_upload: "Only a token that may publish can publish circular dependencies.",
       claim_needs_all_orgs: "Only a token for all your organizations can claim a new one.",
       not_a_member: "You do not belong to that organization.",
       too_many_tokens: "You have too many active tokens. Revoke one first.",

@@ -36,12 +36,13 @@
  * path with no further deployment.
  */
 
-import { manifestProblem } from "./artifact-manifest.js";
+import { manifestProblem, readManifest } from "./artifact-manifest.js";
+import { findCircle, MAX_DEPENDENCIES, ownDependencies } from "./circular.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { isPackageCoordinate, packageName, splitPackageSegment } from "./package-segment.js";
 import { stillMayPublish } from "./org-transfers.js";
-import { countUpload, hasMembers, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
+import { countUpload, hasMembers, installableVersions, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
@@ -214,6 +215,47 @@ async function checkRepository(principal, env, id, org, meta) {
   } };
 }
 
+async function archivedDependencies(env, { org, name, version }, { sha256, format }) {
+  const key = artifactKey(sha256, format);
+  const object = key && (await env.ARTIFACTS.get(key));
+  if (!object) return {};
+  if (object.size > MAX_PUBLISH_ARTIFACT_BYTES) {
+    await object.body.cancel();
+    return {};
+  }
+  const { dependencies } = await readManifest(new Uint8Array(await object.arrayBuffer()), packageName(org, name), version);
+  return ownDependencies(dependencies);
+}
+
+/** Null when this version closes no circle of packages, or this principal may publish one. */
+async function refuseCircle(principal, env, route, dependencies) {
+  if (principal.scopes.includes("circular")) return null;
+  let older = Promise.resolve();
+  const circle = await findCircle(route, dependencies, {
+    versionsOf: ({ org, name }) => installableVersions(env.DB, org, name),
+    dependenciesOf: async (wanted) => {
+      // One that is not public cannot be installed, so it counts as not there.
+      const document = await readJsonObject(env, versionMetadataKey(wanted.org, wanted.name, wanted.version)).catch(() => null);
+      if (document === null || document.dependencies) return document?.dependencies ?? {};
+      // From before we kept them. One after the other, because an archive can be large.
+      const read = older.then(() => archivedDependencies(env, wanted, document));
+      older = read;
+      return read;
+    },
+  });
+  if (circle === null) return null;
+  const why = circle.tooMany
+    ? "it depends on too many packages to check whether one of them depends on it"
+    : `this would make packages depend on each other in a circle: ${circle.path.join(" -> ")}`;
+  return {
+    status: 403,
+    body: {
+      error: "circular_dependency",
+      detail: `${why}. If you mean it, publish with \`zed publish\` and a token that may publish circular dependencies, from https://app.zpkg.net/tokens`,
+    },
+  };
+}
+
 /**
  * Check the client's declared metadata against the URL it published to.
  *
@@ -309,7 +351,7 @@ function packageLevels(segment) {
  * nobody here compared the tag, commit or signatures with anything, except for
  * those in `checked`. They are of code that we fetched by that tag.
  */
-export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, orgId, repoCheck = "none", checked = [] }) {
+export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, orgId, repoCheck = "none", checked = [], dependencies = {} }) {
   const extension = artifactExtension(meta.format);
   const metadata = {
     org: route.org,
@@ -342,6 +384,8 @@ export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, recei
       metadata.package.description = meta.manifest.package.description;
     }
   }
+  // Also when there are none: a document without them is from before we kept them.
+  metadata.dependencies = dependencies;
   if (Array.isArray(meta.mirrors) && meta.mirrors.length > 0) metadata.mirrors = meta.mirrors;
   // Signatures are carried through untouched. The edge cannot add trust it
   // does not have, but it must not drop trust the publisher established.
@@ -693,8 +737,12 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     };
   }
 
-  const problem = await archiveProblem(bytes, route);
-  if (problem) return { status: 422, body: { error: "invalid_artifact", detail: problem } };
+  const manifest = await readManifest(bytes, packageName(route.org, route.name), route.version);
+  if (manifest.problem) return { status: 422, body: { error: "invalid_artifact", detail: manifest.problem } };
+  const dependencies = ownDependencies(manifest.dependencies);
+  if (Object.keys(dependencies).length > MAX_DEPENDENCIES) {
+    return { status: 422, body: { error: "too_many_dependencies", detail: `a package may have at most ${MAX_DEPENDENCIES} dependencies` } };
+  }
 
   const versionKey = versionMetadataKey(route.org, route.name, route.version);
   const objectKey = artifactKey(digest, meta.format);
@@ -717,6 +765,8 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     // Asked first, because looking at the repository uses up our quota there.
     const reached = isLimited && (await reachedLimit(...upload));
     if (reached) return overLimit(reached);
+    const circular = isLimited && (await refuseCircle(principal, env, route, dependencies));
+    if (circular) return circular;
     const org = await orgId(env.DB, route.org);
     const repository = await checkRepository(principal, env, org, route.org, meta);
     if (repository.refusal) return repository.refusal;
@@ -751,6 +801,7 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     orgId: record.orgId,
     repoCheck: record.repoCheck,
     checked,
+    dependencies,
   });
 
   if (!isNew) return alreadyPublished(env, route, versionKey, digest);

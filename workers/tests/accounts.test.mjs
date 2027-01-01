@@ -1,4 +1,4 @@
-import { archive } from "./archive.mjs";
+import { archive, tarEntry, tarGz } from "./archive.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -334,7 +334,7 @@ const claimOnly = (token, slug) =>
   });
 
 async function publish(token, org, segment, version = "1.0.0", content = `${org}${segment}${version}`, repo, extra = {}) {
-  const bytes = Buffer.from(archive(content));
+  const bytes = Buffer.from(typeof content === "string" ? archive(content) : content);
   if (repo === undefined) {
     // An ordinary publisher has set up the repository once.
     repo = `https://github.com/${org}/x`;
@@ -1604,6 +1604,39 @@ test("a token does only what it was made for", async () => {
   for (const fields of [{ scope: [] }, { scope: ["admin"] }, { scope: ["upload", "admin"] }, { org: "ivy-co", scope: ["claim"] }]) {
     assert.equal(await tokenFor(cookie, fields), undefined, JSON.stringify(fields));
   }
+});
+
+test("publishing packages that depend on each other takes its own permission", async () => {
+  const cookie = await signIn(1400, "circler");
+  const plain = await tokenFor(cookie);
+  assert.equal((await claim(plain, "circle-co")).status, 201);
+  const send = (token, name, version, needs) => {
+    const atto = `[package]\nname = "@circle-co.p.${name}"\n[dependencies]\n${needs.map((need) => `"@circle-co.p.${need}" = "1.0.0"\n`).join("")}`;
+    return publish(token, "circle-co", `p.${name}`, version, tarGz(tarEntry("pkg/.atto.pkg.toml", atto)));
+  };
+  const key = (name) => `metadata/circle-co/p.${name}/versions/1.0.0.json`;
+  const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
+
+  assert.equal((await send(plain, "ping", "1.0.0", ["mid"])).status, 201, "its partner does not exist yet");
+  assert.equal((await send(plain, "mid", "1.0.0", ["pong"])).status, 201);
+  assert.deepEqual((await (await bucket.get(key("mid"))).json()).dependencies, { "@circle-co.p.pong": "=1.0.0" });
+  const uploads = () => db.prepare("SELECT count(*) AS n FROM uploads").first("n");
+  const before = await uploads();
+  const refused = await send(plain, "pong", "1.0.0", ["ping"]);
+  const answer = await refused.json();
+  assert.deepEqual([refused.status, answer.error, answer.code], [403, "circular_dependency", "circular_dependency"]);
+  assert.match(answer.message, /@circle-co\.p\.pong@1\.0\.0 -> @circle-co\.p\.ping@1\.0\.0 -> @circle-co\.p\.mid@1\.0\.0 -> @circle-co\.p\.pong\. /);
+  assert.equal(await bucket.head(key("pong")), null);
+  assert.equal(await uploads(), before, "a refused upload does not count");
+
+  // A version from before dependencies were kept: its archive still has them.
+  const { dependencies, ...old } = await (await bucket.get(key("mid"))).json();
+  await bucket.put(key("mid"), JSON.stringify(old), { customMetadata: (await bucket.head(key("mid"))).customMetadata });
+  assert.deepEqual(await status(send(plain, "pong", "1.0.0", ["ping"])), [403, "circular_dependency"]);
+
+  assert.equal(await tokenFor(cookie, { scope: ["circular"] }), undefined, "it only adds to publishing");
+  const may = await tokenFor(cookie, { scope: ["upload", "circular"] });
+  assert.equal((await send(may, "pong", "1.0.0", ["ping"])).status, 201);
 });
 
 test("a yank keeps the order of versions and the record of each", async () => {
