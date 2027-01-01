@@ -83,6 +83,10 @@
     {
       "name": "0020_held_emails.sql",
       "sha256": "2e360bfa2380494e54bd70223ef19a51e42677dd7b0b2322d32eb823513184de"
+    },
+    {
+      "name": "0021_icons.sql",
+      "sha256": "a56405b10c8dbeb80ca7c68d5485ceb83e83ccddf3ba9c169368f67fdb7c65f8"
     }
   ],
   "shadow": [

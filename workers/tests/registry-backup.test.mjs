@@ -50,7 +50,8 @@ before(async () => {
   await run("INSERT INTO authenticators VALUES ('u1', 'iv.sealed', 'o''brien', 9, 0, 0, 1, NULL)");
   await run("INSERT INTO recovery_codes VALUES ('u1', 'recovery-hash')");
   await run("INSERT INTO passkeys VALUES ('credential', 'u1', 'public-key', -7, 'laptop', 0, 1, NULL)");
-  await run("INSERT INTO orgs VALUES ('acme', 'org-1', 'acme', 'u1', 1, NULL)");
+  await run("INSERT INTO icons VALUES ('icon-hash', 'image/png', 'iVBORw0KGgo=')");
+  await run("INSERT INTO orgs VALUES ('acme', 'org-1', 'acme', 'u1', 1, NULL, 'icon-hash')");
   await run("INSERT INTO org_members VALUES ('acme', 'u1', 'owner')");
   await run("INSERT INTO tokens VALUES ('t1', 'u1', 'token-hash', 'ci', 'acme', 'upload', 1, 2, NULL)");
   await run("INSERT INTO tokens VALUES ('t2', 'u1', 'other-hash', 'old', NULL, 'upload', 1, 2, 9)");
@@ -67,7 +68,12 @@ before(async () => {
   );
   await run("INSERT INTO org_codes VALUES ('code-hash', 'acme', 'u1', 1, 2, NULL, NULL)");
   const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0, NULL)");
-  await db.batch(Array.from({ length: VERSIONS }, (_, patch) => insert.bind(`1.0.${patch}`)));
+  // Keep the multi-page fixture while bounding each D1 request as in the restore below.
+  for (let start = 0; start < VERSIONS; start += 200) {
+    const length = Math.min(200, VERSIONS - start);
+    await db.batch(Array.from({ length }, (_, index) => insert.bind(`1.0.${start + index}`)));
+  }
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM versions").first()).n, VERSIONS);
 });
 
 after(() => mf?.dispose());
