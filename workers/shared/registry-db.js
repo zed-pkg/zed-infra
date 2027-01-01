@@ -922,6 +922,15 @@ export async function publicPackage(db, org, name) {
   return versions.results.length ? { ...found.results[0], versions: versions.results } : null;
 }
 
+/** Where the archive of a version is, or null unless anybody can install it. */
+export async function publicVersion(db, org, name, version) {
+  if (isOtherRegistryName(org)) return null;
+  return db
+    .prepare("SELECT sha256, size FROM versions WHERE org = ? AND name = ? AND version = ? AND yanked = 0 AND removed_at IS NULL")
+    .bind(org, name, version)
+    .first();
+}
+
 /** One package with its last 200 versions, or null unless this person belongs to its org. */
 export async function packageOfUser(db, userId, org, name) {
   const [found, versions] = await db.batch([

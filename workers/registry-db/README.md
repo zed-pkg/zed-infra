@@ -139,6 +139,8 @@ Installing takes no account. One address may make 3,000 requests a minute to the
 
 The public pages show an org once it has a version that can be installed: its packages, and whether its name was proved. Before that it looks like a name that does not exist. Members, changes, publishers and the proofs themselves are shown only to members.
 
+"Files" next to a version shows what is inside it, without signing in. It covers packages of up to 1 MB, or 5 MB unpacked, and shows UTF-8 files of up to 256 kB as plain text. Invisible characters and those that turn the direction of text are written out, such as `U+202E`. A withdrawn version shows nothing. The registry Worker reads the archive (`registry-proxy/src/package-files.js`).
+
 Repository and mirror addresses must be `https` with a public host name, or `git@github.com:owner/repo`.
 
 Every version carries `checks`. `checks.repository` is `proven` when the repository names the org, `unchecked_host` for a host we cannot ask, `operator`, or `none` for a version from before these checks. Tags, commits and signatures are the publisher's word and say `unchecked`; the registry stores them without comparing them to anything. Only when we fetched the code by its tag do the tag and the commit say `checked`.

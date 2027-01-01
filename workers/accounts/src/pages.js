@@ -8,6 +8,7 @@ import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { providerName } from "./providers.js";
+import { filesHref } from "./package-files.js";
 import { authenticatorPart } from "./second-factor-pages.js";
 
 const TOKEN_DAYS = [30, 90, 365];
@@ -223,7 +224,7 @@ export const repositoryLink = (url) =>
 export function packagePage(user, found) {
   const { org, name } = found;
   const rows = found.versions.map(
-    (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ""}</td>
+    (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ` <a href="${filesHref(org, name, row.version)}">Files</a>`}</td>
       <td>${day(row.received_at)}</td><td>${size(row.size)}</td><td>${row.publisher === null ? "" : escape(row.publisher)}</td>
       <td><form method="post" action="/packages/yank">${hidden({ org, name, version: row.version, yanked: row.yanked ? "no" : "yes" })}
         <button>${row.yanked ? "Restore" : "Withdraw"}</button></form></td></tr>`,
