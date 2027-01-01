@@ -1,17 +1,19 @@
 /**
- * Would this version make packages depend on each other in a circle?
+ * Packages that depend on each other in a circle. They compile and install, but
+ * cannot be published: no one of them can be released or checked alone.
  *
- * Only the version that closes a circle can be recognized: the first package
- * of it names one that does not exist yet. So this follows what the new version
- * depends on, through the versions that an installer would take now, until it
- * comes back to the package itself. Older versions are left out on purpose.
- * Two packages that once depended on each other the other way round are fine.
+ * This follows what a new version depends on, down to the last dependency,
+ * through the versions that an installer would take now. Every circle it meets
+ * counts, also one that the new version only leads to. Older versions are left
+ * out on purpose: two packages that once depended on each other the other way
+ * round are fine. `zed` has the same check, and `circular-publish-v1.json` has
+ * the cases that both must pass.
  */
 import { isPackageCoordinate, packageName, parsePackageName, splitPackageSegment } from "./package-segment.js";
 
 export const MAX_DEPENDENCIES = 1000;
-/** How many versions one upload may make us read. */
-export const MAX_FOLLOWED = 200;
+/** How many dependencies one upload may make us follow. Each is a read from R2, and a Worker has 1000. */
+export const MAX_FOLLOWED = 400;
 const MAX_REQUIREMENT = 128;
 
 /** `{ org, name }` of a dependency in this registry, or null for anything else. */
@@ -34,37 +36,96 @@ export function ownDependencies(declared) {
 }
 
 /**
- * `{ path }` when the version closes a circle, `{ tooMany: true }` when there is
- * too much to follow, or null. `versionsOf({ org, name })` gives the versions
- * that can be installed, and `dependenciesOf({ org, name, version })` what
- * `ownDependencies` kept of one.
+ * `{ circles }`, each a list of names that ends where it starts, or
+ * `{ tooMany: true }` when there is too much to follow. `versionsOf` gets a
+ * list of `{ org, name }` and gives the installable versions of each, and
+ * `dependenciesOf({ org, name, version })` what `ownDependencies` kept of one.
  */
-export async function findCircle({ org, name, version }, dependencies, { versionsOf, dependenciesOf }) {
+export async function findCircles({ org, name, version }, dependencies, { versionsOf, dependenciesOf }) {
   const self = packageName(org, name);
+  const graph = new Map();
   const seen = new Set();
-  let level = [{ path: [`${self}@${version}`], dependencies }];
+  let level = [{ name: self, version, dependencies }];
   while (level.length > 0) {
-    const closing = level.find((at) => Object.hasOwn(at.dependencies, self));
-    if (closing) return { path: [...closing.path, self] };
-
-    const wanted = new Map();
-    for (const { path, dependencies: names } of level) {
-      for (const [dependency, requirement] of Object.entries(names)) {
+    const wanted = [];
+    for (const at of level) {
+      if (!graph.has(at.name)) graph.set(at.name, { version: at.version, needs: new Set() });
+      for (const [dependency, requirement] of Object.entries(at.dependencies)) {
+        graph.get(at.name).needs.add(dependency);
         const key = `${dependency} ${requirement}`;
-        if (!seen.has(key)) wanted.set(key, { path, dependency, requirement });
+        // Any version of the package itself closes the circle. What an older one needs does not matter.
+        if (dependency !== self && !seen.has(key)) wanted.push({ dependency, requirement });
         seen.add(key);
       }
     }
     if (seen.size > MAX_FOLLOWED) return { tooMany: true };
+    const places = wanted.map(({ dependency }) => coordinate(dependency));
+    const versions = places.length > 0 ? await versionsOf(places) : [];
     const next = await Promise.all(
-      [...wanted.values()].map(async ({ path, dependency, requirement }) => {
-        const at = coordinate(dependency);
-        const chosen = newest(requirement, await versionsOf(at));
+      wanted.map(async ({ dependency, requirement }, i) => {
+        const at = places[i];
+        const chosen = newest(requirement, versions[i]);
         return Promise.all(chosen.map(async (version) => (
-          { path: [...path, `${dependency}@${version}`], dependencies: await dependenciesOf({ ...at, version }) })));
+          { name: dependency, version, dependencies: await dependenciesOf({ ...at, version }) })));
       }),
     );
     level = next.flat();
+  }
+  return { circles: circlesOf(graph) };
+}
+
+/** At least one circle for every package that is on one, each from its first name in the alphabet. */
+function circlesOf(graph) {
+  const core = onlyCircles(graph);
+  const shown = new Set();
+  const found = new Map();
+  for (const start of [...core].sort()) {
+    const members = shown.has(start) ? null : shortestWayBack(graph, core, start);
+    if (members === null) continue;
+    members.forEach((member) => shown.add(member));
+    const first = members.indexOf([...members].sort()[0]);
+    const path = [...members.slice(first), ...members.slice(0, first + 1)].map((member) => `${member}@${graph.get(member).version}`);
+    found.set(path.join(), path);
+  }
+  return [...found.keys()].sort().map((key) => found.get(key));
+}
+
+/** What is left after taking away, again and again, each package that needs nothing of the rest. */
+function onlyCircles(graph) {
+  const neededBy = new Map([...graph.keys()].map((name) => [name, []]));
+  const open = new Map();
+  for (const [name, { needs }] of graph) {
+    const known = [...needs].filter((need) => graph.has(need));
+    open.set(name, known.length);
+    known.forEach((need) => neededBy.get(need).push(name));
+  }
+  const done = [...open.keys()].filter((name) => open.get(name) === 0);
+  while (done.length > 0) {
+    const name = done.pop();
+    open.delete(name);
+    for (const user of neededBy.get(name)) {
+      open.set(user, open.get(user) - 1);
+      if (open.get(user) === 0) done.push(user);
+    }
+  }
+  return new Set(open.keys());
+}
+
+function shortestWayBack(graph, core, start) {
+  const cameFrom = new Map([[start, null]]);
+  const queue = [start];
+  for (const name of queue) {
+    for (const next of [...graph.get(name).needs].sort()) {
+      if (next === start) {
+        const way = [];
+        for (let at = name; at !== null; at = cameFrom.get(at)) way.unshift(at);
+        return way;
+      }
+      if (core.has(next) && !cameFrom.has(next)) {
+        cameFrom.set(next, name);
+        queue.push(next);
+      }
+    }
   }
   return null;
 }

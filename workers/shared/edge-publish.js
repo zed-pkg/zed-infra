@@ -37,7 +37,7 @@
  */
 
 import { manifestProblem, readManifest } from "./artifact-manifest.js";
-import { findCircle, MAX_DEPENDENCIES, ownDependencies } from "./circular.js";
+import { findCircles, MAX_DEPENDENCIES, MAX_FOLLOWED, ownDependencies } from "./circular.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { isPackageCoordinate, packageName, splitPackageSegment } from "./package-segment.js";
@@ -227,12 +227,17 @@ async function archivedDependencies(env, { org, name, version }, { sha256, forma
   return ownDependencies(dependencies);
 }
 
-/** Null when this version closes no circle of packages, or this principal may publish one. */
-async function refuseCircle(principal, env, route, dependencies) {
-  if (principal.scopes.includes("circular")) return null;
+/** How many circles a refusal names. All of them count. */
+const MAX_NAMED = 10;
+
+/**
+ * Null when neither this version nor anything it depends on is in a circle of
+ * packages. Nobody may publish one, whatever their token or way of publishing.
+ */
+async function refuseCircles(env, route, dependencies) {
   let older = Promise.resolve();
-  const circle = await findCircle(route, dependencies, {
-    versionsOf: ({ org, name }) => installableVersions(env.DB, org, name),
+  const { circles, tooMany } = await findCircles(route, dependencies, {
+    versionsOf: (packages) => installableVersions(env.DB, packages),
     dependenciesOf: async (wanted) => {
       // One that is not public cannot be installed, so it counts as not there.
       const document = await readJsonObject(env, versionMetadataKey(wanted.org, wanted.name, wanted.version)).catch(() => null);
@@ -243,18 +248,19 @@ async function refuseCircle(principal, env, route, dependencies) {
       return read;
     },
   });
-  if (circle === null) return null;
-  const why = circle.tooMany
-    ? "it depends on too many packages to check whether one of them depends on it"
-    : `this would make packages depend on each other in a circle: ${circle.path.join(" -> ")}`;
-  return {
-    status: 403,
-    body: {
-      error: "circular_dependency",
-      detail: `${why}. If you mean it, publish with \`zed publish\` and a token that may publish circular dependencies, from https://app.zpkg.net/tokens`,
-    },
-  };
+  if (tooMany) {
+    return refusal("too_many_dependencies", `it leads to more than ${MAX_FOLLOWED} dependencies, and so many cannot be checked for circular dependencies`);
+  }
+  if (circles.length === 0) return null;
+  const named = circles.slice(0, MAX_NAMED).map((path) => path.join(" -> "));
+  const more = circles.length > MAX_NAMED ? `; and ${circles.length - MAX_NAMED} more` : "";
+  return refusal(
+    "circular_dependency",
+    `packages that depend on each other cannot be published. Circular dependencies found: ${named.join("; ")}${more}. Move what they share into a package of its own, or make them one package`,
+  );
 }
+
+const refusal = (error, detail) => ({ status: 422, body: { error, detail } });
 
 /**
  * Check the client's declared metadata against the URL it published to.
@@ -765,7 +771,7 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     // Asked first, because looking at the repository uses up our quota there.
     const reached = isLimited && (await reachedLimit(...upload));
     if (reached) return overLimit(reached);
-    const circular = isLimited && (await refuseCircle(principal, env, route, dependencies));
+    const circular = isNew && (await refuseCircles(env, route, dependencies));
     if (circular) return circular;
     const org = await orgId(env.DB, route.org);
     const repository = await checkRepository(principal, env, org, route.org, meta);

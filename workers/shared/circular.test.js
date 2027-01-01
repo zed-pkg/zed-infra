@@ -1,54 +1,43 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { findCircle, MAX_FOLLOWED, newest, ownDependencies } from "./circular.js";
+import { findCircles, MAX_FOLLOWED, newest, ownDependencies } from "./circular.js";
+import { parsePackageName } from "./package-segment.js";
+
+const { cases } = JSON.parse(readFileSync(new URL("circular-publish-v1.json", import.meta.url), "utf8"));
+const parts = (name) => parsePackageName(name) ?? { org: name.split("/")[0], name: name.split("/")[1] };
 
 /** A registry from `{ "@a.b.c@1.0.0": { "@a.b.d": "=1.0.0" } }`. */
 function registry(packages) {
   const split = (full) => [full.slice(0, full.lastIndexOf("@")), full.slice(full.lastIndexOf("@") + 1)];
-  const written = ({ org, name }) => (name.includes(".") ? `@${org}.${name}` : `${org}/${name}`);
+  const all = Object.entries(packages).map(([full, dependencies]) => ({ ...parts(split(full)[0]), version: split(full)[1], dependencies }));
+  const of = (at) => all.filter(({ org, name }) => org === at.org && name === at.name);
   return {
-    versionsOf: async (at) => Object.keys(packages).map(split).filter(([name]) => name === written(at)).map(([, version]) => version),
-    dependenciesOf: async (at) => packages[`${written(at)}@${at.version}`] ?? {},
+    versionsOf: async (packages) => packages.map((at) => of(at).map(({ version }) => version)),
+    dependenciesOf: async (at) => of(at).find(({ version }) => version === at.version)?.dependencies ?? {},
   };
 }
-const publish = (name, version, dependencies, packages) =>
-  findCircle({ org: "a", name, version }, dependencies, registry(packages));
+const publish = (name, version, dependencies, packages) => findCircles({ ...parts(name), version }, dependencies, registry(packages));
 
-test("the version that closes a circle is found, with the way round", async () => {
-  const two = { "@a.b.ping@1.0.0": { "@a.b.pong": "=1.0.0" } };
-  assert.deepEqual(await publish("b.pong", "1.0.0", { "@a.b.ping": "=1.0.0" }, two), {
-    path: ["@a.b.pong@1.0.0", "@a.b.ping@1.0.0", "@a.b.pong"],
+for (const { id, publish: { name, version, dependencies }, registry: packages, circles } of cases) {
+  test(`publishing: ${id}`, async () => {
+    assert.deepEqual(await publish(name, version, dependencies, packages), { circles });
+    // The order of tables does not matter.
+    const turned = Object.fromEntries(Object.entries(packages).reverse().map(([full, needs]) => [full, Object.fromEntries(Object.entries(needs).reverse())]));
+    assert.deepEqual(await publish(name, version, Object.fromEntries(Object.entries(dependencies).reverse()), turned), { circles });
   });
-  const three = { "@a.b.x@1.0.0": { "@a.b.leaf": "^1", "@a.b.y": "^1.0.0" }, "@a.b.y@1.2.0": { "@a.b.z": "=1.0.0" }, "@a.b.leaf@1.0.0": {} };
-  assert.deepEqual(await publish("b.z", "1.0.0", { "@a.b.leaf": "^1", "@a.b.x": "^1.0.0" }, three), {
-    path: ["@a.b.z@1.0.0", "@a.b.x@1.0.0", "@a.b.y@1.2.0", "@a.b.z"],
-  });
-  assert.deepEqual(await publish("old", "1.0.0", { "a/old": "^1" }, {}), { path: ["a/old@1.0.0", "a/old"] });
-});
+}
 
-test("packages without a circle pass", async () => {
-  const diamond = { "@a.b.l@1.0.0": { "@a.b.base": "=1.0.0" }, "@a.b.r@1.0.0": { "@a.b.base": "=1.0.0" }, "@a.b.base@1.0.0": {} };
-  assert.equal(await publish("b.top", "1.0.0", { "@a.b.l": "=1.0.0", "@a.b.r": "=1.0.0" }, diamond), null);
-  // The first one of a circle names a package that is not there yet.
-  assert.equal(await publish("b.ping", "1.0.0", { "@a.b.pong": "=1.0.0" }, {}), null);
-  assert.equal(await publish("b.ping", "1.0.0", { "@a.b.pong": "^1" }, {}), null);
-  // A circle among others is not this one's doing, and has to end.
-  const others = { "@a.b.ping@1.0.0": { "@a.b.pong": "=1.0.0" }, "@a.b.pong@1.0.0": { "@a.b.ping": "=1.0.0" } };
-  assert.equal(await publish("b.app", "1.0.0", { "@a.b.ping": "=1.0.0" }, others), null);
-});
-
-test("two packages may turn their dependency round in a later version", async () => {
-  const before = { "@a.b.one@1.0.0": { "@a.b.two": "^1" }, "@a.b.two@1.0.0": {}, "@a.b.one@1.1.0": {} };
-  assert.equal(await publish("b.two", "2.0.0", { "@a.b.one": "^1" }, before), null, "one@1.1.0 no longer needs two");
-  assert.deepEqual(await publish("b.two", "2.0.0", { "@a.b.one": "=1.0.0" }, before), {
-    path: ["@a.b.two@2.0.0", "@a.b.one@1.0.0", "@a.b.two"],
-  });
+test("a long ring is one circle", async () => {
+  const ring = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`@a.b.p${i}@1.0.0`, { [`@a.b.p${(i + 1) % 300}`]: "^1" }]));
+  const { circles } = await publish("@a.b.top", "1.0.0", { "@a.b.p7": "^1" }, ring);
+  assert.deepEqual(circles.map((path) => path.length), [301]);
 });
 
 test("one upload makes us read only so much", async () => {
   const many = Object.fromEntries(Array.from({ length: MAX_FOLLOWED + 1 }, (_, i) => [`@a.b.p${i}`, "=1.0.0"]));
-  assert.deepEqual(await publish("b.top", "1.0.0", many, {}), { tooMany: true });
+  assert.deepEqual(await publish("@a.b.top", "1.0.0", many, {}), { tooMany: true });
 });
 
 test("only dependencies from this registry are kept", () => {
@@ -86,7 +75,6 @@ test("versions in the spelling of others count too", () => {
 
 test("a circle through any spelling of the chosen version is found", async () => {
   const packages = { "@a.b.ping@1.0.0": {}, "@a.b.ping@v1.0.0": { "@a.b.pong": "^1" } };
-  assert.deepEqual(await publish("b.pong", "1.0.0", { "@a.b.ping": "=1.0.0" }, packages), {
-    path: ["@a.b.pong@1.0.0", "@a.b.ping@v1.0.0", "@a.b.pong"],
-  });
+  const { circles } = await publish("@a.b.pong", "1.0.0", { "@a.b.ping": "=1.0.0" }, packages);
+  assert.equal(circles.length, 1);
 });

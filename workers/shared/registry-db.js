@@ -31,8 +31,7 @@ const WEEK = 7 * DAY;
 export const VERSION_LIMITS = [[5, HOUR], [100, WEEK]];
 export const NEW_PACKAGE_LIMITS = [[3, 20 * 60], [10, DAY], [20, WEEK]];
 export const MAX_DAILY_BYTES = 1024 ** 3;
-/** `circular` adds to `upload`: packages that depend on each other. */
-export const TOKEN_SCOPES = ["upload", "circular", "yank", "claim", "read"];
+export const TOKEN_SCOPES = ["upload", "yank", "claim", "read"];
 
 /**
  * Names that would read as ours, as a toolchain library, as a package manager,
@@ -419,7 +418,6 @@ export async function createToken(db, userId, { name, org = null, days, scopes }
   if (!Number.isInteger(days) || days < 1 || days > MAX_TOKEN_DAYS) return { error: "invalid_expiry" };
   const granted = TOKEN_SCOPES.filter((scope) => scopes?.includes(scope));
   if (granted.length === 0 || granted.length !== scopes.length) return { error: "invalid_scope" };
-  if (granted.includes("circular") && !granted.includes("upload")) return { error: "circular_needs_upload" };
   if (org !== null && granted.includes("claim")) return { error: "claim_needs_all_orgs" };
   if (org !== null && !(await memberRole(db, userId, org))) return { error: "not_a_member" };
   const secret = randomSecret(TOKEN_PREFIX);
@@ -773,13 +771,18 @@ export async function recordVersion(db, { org, name, version }, metadata, record
   ]);
 }
 
-/** The versions that an installer may choose for a range. */
-export async function installableVersions(db, org, name) {
+/** For each `{ org, name }`, the versions that an installer may choose for a range. One query, however many. */
+export async function installableVersions(db, packages) {
   const { results } = await db
-    .prepare("SELECT version FROM versions WHERE org = ? AND name = ? AND yanked = 0 AND removed_at IS NULL")
-    .bind(org, name)
+    .prepare(
+      `SELECT DISTINCT v.org, v.name, v.version FROM json_each(?) AS wanted
+       JOIN versions v ON v.org = wanted.value ->> 'org' AND v.name = wanted.value ->> 'name'
+       WHERE v.yanked = 0 AND v.removed_at IS NULL`,
+    )
+    .bind(JSON.stringify(packages.map(({ org, name }) => ({ org, name }))))
     .all();
-  return results.map(({ version }) => version);
+  const found = Map.groupBy(results, ({ org, name }) => `${org}/${name}`);
+  return packages.map(({ org, name }) => (found.get(`${org}/${name}`) ?? []).map(({ version }) => version));
 }
 
 export async function wasRemoved(db, { org, name, version }) {

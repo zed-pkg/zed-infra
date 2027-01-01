@@ -386,7 +386,6 @@ export function tokensPage(user, orgs, tokens, { forMcp = false } = {}) {
          ${TOKEN_DAYS.map((days) => `<option value="${days}"${days === 90 ? " selected" : ""}>${days} days</option>`).join("")}</select></label>
        <fieldset><legend>May</legend>
          <label><input type="checkbox" name="scope" value="upload"${forMcp ? "" : " checked"}> Publish new versions</label>
-         <label><input type="checkbox" name="scope" value="circular"> Also publish packages that depend on each other in a circle</label>
          <label><input type="checkbox" name="scope" value="yank"> Withdraw and restore versions</label>
          <label><input type="checkbox" name="scope" value="claim"> Claim new organizations</label>
          <label><input type="checkbox" name="scope" value="read"${forMcp ? " checked" : ""}> Search and read from an <a href="/mcp">AI tool</a></label></fieldset>
