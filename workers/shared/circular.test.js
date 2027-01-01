@@ -57,12 +57,36 @@ test("only dependencies from this registry are kept", () => {
   for (const odd of [undefined, null, "x", 3, []]) assert.deepEqual(ownDependencies(odd), {});
 });
 
+// The answers are those of `zed` itself: `Requirement` and `parse_version` in zed-interfaces.
 test("a range takes the version that zed takes", () => {
-  const versions = ["0.0.3", "0.1.0", "0.1.9", "0.2.0", "1.0.0", "1.2.3", "1.2.10", "1.3.0", "2.0.0", "2.1.0-rc.1", "2.1.0-rc.10", "odd"];
+  const versions = ["0.0.3", "0.1.0", "0.1.9", "0.2.0", "1.0.0", "1.2.3", "1.2.10", "1.3.0", "2.0.0", "2.1.0-rc.1", "2.1.0-rc.10", "2.2.0-rc.1", "odd"];
   for (const [requirement, expected] of [
     ["^1.2.3", "1.3.0"], ["1.2.3", "1.3.0"], ["~1.2.3", "1.2.10"], ["~1", "1.3.0"], ["=1.2.3", "1.2.3"], ["=1.2", "1.2.10"],
     ["^0.1.0", "0.1.9"], ["^0.0.3", "0.0.3"], ["^0.0", "0.0.3"], ["^0", "0.2.0"], ["*", "2.0.0"], ["1.*", "1.3.0"], ["1.2.*", "1.2.10"],
-    [">=1, <2", "1.3.0"], [">1.2", "2.0.0"], [">1.2, <2.0.0", "1.3.0"], ["<1.0.0", "0.2.0"], ["<=1.2", "1.2.10"], [">2", null], ["^3", null],
-    ["^2.1.0-rc.1", "2.1.0-rc.10"], ["what?", "2.1.0-rc.10"],
-  ]) assert.equal(newest(requirement, versions), expected, requirement);
+    [">=1, <2", "1.3.0"], [">=1 <2", "1.3.0"], [">1.2", "2.0.0"], [">1.2, <2.0.0", "1.3.0"], ["<1.0.0", "0.2.0"], ["<=1.2", "1.2.10"],
+    [">2", undefined], ["^3", undefined], ["odd", "odd"], ["what?", undefined], ["^2.0-rc.1", undefined], ["1.*.3", undefined],
+    // A pre-release only for who asks for one of the same version.
+    ["^2.1.0-rc.1", "2.1.0-rc.10"], ["^2.0.0-rc.1", "2.0.0"],
+  ]) assert.equal(newest(requirement, versions)[0], expected, requirement);
+});
+
+test("versions in the spelling of others count too", () => {
+  for (const [requirement, versions, expected] of [
+    ["^1.0.0-beta.2", ["1.0.0", "1.2.0-alpha"], ["1.0.0"]],
+    ["^1", ["1.0.0", "v1.5.0"], ["v1.5.0"]],
+    ["^1.0.0", ["v1.0.0"], ["v1.0.0"]],
+    ["=1.0.0", ["1.0.0", "v1.0.0", "1.0.0+again"], ["1.0.0", "v1.0.0", "1.0.0+again"]],
+    ["^2", ["v2.0.0+incompatible"], ["v2.0.0+incompatible"]],
+    [">=2026.0.0, <2027.0.0", ["2025.12.01", "2026.07.24", "2026.08"], ["2026.08"]],
+    ["^1.2.0-rc.1", ["1.2rc2", "1.2a1"], ["1.2rc2"]],
+    ["^1.2", ["1.2.0", "1.2.0.post1", "1.3.0.dev4"], ["1.2.0", "1.2.0.post1"]],
+    ["^18446744073709551615", ["18446744073709551615.0.0", "18446744073709551616.0.0"], ["18446744073709551615.0.0"]],
+  ]) assert.deepEqual(newest(requirement, versions), expected, requirement);
+});
+
+test("a circle through any spelling of the chosen version is found", async () => {
+  const packages = { "@a.b.ping@1.0.0": {}, "@a.b.ping@v1.0.0": { "@a.b.pong": "^1" } };
+  assert.deepEqual(await publish("b.pong", "1.0.0", { "@a.b.ping": "=1.0.0" }, packages), {
+    path: ["@a.b.pong@1.0.0", "@a.b.ping@v1.0.0", "@a.b.pong"],
+  });
 });

@@ -59,80 +59,128 @@ export async function findCircle({ org, name, version }, dependencies, { version
     const next = await Promise.all(
       [...wanted.values()].map(async ({ path, dependency, requirement }) => {
         const at = coordinate(dependency);
-        const chosen = exactly(requirement) ?? newest(requirement, await versionsOf(at));
-        if (chosen === null) return null;
-        return { path: [...path, `${dependency}@${chosen}`], dependencies: await dependenciesOf({ ...at, version: chosen }) };
+        const chosen = newest(requirement, await versionsOf(at));
+        return Promise.all(chosen.map(async (version) => (
+          { path: [...path, `${dependency}@${version}`], dependencies: await dependenciesOf({ ...at, version }) })));
       }),
     );
-    level = next.filter((found) => found !== null);
+    level = next.flat();
   }
   return null;
 }
 
-const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-const COMPARATOR = /^(\^|~|=|>=|>|<=|<)?\s*(\d+|[*xX])(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+// From here on: how `zed` reads versions and ranges, which is `version.rs` in
+// zed-interfaces and, for the ranges, the crate `semver`. The cases in the
+// test come from there.
+const NUMBER = "(0|[1-9][0-9]*)";
+const PRE = "(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
+const SUFFIX = `(?:-(${PRE}(?:\\.${PRE})*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?`;
+const SEMVER = new RegExp(`^${NUMBER}\\.${NUMBER}\\.${NUMBER}${SUFFIX}$`);
+const CALENDAR = /^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?(?:-(.+))?$/;
+const PYTHON = /^([0-9.]*?)\.*([a-z]+)([0-9]*)$/;
+const PYTHON_LABELS = { a: "alpha", alpha: "alpha", b: "beta", beta: "beta", c: "rc", rc: "rc", pre: "rc", preview: "rc", dev: "dev", post: "", rev: "", r: "" };
+const COMPARATOR = new RegExp(`^ *(>=|<=|[\\^~=<>])? *${NUMBER}(?:\\.(?:${NUMBER}|([*xX]))(?:\\.(?:${NUMBER}|([*xX]))${SUFFIX})?)? *$`);
+const MAX_NUMBER = 2n ** 64n - 1n;
+const MAX_COMPARATORS = 32;
 
-const exactly = (requirement) => {
-  const version = /^=\s*(.+)$/.exec(requirement)?.[1];
-  return version !== undefined && VERSION.test(version) ? version : null;
-};
-
-/** The version an installer takes, with the rules of Cargo that `zed` follows. Null when none fits. */
+/**
+ * The versions an installer may take: the highest that fits, in each spelling
+ * that it was published in, such as `1.0.0` and `v1.0.0`. Empty when none does.
+ */
 export function newest(requirement, versions) {
-  const fits = range(requirement);
-  const known = versions.map((text) => ({ text, at: read(VERSION.exec(text)) })).filter(({ at }) => at !== null);
-  const found = known.filter(({ at }) => fits(at)).sort((a, b) => compare(b.at, a.at));
-  return found[0]?.text ?? null;
+  const fits = range(requirement) ?? range(requirement.trim().split(/\s+/).join(","));
+  if (fits === null) return versions.filter((version) => version === requirement);
+  const found = versions.map((text) => ({ text, at: readVersion(text) })).filter(({ at }) => at !== null && fits(at));
+  const best = found.reduce((top, { at }) => (top === null || compare(at, top) > 0 ? at : top), null);
+  return found.filter(({ at }) => compare(at, best) === 0).map(({ text }) => text);
 }
 
-const read = (match) => match && { numbers: match.slice(1, 4).map(Number), pre: match[4] ?? null };
+/** `{ numbers, pre }`, where `pre` is "" for a finished version. Null for a name such as `beta-one`. */
+function readVersion(text) {
+  const plain = text.replace(/^v/, "");
+  return semver(text) ?? semver(plain) ?? semver(plain.split("+")[0]) ?? calendar(plain) ?? python(plain.toLowerCase());
+}
+
+const version = (numbers, pre) => (numbers.every((number) => number <= MAX_NUMBER) ? { numbers, pre } : null);
+
+function semver(text) {
+  const match = SEMVER.exec(text);
+  return match && version(match.slice(1, 4).map(BigInt), match[4] ?? "");
+}
+
+/** `2026.07` is 2026.7.0. */
+function calendar(text) {
+  const match = CALENDAR.exec(text);
+  return match && semver(match.slice(1, 4).map((part) => BigInt(part ?? 0)).join(".") + (match[4] === undefined ? "" : `-${match[4]}`));
+}
+
+/** `1.2rc1` is 1.2.0-rc.1, and `1.2.post1` counts as 1.2.0. */
+function python(text) {
+  const match = PYTHON.exec(text);
+  const label = match && Object.hasOwn(PYTHON_LABELS, match[2]) ? PYTHON_LABELS[match[2]] : null;
+  const release = match?.[1].split(".").filter((part) => part !== "") ?? [];
+  if (label === null || release.length > 3) return null;
+  const core = [0, 1, 2].map((i) => BigInt(release[i] ?? 0)).join(".");
+  return semver(label === "" ? core : `${core}-${label}.${match[3] === "" ? 0 : match[3]}`);
+}
 
 function compare(a, b) {
-  for (let i = 0; i < 3; i += 1) if (a.numbers[i] !== b.numbers[i]) return a.numbers[i] - b.numbers[i];
-  if (a.pre === b.pre) return 0;
-  if (a.pre === null || b.pre === null) return a.pre === null ? 1 : -1;
-  const [left, right] = [a.pre.split("."), b.pre.split(".")];
-  for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
-    if (left[i] === right[i]) continue;
-    const [x, y] = [left[i], right[i]].map((part) => (/^\d+$/.test(part) ? Number(part) : part));
-    if (typeof x === typeof y) return x < y ? -1 : 1;
-    return typeof x === "number" ? -1 : 1;
-  }
-  return left.length - right.length;
+  const at = a.numbers.findIndex((number, i) => number !== b.numbers[i]);
+  return at === -1 ? comparePre(a.pre, b.pre) : a.numbers[at] > b.numbers[at] ? 1 : -1;
 }
 
-/** A test for `^1.2`, `>=1, <3` and the like. What we cannot read allows everything. */
-function range(requirement) {
-  const parts = requirement.split(",").map((part) => COMPARATOR.exec(part.trim()));
-  if (parts.includes(null)) return () => true;
-  const tests = parts.map(comparator);
-  const wantsPre = parts.some((part) => part[5] !== undefined);
-  return (version) => (version.pre === null || wantsPre) && tests.every((test) => test(version));
+function comparePre(a, b) {
+  if (a === b) return 0;
+  if (a === "" || b === "") return a === "" ? 1 : -1;
+  const [left, right] = [a.split("."), b.split(".")];
+  const at = left.findIndex((part, i) => part !== right[i]);
+  if (at === -1 || right[at] === undefined) return left.length - right.length;
+  const [x, y] = [left[at], right[at]].map((part) => (/^[0-9]+$/.test(part) ? BigInt(part) : part));
+  if (typeof x === typeof y) return x > y ? 1 : -1;
+  return typeof x === "string" ? 1 : -1;
 }
 
-function comparator([, operator, ...written]) {
-  const pre = written[3] ?? null;
-  const open = written.slice(0, 3).findIndex((part) => part === undefined || !/^\d+$/.test(part));
-  const given = open === -1 ? 3 : open;
-  if (given === 0) return () => true;
-  const numbers = [0, 1, 2].map((i) => (i < given ? Number(written[i]) : 0));
-  const from = { numbers, pre };
-  /** The first version after all that share the first `count` numbers. */
-  const after = (count) => ({ numbers: numbers.map((n, i) => (i < count - 1 ? n : i === count - 1 ? n + 1 : 0)), pre: null });
-  const atLeast = (bound) => (version) => compare(version, bound) >= 0;
-  const below = (bound) => (version) => compare(version, bound) < 0;
-  const both = (a, b) => (version) => a(version) && b(version);
-  const wildcard = operator === undefined && written.slice(0, 3).some((part) => part !== undefined && !/^\d+$/.test(part));
-  switch (wildcard ? "~" : (operator ?? "^")) {
-    case "^": {
-      const first = numbers.findIndex((n) => n > 0);
-      return both(atLeast(from), below(after(first === -1 || first >= given ? given : first + 1)));
+/** A test for `^1.2`, `>=1, <3` and the like, or null when this is not a range. */
+function range(text) {
+  if (/^ *[*xX] *$/.test(text)) return ({ pre }) => pre === "";
+  const comparators = text.split(",").map(comparator);
+  if (comparators.includes(null) || comparators.length > MAX_COMPARATORS) return null;
+  return (at) =>
+    comparators.every((one) => allows(one, at)) &&
+    // Only who asks for a pre-release of this very version gets one.
+    (at.pre === "" || comparators.some(({ numbers, pre }) => pre !== "" && numbers.every((number, i) => number === at.numbers[i])));
+}
+
+/** `{ operator, numbers, pre }` with one to three numbers. */
+function comparator(text) {
+  const match = COMPARATOR.exec(text);
+  if (match === null) return null;
+  const [, operator, major, minor, anyMinor, patch, anyPatch, pre = ""] = match;
+  if ((anyMinor && patch !== undefined) || (anyPatch && /[-+]/.test(text))) return null;
+  const numbers = [major, minor, patch].filter((part) => part !== undefined).map(BigInt);
+  if (numbers.some((number) => number > MAX_NUMBER)) return null;
+  return { operator: operator ?? (anyMinor || anyPatch ? "=" : "^"), numbers, pre };
+}
+
+function allows({ operator, numbers, pre }, at) {
+  const differs = numbers.findIndex((number, i) => number !== at.numbers[i]);
+  const same = differs === -1;
+  const later = same ? null : at.numbers[differs] > numbers[differs];
+  const equal = same && at.pre === pre;
+  const full = numbers.length === 3;
+  const order = same ? comparePre(at.pre, pre) : 0;
+  switch (operator) {
+    case "=": return equal;
+    case ">": return same ? full && order > 0 : later;
+    case ">=": return equal || (same ? full && order > 0 : later);
+    case "<": return same ? full && order < 0 : !later;
+    case "<=": return equal || (same ? full && order < 0 : !later);
+    case "~": return same ? order >= 0 : differs === 2 && later;
+    default: {
+      // `^`: the first number that is not 0 has to stay.
+      if (same) return !full || order >= 0;
+      const kept = numbers.findIndex((number) => number > 0n);
+      return kept !== -1 && differs > kept && later;
     }
-    case "~": return both(atLeast(from), below(after(Math.min(given, 2))));
-    case "=": return given === 3 ? (version) => compare(version, from) === 0 : both(atLeast(from), below(after(given)));
-    case ">=": return atLeast(from);
-    case ">": return given === 3 ? (version) => compare(version, from) > 0 : atLeast(after(given));
-    case "<": return below(from);
-    default: return given === 3 ? (version) => compare(version, from) <= 0 : below(after(given));
   }
 }
