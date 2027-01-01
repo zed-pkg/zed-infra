@@ -30,7 +30,7 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
-`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. One account is opened at once. With more, `/choose` shows each with its organizations and packages, and the sign-in joins the one that the person chooses. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Until they decide, `signups` keeps what the provider said, for ten minutes.
+`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. One account is opened at once. With more, `/choose` shows each with its addresses, organizations and packages, and the sign-in joins the one that the person chooses. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Until they decide, `signups` keeps what the provider said, for ten minutes.
 
 Somebody who signs up and has an account already may create another one, up to five. The publishing limits count all accounts that share a sign-in or an address together, so this gives nobody more room.
 

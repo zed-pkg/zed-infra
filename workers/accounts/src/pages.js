@@ -53,7 +53,7 @@ pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}.providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
 .providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}.providers .used{border-width:2px;font-weight:600}
-.who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p{margin:.2rem 0}
+.who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
 </style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script></html>`,
@@ -128,12 +128,13 @@ export function continuePage(user, name, href, cookies) {
   );
 }
 
-/** Where a sign-in may open more than one account. `accounts` are from `describeAccounts`. */
-export function choosePage({ login }, service, accounts, canCreate) {
+/** Where a sign-in may open more than one account. `emails` are those of the sign-in, and `accounts` are from `describeAccounts`. */
+export function choosePage({ login }, emails, service, accounts, canCreate) {
   const several = (items, total, one) =>
     items.length ? `${items.map(one).join(", ")}${total > items.length ? ` and ${total - items.length} more` : ""}` : "none";
   const cards = accounts.map(
     (account) => `<div class="card person">${avatar(account, 56)}<div><strong>${escape(account.login)}</strong>
+      <p>Emails:</p><ul>${emailItems(account.identities)}</ul>
       <p>Organizations: ${several(account.orgs, account.orgs.length, ({ org, role }) => `@${escape(org)} (${escape(role)})`)}</p>
       <p>Packages: ${several(account.packages, account.packages[0]?.total ?? 0, ({ org, name }) => escape(`@${org}.${name}`))}</p>
       <p class="note">Since ${day(account.created_at)}</p>
@@ -141,10 +142,19 @@ export function choosePage({ login }, service, accounts, canCreate) {
   );
   return page(
     "Choose an account",
-    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>. ${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."}</p>
+    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>${
+       emails.length ? `, with these verified email addresses:</p><ul>${emails.map((email) => `<li><strong>${escape(email)}</strong></li>`).join("")}</ul>` : ", without a verified email address.</p>"
+     }
+     <p>${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."}</p>
      ${cards.join("")}
      ${canCreate ? `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>` : ""}`,
   );
+}
+
+/** The addresses of an account, and the services that gave us none. */
+function emailItems(identities) {
+  const silent = new Set(identities.filter(({ emails }) => emails.length === 0).map(({ provider }) => providerName(provider)));
+  return [...addressesOf(identities), ...[...silent].map((name) => `<span class="note">none known from ${escape(name)}</span>`)].map((one) => `<li>${one}</li>`).join("");
 }
 
 /** Each address once, the main one of the oldest sign-in first, with the services that know it. */

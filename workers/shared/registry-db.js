@@ -73,7 +73,7 @@ function audit(db, now, actor, action, org, subject) {
 const plain = (email) => email.trim().toLowerCase();
 
 /** The addresses that the provider has verified, the main one first. */
-function verifiedEmails({ email, emailVerified, moreEmails = [] }) {
+export function verifiedEmails({ email, emailVerified, moreEmails = [] }) {
   const all = [...(email && emailVerified ? [email] : []), ...moreEmails];
   return [...new Set(all.filter((one) => typeof one === "string" && one.includes("@")).map(plain))];
 }
@@ -290,8 +290,20 @@ export async function identitiesOf(db, userId) {
   return results.map(({ hashed, emails, ...row }) => ({ ...row, emails: hashed ? null : JSON.parse(emails) }));
 }
 
-/** What belongs to each of these accounts, to tell them apart. */
-export async function describeAccounts(db, accounts) {
+/**
+ * What belongs to each of these accounts, to tell them apart. `person` is who
+ * may open them. Of an old sign-in we keep only the hash of its address, and we
+ * can show that address if it is one of this person's. Otherwise `emails` is empty.
+ */
+export async function describeAccounts(db, accounts, person) {
+  const mine = verifiedEmails(person);
+  const byHash = new Map(await Promise.all(mine.map(async (email) => [await sha256Text(email), email])));
+  const emailsOf = ({ provider, subject, email_sha256: hash, emails }) => {
+    // What the provider said just now is newer than what we keep.
+    if (provider === person.provider && subject === person.subject) return mine.map((email, n) => ({ email, main: n === 0 }));
+    if (hash !== null) return byHash.has(hash) ? [{ email: byHash.get(hash), main: true }] : [];
+    return JSON.parse(emails);
+  };
   const found = await db.batch(
     accounts.flatMap(({ id }) => [
       db.prepare("SELECT org, role FROM org_members WHERE user_id = ? ORDER BY org").bind(id),
@@ -301,9 +313,20 @@ export async function describeAccounts(db, accounts) {
            WHERE m.user_id = ? ORDER BY p.updated_at DESC, p.org, p.name LIMIT 5`,
         )
         .bind(id),
+      db
+        .prepare(
+          `SELECT provider, subject, email_sha256,
+             (SELECT json_group_array(json_object('email', email, 'main', is_main) ORDER BY is_main DESC, email) FROM identity_emails e
+              WHERE e.provider = i.provider AND e.subject = i.subject) AS emails
+           FROM identities i WHERE user_id = ? ORDER BY added_at, rowid`,
+        )
+        .bind(id),
     ]),
   );
-  return accounts.map((account, n) => ({ ...account, orgs: found[2 * n].results, packages: found[2 * n + 1].results }));
+  return accounts.map((account, n) => {
+    const [orgs, packages, identities] = found.slice(3 * n, 3 * n + 3).map(({ results }) => results);
+    return { ...account, orgs, packages, identities: identities.map((row) => ({ provider: row.provider, emails: emailsOf(row) })) };
+  });
 }
 
 export async function setAvatar(db, userId, avatar) {
