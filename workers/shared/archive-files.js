@@ -24,10 +24,10 @@ export class BadArchive extends Error {}
 export const isZip = (bytes) => bytes[0] === 0x50 && bytes[1] === 0x4b;
 const isGzip = (bytes) => bytes[0] === 0x1f && bytes[1] === 0x8b;
 
-/** The files as `{ path, data, executable }`, with their paths as in the archive. */
-export function readArchive(bytes) {
+/** The files as `{ path, data, executable }`, with their paths as in the archive. Together they have at most `limit` bytes. */
+export function readArchive(bytes, limit = MAX_UNPACKED_BYTES) {
   if (!isZip(bytes) && !isGzip(bytes)) throw new BadArchive("the file is neither a .zip nor a .tar.gz");
-  const found = isZip(bytes) ? zipFiles(bytes) : tarFiles(gunzip(bytes));
+  const found = isZip(bytes) ? zipFiles(bytes, limit) : tarFiles(gunzip(bytes, limit), limit);
   const files = found.map((file) => ({ ...file, path: cleanPath(file.path) })).filter(({ path }) => !JUNK.test(path));
   if (files.length === 0) throw new BadArchive("the archive has no files");
   const paths = new Set(files.map(({ path }) => path));
@@ -111,21 +111,21 @@ const text = (bytes) => {
   }
 };
 
-const tooLarge = () => new BadArchive(`the archive unpacks to more than ${MAX_UNPACKED_BYTES / 1024 / 1024} MB; use \`zed publish\` for it`);
+const tooLarge = (limit) => new BadArchive(`the archive unpacks to more than ${limit / 1024 / 1024} MB; use \`zed publish\` for it`);
 const tooMany = () => new BadArchive(`the archive has more than ${MAX_FILES} files; use \`zed publish\` for it`);
 const cutOff = () => new BadArchive("the archive is damaged or cut off");
 const notPlain = (path) => new BadArchive(`${path} is a link or a special file, and packages can hold only ordinary files`);
 
 /** Room for the headers too, so that the limit for files is the one that people meet. */
-function gunzip(bytes) {
+function gunzip(bytes, limit) {
   try {
-    return gunzipSync(bytes, { maxOutputLength: MAX_UNPACKED_BYTES + 8 * 1024 * 1024 });
+    return gunzipSync(bytes, { maxOutputLength: limit + 8 * 1024 * 1024 });
   } catch (error) {
-    throw error?.code === "ERR_BUFFER_TOO_LARGE" ? tooLarge() : cutOff();
+    throw error?.code === "ERR_BUFFER_TOO_LARGE" ? tooLarge(limit) : cutOff();
   }
 }
 
-function tarFiles(tar) {
+function tarFiles(tar, limit) {
   const files = [];
   let longName = null;
   let total = 0;
@@ -150,7 +150,7 @@ function tarFiles(tar) {
     if (type === "5") continue;
     if (type !== "0" && type !== "\0") throw notPlain(path);
     total += size;
-    if (total > MAX_UNPACKED_BYTES) throw tooLarge();
+    if (total > limit) throw tooLarge(limit);
     if (files.length >= MAX_FILES) throw tooMany();
     files.push({ path, data, executable: (tarNumber(header, 100, 8) & 0o111) !== 0 });
   }
@@ -197,7 +197,7 @@ function paxPath(data) {
 }
 
 /** Goes by the list at the end of the file, as every zip tool does. */
-function zipFiles(bytes) {
+function zipFiles(bytes, limit) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = zipEnd(view);
   const count = view.getUint16(end + 10, true);
@@ -222,7 +222,7 @@ function zipFiles(bytes) {
     if (![0, 0o100000].includes(mode & 0o170000)) throw notPlain(path);
     if (flags & 1) throw new BadArchive("the archive is protected with a password");
     total += size;
-    if (total > MAX_UNPACKED_BYTES) throw tooLarge();
+    if (total > limit) throw tooLarge(limit);
     if (files.length >= MAX_FILES) throw tooMany();
     if (local + 30 > bytes.byteLength || view.getUint32(local, true) !== 0x04034b50) throw cutOff();
     const from = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);

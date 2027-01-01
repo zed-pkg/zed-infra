@@ -9,6 +9,7 @@ import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { EMAIL_PROVIDER } from "../../shared/account-emails.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { providerName } from "./providers.js";
+import { filesHref } from "./package-files.js";
 import { APP_CODE_FIELD } from "./app-code.js";
 import { passkeysPart } from "./passkeys.js";
 import { authenticatorPart } from "./second-factor-pages.js";
@@ -60,7 +61,7 @@ pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}.qr{width:15rem;max-width:100%}.qr svg{display:block}.code{font-size:1.4rem;letter-spacing:.2em;width:9em}
 .providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
-.providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}.providers .used{border-width:2px;font-weight:600}
+.providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem;width:100%;background:none;cursor:pointer}.providers form{margin:0}.providers .used{border-width:2px;font-weight:600}
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
@@ -77,12 +78,12 @@ const WHAT_WE_READ = `We read only your name, your id there and your email addre
        show them to you under "Account".
        This browser remembers your name and address, to show them when you sign in next time.`;
 
-/** One button for each service. `path` is "/login" or "/signup", and `to` is where it leads. */
-function serviceButtons(providers, path, label, to) {
+/** One button for each service. `path` is "/login" or "/signup", `to` is where it leads, and `more` is HTML for the end of the list. */
+function serviceButtons(providers, path, label, to, more = "") {
   const buttons = providers.map(
     ({ key, name }) => `<li><a class="button" data-with="${key}" href="${path}?with=${key}${to && `&amp;to=${escape(to)}`}">${icon(key)}${label} with ${escape(name)}</a></li>`,
   );
-  return `<ul class="buttons providers">${buttons.join("")}</ul>`;
+  return `<ul class="buttons providers">${buttons.join("")}${more}</ul>`;
 }
 
 const notSetUp = () => page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
@@ -90,12 +91,12 @@ const notSetUp = () => page("Sign-in is not set up yet", "<p>Installing packages
 /** Nothing to sign in with means that none is set up. */
 export function signInPage(providers, to) {
   if (providers.length === 0) return notSetUp();
+  const passkey = `<li><a class="button" href="/passkey${to && `?to=${escape(to)}`}">${icon("passkey")}Sign in with a passkey</a></li>`;
   return page(
     "Sign in to zpkg",
     `<p>You need an account to publish packages, claim an organization and manage them here.
        Only installing public packages works without one.</p>
-     ${LAST_SIGN_IN}${serviceButtons(providers, "/login", "Sign in", to)}
-     <p><a class="button" href="/passkey${to && `?to=${escape(to)}`}">Sign in with a passkey</a></p>
+     ${LAST_SIGN_IN}${serviceButtons(providers, "/login", "Sign in", to, passkey)}
      <p>New here? <a href="/signup${to && `?to=${escape(to)}`}">Sign up</a>.</p>
      <p class="note">It does not matter which one you choose: the same email address leads to the same accounts. ${WHAT_WE_READ}</p>`,
     { open: true },
@@ -213,9 +214,9 @@ export function accountPage(user, identities, providers, { firstAvatar, authenti
      <h2>You can sign in with</h2>${table(["Service", "Name there", "Since"], rows)}
      <p>If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
      ${providers.length ? "<h2>Add another</h2><p>For example if you have another email address there. One sign-in can belong to several accounts.</p>" : ""}
-     <div class="buttons">${providers
-       .map(({ key, name }) => `<form method="post" action="/account/connect">${hidden({ with: key })}<button>Add ${escape(name)}</button></form>`)
-       .join("")}</div>`,
+     <ul class="buttons providers">${providers
+       .map(({ key, name }) => `<li><form method="post" action="/account/connect">${hidden({ with: key })}<button class="button">${icon(key)}Add ${escape(name)}</button></form></li>`)
+       .join("")}</ul>`,
     { user },
   );
 }
@@ -251,7 +252,7 @@ export const repositoryLink = (url) =>
 export function packagePage(user, found) {
   const { org, name } = found;
   const rows = found.versions.map(
-    (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ""}</td>
+    (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ` <a href="${filesHref(org, name, row.version)}">Files</a>`}</td>
       <td>${day(row.received_at)}</td><td>${size(row.size)}</td><td>${row.publisher === null ? "" : escape(row.publisher)}</td>
       <td><form method="post" action="/packages/yank">${hidden({ org, name, version: row.version, yanked: row.yanked ? "no" : "yes" })}
         <button>${row.yanked ? "Restore" : "Withdraw"}</button></form></td></tr>`,
@@ -312,9 +313,9 @@ export function orgsPage(user, orgs, proofs, providers, operator = false) {
      <form method="get" action="/domains"><label>Domain <input name="domain" required maxlength="253" placeholder="acme.org" autocomplete="off"></label>
        <button>Continue</button></form>
      <h2>Show an account</h2>
-     <p class="buttons">${providers
-       .map(({ key, name }) => `<a class="button" href="/show?with=${key}">Show my ${escape(name)} names</a>`)
-       .join(" ")}</p>
+     <ul class="buttons providers">${providers
+       .map(({ key, name }) => `<li><a class="button" href="/show?with=${key}">${icon(key)}Show my ${escape(name)} names</a></li>`)
+       .join("")}</ul>
      <p class="note">The service asks whether zpkg may read your organizations. We read once which ones you own. If a GitHub organization
        is missing, allow zpkg for it on GitHub's page, under "Organization access". A GitLab group has to be public.</p>`,
     { user },

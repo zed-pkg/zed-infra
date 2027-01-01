@@ -6,7 +6,7 @@
  */
 
 import { addPasskey, MAX_PASSKEYS, newChallenge, passkeysOf, removePasskey, usePasskey } from "../../shared/passkeys.js";
-import { createSession, SESSION_SECONDS } from "../../shared/registry-db.js";
+import { createSession, SESSION_SECONDS, WITH_PASSKEY } from "../../shared/registry-db.js";
 import { ALGORITHMS, toBase64Url } from "../../shared/webauthn.js";
 import { APP_CODE_FIELD, appCodeProblem } from "./app-code.js";
 import { cookie, SESSION_COOKIE } from "./cookies.js";
@@ -69,7 +69,7 @@ export async function passkeySignIn(context) {
   const to = targetOf(form?.get("to"));
   const userId = await usePasskey(env.DB, "sign-in", null, form && answerIn(form), siteOf(env));
   if (!userId) return signInPage(env, to, { message: "That passkey does not open an account here. It may have been removed, or the page was open too long.", status: 400 });
-  return redirect(TARGETS[to] ?? "/", [cookie(SESSION_COOKIE, await createSession(env.DB, userId), SESSION_SECONDS)]);
+  return redirect(TARGETS[to] ?? "/", [cookie(SESSION_COOKIE, await createSession(env.DB, userId, WITH_PASSKEY), SESSION_SECONDS)]);
 }
 
 const notAdded = (user, reason, status = 400) => problem("The passkey was not added", reason, "/account#passkeys", user, status);

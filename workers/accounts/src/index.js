@@ -25,6 +25,7 @@ import {
   packagesOfUser,
   revokeToken,
   sessionUser,
+  WITH_CODE,
 } from "../../shared/registry-db.js";
 import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
@@ -49,6 +50,7 @@ import {
 import { dropPasskey, passkeyLogin, passkeySignIn, savePasskey, startPasskey } from "./passkeys.js";
 import { providersFor } from "./providers.js";
 import { mcpPage } from "./mcp-page.js";
+import { showFiles } from "./package-files.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
 import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, show, signup, welcome } from "./sign-in.js";
@@ -165,13 +167,14 @@ const TRANSFERS = {
 
 const transferRoute = (handler, params) => ({ signedIn: true, transfers: true, params, handler: withForm(handler) });
 
-/** Gives a handler the posted form, and a way to ask whether the person signed in just now. */
+/** Gives a handler the posted form, and ways to ask whether the person signed in just now, at all or with a code. */
 function withForm(handler) {
   return async (context) =>
     handler({
       ...context,
       form: context.request.method === "POST" ? await readForm(context.request) : null,
       recent: () => signedInWithin(context.env.DB, readCookie(context.request, SESSION_COOKIE), RECENT_SECONDS),
+      recentCode: () => signedInWithin(context.env.DB, readCookie(context.request, SESSION_COOKIE), RECENT_SECONDS, WITH_CODE),
     });
 }
 
@@ -182,6 +185,9 @@ function findRoute(method, pathname) {
   if (Object.hasOwn(TRANSFERS, key)) return transferRoute(TRANSFERS[key]);
   if (method !== "GET") return null;
   const [, area, org, name, ...rest] = pathname.split("/");
+  if (area === "packages" && rest.join("/") === "files" && isPackageCoordinate(org, name)) {
+    return { handler: open.limited(showFiles), signedIn: false, params: { org, name } };
+  }
   if (rest.length > 0) return null;
   if (area === "orgs" && name === undefined && isOrg(org)) {
     return { handler: oneOrg, signedIn: false, params: { org } };
