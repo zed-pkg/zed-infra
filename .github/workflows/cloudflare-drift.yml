@@ -5,9 +5,8 @@ name: cloudflare drift
 # scripts/check-cloudflare-drift.sh) and fails on any divergence.
 #
 # Requires repo secret CLOUDFLARE_DNS_READ_TOKEN (Zone:DNS:Read on zpkg.net
-# only) and repo variable ZPKG_NET_ZONE_ID. Until both exist the job
-# reports "not configured" and succeeds, so forks and pre-cutover PRs stay
-# green.
+# only). Pull requests get a syntax check without zone credentials.
+# Scheduled checks and dispatches on main must actually compare the zone.
 
 on:
   pull_request:
@@ -23,7 +22,15 @@ permissions:
   contents: read
 
 jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: bash -n scripts/check-cloudflare-drift.sh
   drift:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -37,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${ZPKG_NET_ZONE_ID}" ]; then
-            echo "CLOUDFLARE_DNS_READ_TOKEN / ZPKG_NET_ZONE_ID not configured; skipping drift check"
-            exit 0
+            echo "CLOUDFLARE_DNS_READ_TOKEN / ZPKG_NET_ZONE_ID missing for required drift check"
+            exit 1
           fi
           bash scripts/check-cloudflare-drift.sh

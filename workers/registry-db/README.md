@@ -270,7 +270,7 @@ aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<a
 
 ## Backups
 
-`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads`, `package_vectors`, `version_scans` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
+`registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. The allowlist in `registry-backup/src/index.js` defines the logical export. Sessions and transient challenges are excluded. Pages may reflect different commits. Alert on failed or missing daily copies. Retention runs only after a checksummed write and a matching size and ETag on readback. Test recovery separately. See [migration and recovery plan](../../database/README.md).
 
 To restore, create a new database, apply the migrations, and then:
 
@@ -280,12 +280,12 @@ node scripts/restore-registry-backup.mjs backup.jsonl.gz > restore.sql
 npx wrangler d1 execute <new database> --remote --file restore.sql
 ```
 
-The restore marks every token revoked, because a token revoked after the backup would otherwise work again. People create new ones.
+The restore marks every token revoked, because a token revoked after the backup would otherwise work again. People create new ones. The importer also expires org codes, voids pending transfers and moves, clears pending TOTP replacements and skips saved recovery codes.
 
 Before you point the `wrangler.toml` files at the new database id, repeat what happened after the backup was taken. The old database's `audit_log` lists token, org and publishing changes; disabled accounts are only in its `users.disabled_at`:
 
 - disable the accounts that were disabled since (`UPDATE users SET disabled_at = ... WHERE id = ...`);
-- copy `authenticators` and `recovery_codes` from the old database, or a replaced app and used recovery codes work again;
+- reconcile active authenticators, passkeys, identity links and disabled users against a current trusted record. Keep pending replacements cleared and issue new recovery codes after fresh verification. Keep access closed for identities whose history cannot be established.
 - add the orgs that were claimed since, with their owners, before anyone can sign in. Otherwise somebody else can claim one that has no packages yet;
 - add members who joined an org since, and take out those who were removed;
 - record versions that were published, and yank versions that were yanked. R2 has both.

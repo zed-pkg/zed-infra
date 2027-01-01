@@ -5,7 +5,7 @@ import { isPublished } from "./default-excludes.js";
 
 test("the files that zed publish leaves out are left out here", () => {
   for (const path of [
-    "tests/a.js", "Tests/deep/a.js", "src/a.test.js", "a.spec.ts", "pkg/x_test.go", "test_x.py", "a/conftest.py", ".github/workflows/ci.yml",
+    ".jj/repo/store", "nested/.jj/config.toml", "nested/.git", "lib/.hg/store/data", "tests/a.js", "Tests/deep/a.js", "src/a.test.js", "a.spec.ts", "pkg/x_test.go", "test_x.py", "a/conftest.py", ".github/workflows/ci.yml",
     "README.md", "readme", "CHANGELOG.md", "node_modules/a/b.js", "a/node_modules/b.js", "target/x", "crates/a/target/x", "build/x", "a/build/x",
     "sub/.zedignore", ".gitlab-ci.yml", ".zpkg.lock", "src/__tests__/a.js",
   ]) assert.equal(isPublished(path), false, path);

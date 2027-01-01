@@ -29,14 +29,22 @@ export class OrgLock {
   }
 
   async fetch(request) {
-    const { action, id, kind } = await request.json();
+    if (request.method !== "POST") return new Response(null, { status: 405 });
+    const { action, id, kind } = await request.json().catch(() => null) ?? {};
+    if (!["acquire", "release"].includes(action) || !["shared", "exclusive"].includes(kind) ||
+        typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+      return new Response(null, { status: 400 });
+    }
     const kept = (await this.storage.get("holders")) ?? [];
+    if (kept.some((holder) => holder.id === id && holder.kind !== kind && holder.until > Date.now())) {
+      return new Response(null, { status: 409 });
+    }
     const others = kept.filter((holder) => holder.until > Date.now() && holder.id !== id);
     const free = kind === "shared" ? others.every((holder) => holder.kind === "shared") : others.length === 0;
     const held = action === "acquire" && free;
     const holders = held ? [...others, { id, kind, until: Date.now() + LEASE_MS }] : others;
     if (holders.length > 0) await this.storage.put("holders", holders);
-    else await this.storage.deleteAll();
+    else await this.storage.delete("holders");
     return Response.json({ held });
   }
 }
@@ -48,7 +56,8 @@ export async function withOrgLock(env, org, kind, work) {
     // A failed object cannot be used again, so each question gets a new one.
     const lock = env.ORG_LOCK.get(env.ORG_LOCK.idFromName(org));
     const response = await lock.fetch("https://org-lock/", { method: "POST", body: JSON.stringify({ action, id, kind }) });
-    return (await response.json()).held;
+    if (!response.ok) throw new Error("org lock request failed");
+    return (await response.json()).held === true;
   };
   let held = false;
   for (let n = 0; !held && n < TRIES; n += 1) {

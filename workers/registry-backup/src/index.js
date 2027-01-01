@@ -1,9 +1,8 @@
 /**
  * Daily copy of the registry database, as gzipped JSON lines.
  *
- * A row is read before the rows it refers to. Nothing here is ever deleted
- * while something refers to it, so a copy taken during writes still has every
- * parent. `sessions` and `account_proofs` are left out, because people can sign
+ * Children are read before parents. Pages can see different commits.
+ * This is a logical export, so verify the restored data before cutover. `sessions` and `account_proofs` are left out, because people can sign
  * in again, and so are `uploads`, which only counts the last days, `signups`,
  * `passkey_challenges` and `cli_requests`, which last some minutes, `domain_codes` and `email_codes`, which last a day, and `reserved_orgs`,
  * `package_vectors` and `version_scans`, which are made again.
@@ -50,13 +49,22 @@ export async function backUp(env, now) {
   });
   const body = await new Response(text.pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
   const key = `${PREFIX}${at.slice(0, 10)}/${at}.jsonl.gz`;
-  await env.BACKUPS.put(key, body, { httpMetadata: { contentType: "application/gzip" } });
+  const sha256 = await crypto.subtle.digest("SHA-256", body);
+  const stored = await env.BACKUPS.put(key, body, { sha256, httpMetadata: { contentType: "application/gzip" } });
+  if (!stored || stored.size !== body.byteLength) throw new Error("backup write was not confirmed");
+  const check = await env.BACKUPS.head(key);
+  if (!check || check.etag !== stored.etag || check.size !== body.byteLength) {
+    throw new Error("backup verification failed before retention");
+  }
 
   // Only after a new copy is stored, so a broken backup never uses up the old ones.
   let cursor;
   do {
     const page = await env.BACKUPS.list({ prefix: PREFIX, cursor });
-    const old = page.objects.filter((object) => now - Date.parse(object.key.slice(PREFIX.length, PREFIX.length + 10)) > KEEP_MS);
+    const old = page.objects.filter(({ key }) => {
+      const match = /^d1\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\.jsonl\.gz$/.exec(key);
+      return match && match[2].startsWith(match[1]) && now - Date.parse(match[2]) > KEEP_MS;
+    });
     if (old.length) await env.BACKUPS.delete(old.map((object) => object.key));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);

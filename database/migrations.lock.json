@@ -1,0 +1,94 @@
+{
+  "d1": [
+    {
+      "name": "0001_accounts.sql",
+      "sha256": "81098ebc6d701212ba8058a7936a9d04b1c91e8e0807f9a1938094a07976f68a"
+    },
+    {
+      "name": "0002_removed_versions.sql",
+      "sha256": "1d82845fa8f42f0a3154c5766987c8fef77f875eac00a466dc6ea3c9bb0c840d"
+    },
+    {
+      "name": "0003_account_proofs.sql",
+      "sha256": "48b7fd2bb7a056cba9c6c5b934f772646a1770dfc8016e12f6f38035b1e3cc5d"
+    },
+    {
+      "name": "0004_org_transfers.sql",
+      "sha256": "5248dbccb287a3bd535897390647f1ed0707bb6e99bcd2777ec908077586ae77"
+    },
+    {
+      "name": "0005_sign_in_providers.sql",
+      "sha256": "0cb64f9701284f37f467ba2fe3b7c1665955559b765bc0d1e67e6944629e9407"
+    },
+    {
+      "name": "0006_reserved_orgs.sql",
+      "sha256": "47c301daa3c1455d23af19f166fcc77f2ac1cd2032c876ea0ef2601943d60c54"
+    },
+    {
+      "name": "0007_org_codes.sql",
+      "sha256": "3d2096c70e2b5b3585796a825b19cabbf9d85942880c63ba9f4c3d17526e85af"
+    },
+    {
+      "name": "0008_publish_limits.sql",
+      "sha256": "952651275a37ebca1a727fde3cf0a83772e97692a7d6800e504e08787b946cd8"
+    },
+    {
+      "name": "0009_signups.sql",
+      "sha256": "f1715fdb085437b1164d473c3579504f5a58a1079ca20f92c849804321a7c76b"
+    },
+    {
+      "name": "0010_package_vectors.sql",
+      "sha256": "de5f7a0475757ffb41d806de8a8c7f0b72cfb4378a06ffee344e89ac093a9ed4"
+    },
+    {
+      "name": "0011_accounts_by_email.sql",
+      "sha256": "7bd2a49b10217a271e07e9be7ebfcb18a82e695ac04c7e446f7980669ccda0fb"
+    },
+    {
+      "name": "0011_domain_codes.sql",
+      "sha256": "540ef45086fad74e18ed952a7d4d4b26b2b5875a06b778708eefe31ae92b347e"
+    },
+    {
+      "name": "0012_second_factor.sql",
+      "sha256": "52e22b4866177f1fd539e4d6d83532cb8058ee17cba3597834eb889ea4891fc8"
+    },
+    {
+      "name": "0013_version_scans.sql",
+      "sha256": "e8cea9570784766af094642ab07287b2c59d4977c65cdf51c6b734545bf0038b"
+    },
+    {
+      "name": "0014_usernames.sql",
+      "sha256": "52342a0b1df0e9cf5257a7e9dc006a137242f17288e87cb19c92a443ff1c576f"
+    },
+    {
+      "name": "0015_account_emails.sql",
+      "sha256": "292d90069b460da1eda90307eca0290f76ddab827eb46b3db6271722747246f9"
+    },
+    {
+      "name": "0016_package_moves.sql",
+      "sha256": "1cb9d58cc667816dedbfc04f02b29ece879071247c0566b2827e179c45a8bb10"
+    },
+    {
+      "name": "0017_passkeys.sql",
+      "sha256": "7112a693cb5aab27ecc784934596b98908173c410a2ae64a6abc07cb7936901e"
+    },
+    {
+      "name": "0018_cli_requests.sql",
+      "sha256": "150d919e0fc68c4f63b0399171ee831da5251897686ec5a924446b52ac734452"
+    },
+    {
+      "name": "0019_org_keys.sql",
+      "sha256": "ce39a5473a549e68cf53a1fb67365bc46607e4c2d58cea39e351a807487532a4"
+    },
+    {
+      "name": "0020_held_emails.sql",
+      "sha256": "2e360bfa2380494e54bd70223ef19a51e42677dd7b0b2322d32eb823513184de"
+    }
+  ],
+  "shadow": [
+    {
+      "name": "0001_version_catalogue.sql",
+      "sha256": "30ae9cc246ce5a0616cd39b63e5caad1c2ad7fd7d26383637d0ca9acadbacdd0"
+    }
+  ]
+}

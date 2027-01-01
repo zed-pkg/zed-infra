@@ -12,7 +12,7 @@ function locks() {
     get(name) {
       if (!objects.has(name)) {
         const kept = new Map();
-        const storage = { get: async (key) => kept.get(key), put: async (key, value) => kept.set(key, value), deleteAll: async () => kept.clear() };
+        const storage = { get: async (key) => kept.get(key), put: async (key, value) => kept.set(key, value), delete: async (key) => kept.delete(key) };
         objects.set(name, { lock: new OrgLock({ storage }), kept, last: Promise.resolve() });
       }
       const object = objects.get(name);

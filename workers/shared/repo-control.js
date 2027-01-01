@@ -95,7 +95,9 @@ export async function resolveTag(repoUrl, tag, { credentials = null, get = fetch
   if (!isPublicUrl(repoUrl)) return undefined;
   const gitlab = GITLAB.exec(repoUrl)?.[1];
   const [, owner, repo] = GITHUB.exec(repoUrl) ?? [];
-  if (!gitlab && !owner) return undefined;
+  if (!gitlab && (!owner || /^\.+$/.test(owner) || /^\.+$/.test(repo))) return undefined;
+  if (typeof tag !== "string" || tag.includes("..") || tag.endsWith(".") ||
+      tag.split("/").some(part => part.startsWith(".") || part.endsWith(".lock"))) return null;
   if (!/^[\w.+@/-]{1,255}$/.test(tag) || tag.split("/").some((part) => /^\.*$/.test(part))) return null;
   const response = gitlab
     ? await ask(get, `${GITLAB_API}/projects/${encodeURIComponent(gitlab)}/repository/tags/${encodeURIComponent(tag)}`)

@@ -25,7 +25,8 @@ export const SOURCES = {
     title: "A Git tag",
     fields: `${repository("required")}${tag(
       "For a public repository on GitHub or GitLab. We fetch the code of this tag ourselves and record its commit. As with <code>zed publish</code>, tests, build folders and CI files are left out.",
-    )}`,
+    )}
+      ${field("Expected commit (optional)", "expected_commit", 'maxlength="64" size="48" pattern="[0-9a-fA-F]{40}([0-9a-fA-F]{24})?"', "Paste the full commit ID to reject a tag that has moved.")}`,
   },
   url: {
     title: "An address",
