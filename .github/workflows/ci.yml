@@ -48,6 +48,13 @@ jobs:
         run: npm ci --ignore-scripts --prefix workers
       - name: Audit the locked test dependency graph
         run: npm audit --audit-level=low --prefix workers
+      - name: Build every Worker as the deploy does, without deploying
+        working-directory: workers
+        run: |
+          set -euo pipefail
+          for config in */wrangler.toml; do
+            node_modules/.bin/wrangler deploy --dry-run --env="" --config "${config}" --outdir "${RUNNER_TEMP}/built/${config%/*}"
+          done
       - name: Edge route-state, real WebSocket, public-fallback, and R2 contracts
         run: npm test --prefix workers
       - name: Reject edge drift from the current machine-registry OpenAPI

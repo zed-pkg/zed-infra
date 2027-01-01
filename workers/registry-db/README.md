@@ -59,7 +59,7 @@ The table `reserved_orgs` adds well-known companies and projects. The list is in
 
 This is off while `DOMAIN_MAIL_FROM` in `accounts/wrangler.toml` is empty. To switch it on, the Cloudflare account needs the Workers Paid plan, because the free one sends only to addresses that confirmed it. Then add `mail.zpkg.net` under Email Service, Email Sending, and set `DOMAIN_MAIL_FROM = "codes@mail.zpkg.net"`, the one sender that the binding allows. The records for zpkg.net itself, which refuse all mail, stay as they are.
 
-There is an older way without a code, for a person who has signed in with GitHub: an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. The Cloudflare token it uses can already write to the database.
+There is an older way without a code, for a person who has signed in with GitHub: an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. A reviewer of the environment `registry-operator` has to approve each run. That environment holds `CLOUDFLARE_D1_TOKEN`, which can only change D1.
 
 ### Transfers
 
