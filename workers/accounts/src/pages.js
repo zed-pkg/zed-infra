@@ -8,6 +8,7 @@ import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { providerName } from "./providers.js";
+import { scanSection } from "./scan-section.js";
 
 const TOKEN_DAYS = [30, 90, 365];
 
@@ -225,7 +226,8 @@ export function packageList({ items, more }, path, offset, pageSize) {
 export const repositoryLink = (url) =>
   /^https:\/\//.test(url ?? "") ? `<p><a rel="noreferrer nofollow" href="${escape(url)}">${escape(url)}</a></p>` : "";
 
-export function packagePage(user, found) {
+/** `scan` is that of the version in the first row. */
+export function packagePage(user, found, scan) {
   const { org, name } = found;
   const rows = found.versions.map(
     (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ""}</td>
@@ -240,7 +242,8 @@ export function packagePage(user, found) {
      <p>Organization <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></p>
      ${table(["Version", "Published", "Size", "By", ""], rows)}
      <p class="note">Nobody can newly install a withdrawn version. Projects that already have it in their lockfile
-       keep working. You can restore it at any time.</p>`,
+       keep working. You can restore it at any time.</p>
+     ${found.versions.length ? scanSection(found.versions[0].version, scan) : ""}`,
     { user },
   );
 }

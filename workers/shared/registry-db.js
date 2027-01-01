@@ -811,19 +811,20 @@ export async function listChanges(db, after, limit) {
 
 /** Packages with at least one version, newest first, optionally matching `query`. */
 export async function searchPackages(db, query, limit, offset = 0) {
-  const pattern = `%${query.replace(/^@/, "").replace(/[\\%_]/g, "\\$&")}%`;
-  const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0)
-    AND (p.org || '/' || p.name LIKE ?1 ESCAPE '\\' OR p.org || '.' || p.name LIKE ?1 ESCAPE '\\' OR p.description LIKE ?1 ESCAPE '\\')`;
+  // Not LIKE: D1 refuses a pattern of more than 50 bytes, and a question is often longer.
+  const wanted = query.replace(/^@/, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL)
+    AND (instr(p.org || '/' || p.name, ?1) > 0 OR instr(p.org || '.' || p.name, ?1) > 0 OR instr(lower(p.description), ?1) > 0)`;
   const [items, total] = await db.batch([
     db
       .prepare(
         `SELECT p.org, p.name, p.description,
            (SELECT v.version FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0
-            ORDER BY v.received_at DESC, v.rowid DESC LIMIT 1) AS latest
+              AND v.removed_at IS NULL ORDER BY v.received_at DESC, v.rowid DESC LIMIT 1) AS latest
          FROM packages p WHERE ${where} ORDER BY p.updated_at DESC, p.org, p.name LIMIT ?2 OFFSET ?3`,
       )
-      .bind(pattern, limit, offset),
-    db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(pattern),
+      .bind(wanted, limit, offset),
+    db.prepare(`SELECT count(*) AS n FROM packages p WHERE ${where}`).bind(wanted),
   ]);
   const shown = items.results.filter((row) => !isOtherRegistryName(row.org));
   return {

@@ -50,6 +50,12 @@ binding = "REGISTRY"
 service = "zpkg-registry-proxy"
 entrypoint = "site"
 
+# Finds packages by what they do. Without it, searches match only the text.
+[[services]]
+binding = "SEARCH"
+service = "zpkg-mcp"
+entrypoint = "finder"
+
 [[send_email]]
 name = "EMAIL"
 allowed_sender_addresses = ["codes@mail.zpkg.net"]

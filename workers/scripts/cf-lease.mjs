@@ -27,6 +27,7 @@ export const ALLOWED_WORKERS = Object.freeze([
   "zpkg-accounts",
   "zpkg-registry-backup",
   "zpkg-mcp",
+  "zpkg-scanner",
 ]);
 
 export function leaseKey(worker) {
