@@ -12,7 +12,7 @@ import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
 export const SESSION_SECONDS = 14 * 24 * 3600;
-/** How long somebody new may take to agree to an account. */
+/** How long somebody may take to choose an account, and then to enter a code. */
 export const SIGNUP_SECONDS = 600;
 /** How long after signing in a person may claim with that proof. */
 export const PROOF_SECONDS = 3600;
@@ -146,12 +146,13 @@ const roomFor = async (person, userId, emails = verifiedEmails(person)) => {
 
 /**
  * Why this sign-in cannot join one more account (`userId`, or a new one):
- * "service_full", "email_full" with that `email`, or null when it can.
+ * "service_full", "email_full" with that `email`, or null when it can. `emails`
+ * are those to count.
  */
-export async function accountLimit(db, person, userId = null) {
+export async function accountLimit(db, person, userId = null, emails = undefined) {
   const row = await db
     .prepare(`SELECT ${SERVICE_IS_FULL} AS service, (${FULL_EMAILS} LIMIT 1) AS email`)
-    .bind(...(await roomFor(person, userId)))
+    .bind(...(await roomFor(person, userId, emails)))
     .first();
   if (row.service) return { error: "service_full" };
   return row.email === null ? null : { error: "email_full", email: row.email };
@@ -165,28 +166,32 @@ async function isKnownEmail(db, { email, emailVerified }) {
 }
 
 /**
- * Sign in with what a provider says about a person: `subject` is its permanent
- * id, `login` the name to show, `account` the name it gives them there if that
- * can prove an org name, and `email` and `moreEmails` are addresses. Returns
- * `{ userId }`, or `{ error }`: "disabled", "known_email", "choose" when it may
- * open more than one account, "no_account" for somebody new when `create` is
- * false, or what `accountLimit` says.
+ * Who this is, from what a provider says about a person: `subject` is its
+ * permanent id, `login` the name to show, `account` the name it gives them
+ * there if that can prove an org name, and `email` and `moreEmails` are
+ * addresses. Returns `{ accounts }`, which is empty for somebody new, or
+ * `{ error }`: "disabled" or "known_email". This alone signs nobody in: a code
+ * from their authenticator app is still to come.
  */
-export async function signIn(db, person, { create = true, now = unixNow() } = {}) {
+export async function findPerson(db, person) {
   const { accounts, disabled } = await accountsFor(db, person);
-  if (accounts.length > 1) return { error: "choose" };
-  if (accounts.length === 1) return openAccount(db, person, accounts[0].id, now);
+  if (accounts.length > 0) return { accounts };
   if (disabled) return { error: "disabled" };
-  if (await isKnownEmail(db, person)) return { error: "known_email" };
-  return create ? createAccount(db, person, now) : { error: "no_account" };
+  return (await isKnownEmail(db, person)) ? { error: "known_email" } : { accounts };
 }
 
-/** Sign in to one of the accounts in `accountsFor`. */
+/**
+ * Why this sign-in cannot open one of the accounts in `accountsFor`, or null.
+ * The account has one of its addresses already, so only the sign-in itself is
+ * counted. Otherwise another address could keep people out of their account.
+ */
+export const openLimit = async (db, person, account) => (account.own ? null : accountLimit(db, person, account.id, []));
+
+/** Let this sign-in into one of the accounts in `accountsFor`. Only after the second step, because it is lasting. */
 export async function openAccount(db, person, userId, now = unixNow()) {
   const chosen = (await accountsFor(db, person)).accounts.find(({ id }) => id === userId);
   if (!chosen) return { error: "no_account" };
-  // The account has one of these addresses already, so only the sign-in itself is counted.
-  // Otherwise another address could keep people out of an account that is theirs.
+  // Counted as in `openLimit`.
   if (!chosen.own && !(await addIdentity(db, userId, person, now, []))) return { error: "service_full" };
   await refresh(db, userId, person, now);
   return { userId };
@@ -217,7 +222,7 @@ export async function createAccount(db, person, now = unixNow()) {
       .bind(id, `${provider}:${subject}`),
     ...keepEmails(db, person),
   ]);
-  if (created.meta.changes === 0) return (await accountLimit(db, person)) ?? signIn(db, person, { now });
+  if (created.meta.changes === 0) return (await accountLimit(db, person)) ?? { error: "created_already" };
   await refresh(db, id, person, now);
   return { userId: id };
 }
@@ -234,14 +239,26 @@ export async function keepSignup(db, person, now = unixNow()) {
   return secret;
 }
 
-/** The person again, or null when the secret is wrong or too old. */
+/**
+ * Note what the person chose: `account` is the id of one, or "new", and `label`
+ * and `secret` are for a new authenticator app. They get the whole time again,
+ * to install one.
+ */
+export async function keepChoice(db, secret, choice, now = unixNow()) {
+  await db
+    .prepare("UPDATE signups SET choice = ?, expires_at = ? WHERE token_sha256 = ?")
+    .bind(JSON.stringify(choice), now + SIGNUP_SECONDS, await sha256Text(secret))
+    .run();
+}
+
+/** `{ person, choice }` again, or null when the secret is wrong or too old. */
 export async function findSignup(db, secret, now = unixNow()) {
   if (!secret) return null;
   const row = await db
-    .prepare("SELECT person FROM signups WHERE token_sha256 = ? AND expires_at > ?")
+    .prepare("SELECT person, choice FROM signups WHERE token_sha256 = ? AND expires_at > ?")
     .bind(await sha256Text(secret), now)
     .first();
-  return row && JSON.parse(row.person);
+  return row && { person: JSON.parse(row.person), choice: JSON.parse(row.choice) };
 }
 
 /** False when it had ended already. */
@@ -343,54 +360,38 @@ export async function identitiesOf(db, userId) {
 }
 
 /**
- * What belongs to each of these accounts, to tell them apart. `person` is who
- * may open them. Of an old sign-in we keep only the hash of its address, and we
- * can show that address if it is one of this person's. Otherwise `emails` is empty.
+ * Add to each of these accounts, as `emails`, which of this person's addresses
+ * it has. Nobody has given a code yet, so this is all they learn about it:
+ * whoever controls one address of an account must not see its others, nor its
+ * organizations and packages.
  */
 export async function describeAccounts(db, accounts, person) {
   const mine = verifiedEmails(person);
-  const byHash = new Map(await Promise.all(mine.map(async (email) => [await sha256Text(email), email])));
-  const emailsOf = ({ provider, subject, email_sha256: hash, emails }) => {
-    // What the provider said just now is newer than what we keep.
-    if (provider === person.provider && subject === person.subject) return mine.map((email, n) => ({ email, main: n === 0 }));
-    if (hash !== null) return byHash.has(hash) ? [{ email: byHash.get(hash), main: true }] : [];
-    return JSON.parse(emails);
-  };
-  const found = await db.batch(
-    accounts.flatMap(({ id }) => [
-      db.prepare("SELECT org, role FROM org_members WHERE user_id = ? ORDER BY org").bind(id),
-      db
-        .prepare(
-          `SELECT p.org, p.name, count(*) OVER () AS total FROM org_members m JOIN packages p ON p.org = m.org
-           WHERE m.user_id = ? ORDER BY p.updated_at DESC, p.org, p.name LIMIT 5`,
-        )
-        .bind(id),
-      db
-        .prepare(
-          `SELECT provider, subject, email_sha256,
-             (SELECT json_group_array(json_object('email', email, 'main', is_main) ORDER BY is_main DESC, email) FROM identity_emails e
-              WHERE e.provider = i.provider AND e.subject = i.subject) AS emails
-           FROM identities i WHERE user_id = ? ORDER BY added_at, rowid`,
-        )
-        .bind(id),
-    ]),
-  );
-  return accounts.map((account, n) => {
-    const [orgs, packages, identities] = found.slice(3 * n, 3 * n + 3).map(({ results }) => results);
-    return { ...account, orgs, packages, identities: identities.map((row) => ({ provider: row.provider, emails: emailsOf(row) })) };
-  });
+  const hashed = await Promise.all(mine.map(async (email) => ({ email, hash: await sha256Text(email) })));
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT i.user_id, m.value ->> 'email' AS email FROM identities i JOIN json_each(?1) m
+       WHERE i.user_id IN (SELECT value FROM json_each(?2)) AND (i.email_sha256 = m.value ->> 'hash'
+         OR EXISTS (SELECT 1 FROM identity_emails e WHERE e.provider = i.provider AND e.subject = i.subject AND e.email = m.value ->> 'email'))`,
+    )
+    .bind(JSON.stringify(hashed), JSON.stringify(accounts.map(({ id }) => id)))
+    .all();
+  const has = (id, email) => results.some((row) => row.user_id === id && row.email === email);
+  // An account that this sign-in has opened before has all of its addresses.
+  return accounts.map((account) => ({ ...account, emails: mine.filter((email) => account.own || has(account.id, email)) }));
 }
 
 export async function setAvatar(db, userId, avatar) {
   await db.prepare("UPDATE users SET avatar = ? WHERE id = ?").bind(avatar, userId).run();
 }
 
+/** Only for somebody who has just given a code (`second-factor.js`). */
 export async function createSession(db, userId, now = unixNow()) {
   const secret = randomSecret();
   await db.batch([
     db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
     db
-      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
+      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at, second_factor) VALUES (?, ?, ?, ?, 1)")
       .bind(await sha256Text(secret), userId, now, now + SESSION_SECONDS),
   ]);
   return secret;
@@ -401,7 +402,7 @@ export async function sessionUser(db, secret, now = unixNow()) {
   return db
     .prepare(
       `SELECT u.id, u.login, u.avatar FROM sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.token_sha256 = ? AND s.expires_at > ? AND u.disabled_at IS NULL`,
+       WHERE s.token_sha256 = ? AND s.expires_at > ? AND s.second_factor = 1 AND u.disabled_at IS NULL`,
     )
     .bind(await sha256Text(secret), now)
     .first();

@@ -8,7 +8,7 @@
  * which last ten minutes, `domain_codes`, which last a day, and `reserved_orgs`,
  * `package_vectors` and `version_scans`, which are made again.
  */
-export const TABLES = ["org_codes", "org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identity_emails", "identities", "users"];
+export const TABLES = ["org_codes", "org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identity_emails", "identities", "recovery_codes", "authenticators", "users"];
 
 const FORMAT = 1;
 const PAGE = 500;

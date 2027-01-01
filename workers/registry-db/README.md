@@ -22,7 +22,8 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts`, `mcp` 
    | Bitbucket | a workspace's settings, OAuth consumers; "private consumer" | Account: Email and Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
    | Hugging Face (sign-in only, proves no org name) | huggingface.co/settings/applications/new | `openid`, `profile`, `email` | `ZPKG_HUGGINGFACE_CLIENT_SECRET` |
 
-5. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
+5. Make the key that encrypts the secrets of authenticator apps with `openssl rand -base64 32`, and put it into the repository secret `ZPKG_TOTP_KEY`. Keep a copy in a password manager, because GitHub and Cloudflare never show it again. With another key no code is right any more, and nobody can sign in. The deploy stops if it is missing.
+6. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
 Each deploy applies new files in `migrations/`. A migration may only add, because the previous Workers still run while it is applied.
 
@@ -30,15 +31,37 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
-`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. One account is opened at once. With more, `/choose` shows each with its addresses, organizations and packages, and the sign-in joins the one that the person chooses. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Until they decide, `signups` keeps what the provider said, for ten minutes.
+`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. `/choose` shows each with its picture, its name and those of its addresses that this person has just shown, and the person confirms one, also when there is only one. It shows nothing else, because no code was entered yet, and whoever controls one address must not learn the others. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Then `/verify` asks for a code ("Second step" below). Until that is done, `signups` keeps what the provider said and what the person chose, for ten minutes after each step.
 
 Somebody who signs up and has an account already may create another one. There are two limits, each counted by itself (`MAX_ACCOUNTS`): five accounts for one verified email address, whichever services it comes from, and five for one account at a service, such as one GitHub account, whichever addresses that has. They hold for creating an account and for adding a service under "Account". Somebody who opens an account by its address is stopped only by the second one, because the account exists already. Nobody loses an account that they have: when a service reports a new address, an address can get more than five, and then it creates no others. The publishing limits count all accounts that share a sign-in or an address together, so this gives nobody more room.
 
 `identity_emails` keeps the verified addresses as text, to show them under "Account". The primary one is the main address of the oldest sign-in. Before 0011 we kept only hashes: such a sign-in still finds its account, and its addresses appear after the next sign-in with it. An unverified address never leads to an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
 
-This trusts every provider: whoever controls an email address, also by buying an expired domain, can get into its accounts. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one. If one of the accounts is switched off, the sign-in opens only accounts that it has opened before, and creates none.
+Whoever controls an email address, also by buying an expired domain, can choose its accounts, but needs the code to get in. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one. If one of the accounts is switched off, the sign-in opens only accounts that it has opened before, and creates none.
 
 Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avatar` says which of 120 the person picked.
+
+### Second step
+
+Every sign-in takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
+
+- **A new account** is created by the first right code. **An account from before this** gets its app at its next sign-in, and all sessions from before have ended. Until then, whoever can sign in with one of its addresses can connect theirs.
+- **Nothing changes before the code is right:** the sign-in is not added to the account, and no session starts. A session without a code (`sessions.second_factor` is 0) is not accepted.
+- **Each code works once**, within 30 seconds of its time. From the fifth wrong code in a row, each has to wait twice as long as the one before, from one minute up to a day. D1 counts this for the account, because Cloudflare's rate limits are separate in each of its locations.
+- **Recovery codes:** ten, shown once, each works once. They are not held up by somebody else's wrong codes. We keep only their hashes.
+- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes. Another app ends all other sessions.
+- **Access tokens** are not affected. They work in `zed` and CI without a code, and only somebody who is signed in can make one.
+
+`authenticators.secret` is encrypted with the Worker secret `TOTP_KEY` (AES-GCM), so the database or a backup alone gives nobody a code.
+
+Somebody who has lost both the phone and the recovery codes writes to the operator. Check well that it is them, for example with a file in a repository of theirs, because this opens the account to whoever controls its address. Then the next sign-in connects a new app:
+
+```sh
+npx wrangler d1 execute zpkg-registry --remote --config registry-proxy/wrangler.toml --command "
+  DELETE FROM sessions WHERE user_id = '<id>';
+  DELETE FROM recovery_codes WHERE user_id = '<id>';
+  DELETE FROM authenticators WHERE user_id = '<id>';"
+```
 
 ## Orgs
 
@@ -189,6 +212,7 @@ The restore marks every token revoked, because a token revoked after the backup 
 Before you point the `wrangler.toml` files at the new database id, repeat what happened after the backup was taken. The old database's `audit_log` lists token, org and publishing changes; disabled accounts are only in its `users.disabled_at`:
 
 - disable the accounts that were disabled since (`UPDATE users SET disabled_at = ... WHERE id = ...`);
+- copy `authenticators` and `recovery_codes` from the old database, or a replaced app and used recovery codes work again;
 - add the orgs that were claimed since, with their owners, before anyone can sign in. Otherwise somebody else can claim one that has no packages yet;
 - add members who joined an org since, and take out those who were removed;
 - record versions that were published, and yank versions that were yanked. R2 has both.
