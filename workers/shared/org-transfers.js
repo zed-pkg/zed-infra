@@ -216,11 +216,12 @@ export async function stillMayPublish(db, { userId, tokenId = null }, org, orgId
 }
 
 /** Whether this session began in the last few minutes, for steps a stolen cookie must not be enough for. */
-export async function signedInWithin(db, secret, seconds, now = unixNow()) {
+/** With `factor`, only a sign-in of that kind counts (`WITH_CODE` in registry-db.js). */
+export async function signedInWithin(db, secret, seconds, factor = null, now = unixNow()) {
   if (!secret) return false;
   const row = await db
-    .prepare("SELECT 1 FROM sessions WHERE token_sha256 = ? AND created_at > ? AND expires_at > ?")
-    .bind(await sha256Text(secret), now - seconds, now)
+    .prepare("SELECT 1 FROM sessions WHERE token_sha256 = ?1 AND created_at > ?2 AND expires_at > ?3 AND (?4 IS NULL OR second_factor = ?4)")
+    .bind(await sha256Text(secret), now - seconds, now, factor)
     .first();
   return row !== null;
 }

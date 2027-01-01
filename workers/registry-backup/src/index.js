@@ -5,10 +5,10 @@
  * while something refers to it, so a copy taken during writes still has every
  * parent. `sessions` and `account_proofs` are left out, because people can sign
  * in again, and so are `uploads`, which only counts the last days, `signups`,
- * which last ten minutes, `domain_codes` and `email_codes`, which last a day, and `reserved_orgs`,
+ * `passkey_challenges` and `cli_requests`, which last some minutes, `domain_codes` and `email_codes`, which last a day, and `reserved_orgs`,
  * `package_vectors` and `version_scans`, which are made again.
  */
-export const TABLES = ["org_codes", "org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identity_emails", "identities", "recovery_codes", "authenticators", "usernames", "users"];
+export const TABLES = ["org_codes", "org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identity_emails", "identities", "passkeys", "recovery_codes", "authenticators", "usernames", "users"];
 
 const FORMAT = 1;
 const PAGE = 500;
