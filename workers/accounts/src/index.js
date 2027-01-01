@@ -3,7 +3,7 @@
  * auth.zpkg.net is the older address and only leads here.
  *
  * There are no passwords. People sign in with GitHub, GitLab, Google or
- * Atlassian, and the same verified email address is the same account
+ * others, and a verified email address leads to all accounts that have it
  * (sign-in.js). To claim a name they show a domain and an account of that name
  * (domains.js, providers.js).
  *
@@ -48,7 +48,7 @@ import { providersFor } from "./providers.js";
 import { mcpPage } from "./mcp-page.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
-import { account, callback, connect, createAccount, login, logout, show, signup, welcome } from "./sign-in.js";
+import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, show, signup, welcome } from "./sign-in.js";
 import * as transfers from "./transfers.js";
 
 const MAX_FORM_BYTES = 4096;
@@ -106,6 +106,8 @@ const OPEN = {
   "GET /login": login,
   "GET /signup": signup,
   "POST /signup": createAccount,
+  "GET /choose": choose,
+  "POST /choose": withForm(chosen),
   "GET /callback": callback,
   "POST /logout": logout,
   "GET /packages": browse,
@@ -122,6 +124,7 @@ const SIGNED_IN = {
   "GET /show": show,
   "GET /account": account,
   "POST /account/connect": withForm(connect),
+  "POST /account/avatar": withForm(pickAvatar),
   "GET /domains": showRecord,
   "POST /domains": withForm(checkRecord),
   "GET /codes": codes.list,

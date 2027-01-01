@@ -8,7 +8,7 @@
  * which last ten minutes, and `reserved_orgs` and `package_vectors`, which are
  * made again.
  */
-export const TABLES = ["org_codes", "org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identities", "users"];
+export const TABLES = ["org_codes", "org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identity_emails", "identities", "users"];
 
 const FORMAT = 1;
 const PAGE = 500;

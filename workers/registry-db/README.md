@@ -30,13 +30,15 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
-`/signup` creates an account, and `/login` only finds one. Somebody who signs in without an account goes to `/signup`, which shows who they are at that provider and asks whether to create it, without another trip to the provider. Until then `signups` keeps what the provider said, for ten minutes, with the address only as a hash. Somebody who signs up and has an account already is signed in.
+`/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. One account is opened at once. With more, `/choose` shows each with its organizations and packages, and the sign-in joins the one that the person chooses. Without any, `/signup` shows who they are at that provider and asks whether to create an account. Until they decide, `signups` keeps what the provider said, for ten minutes.
 
-A new sign-in joins the account that has the same email address, if the provider says it has verified the address. We keep only the address's SHA-256, which hides it from view but not from somebody who guesses. An unverified address never joins an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
+Somebody who signs up and has an account already may create another one, up to five. The publishing limits count all accounts that share a sign-in or an address together, so this gives nobody more room.
 
-This trusts every provider: whoever controls the email address, also by buying an expired domain, can get into the account. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one.
+`identity_emails` keeps the verified addresses as text, to show them under "Account". The primary one is the main address of the oldest sign-in. Before 0011 we kept only hashes: such a sign-in still finds its account, and its addresses appear after the next sign-in with it. An unverified address never leads to an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
 
-Accounts from before 0005 have no address until their next sign-in with GitHub. If such a person comes with Google first, they get a second account. It joins the first one at the next GitHub sign-in, as long as it was never used.
+This trusts every provider: whoever controls an email address, also by buying an expired domain, can get into its accounts. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one. If one of the accounts is switched off, the sign-in opens only accounts that it has opened before, and creates none.
+
+Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avatar` says which of 120 the person picked.
 
 ## Orgs
 

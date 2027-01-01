@@ -138,9 +138,10 @@ before(async () => {
         return new Response(null, { status: 204 });
       }
       if (url.href === "https://api.github.com/user") return Response.json(profile);
-      if (url.href === "https://api.github.com/user/emails") {
-        const { email, verified = true } = profile;
-        return Response.json([{ email: "other@x.test", primary: false, verified: true }, ...(email ? [{ email, primary: true, verified }] : [])]);
+      if (url.href === "https://api.github.com/user/emails?per_page=100") {
+        const { id, email, verified = true, more = [`other-${id}@x.test`] } = profile;
+        const others = [...more, `${id}+x@users.noreply.github.com`].map((one) => ({ email: one, primary: false, verified: true }));
+        return Response.json([...others, { email: "typed@x.test", primary: false, verified: false }, ...(email ? [{ email, primary: true, verified }] : [])]);
       }
       return new Response("down", { status: 503 });
     },
@@ -578,6 +579,16 @@ test("an operator gives a reserved name to a person who has signed in", async ()
   await give("official", "78");
   assert.equal(await db.prepare("SELECT 1 FROM orgs WHERE slug = 'official'").first(), null);
 
+  // The script cannot know which of several accounts is meant.
+  await signIn(79, "ines");
+  await db.batch([
+    db.prepare("INSERT INTO users (id, login, created_at) VALUES ('ines-2', 'ines', 1)"),
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login) VALUES ('github', '79', 'ines-2', 'ines')"),
+  ]);
+  assert.match(await why("official", "79"), /several accounts/);
+  await give("official", "79");
+  assert.equal(await db.prepare("SELECT 1 FROM orgs WHERE slug = 'official'").first(), null);
+
   const asked = { org: "zed-pkg", login: "gail", githubId: "77" };
   assert.equal(mistakeIn(asked), null);
   for (const wrong of [{ org: "a.b" }, { org: "npm" }, { login: "a/b" }, { githubId: "7x" }, { githubId: "" }]) {
@@ -822,8 +833,9 @@ test("the same verified address is one account, whichever service comes first", 
   const { html } = await view("/account", second.cookie);
   for (const name of ["Mia \\(Google\\)", "mia \\(GitLab\\)", "mia-gh"]) assert.match(html, new RegExp(name));
   assert.match(html, /Sign out Mia \(Google\)/, "the account keeps its first name");
-  const stored = JSON.stringify((await db.prepare("SELECT * FROM identities").all()).results);
-  assert.ok(!/mia@x\.test/i.test(stored), "the address itself is not kept");
+  assert.match(html, /Primary email: <strong>mia@x\.test<\/strong> <span class="note">Google, GitLab, GitHub</);
+  assert.match(html, /Other emails:<\/p><ul><li><strong>other-562@x\.test<\/strong> <span class="note">GitHub</);
+  assert.doesNotMatch(html, /noreply|typed@/);
 
   // The provider's own id counts from then on, whatever the address becomes.
   claims.google = { ...claims.google, email: "new@x.test" };
@@ -846,7 +858,7 @@ test("a sign-in without an account leads to the sign-up, and creates nothing bef
   assert.match(html, /Create your account/);
   assert.match(html, /Google as <strong>Nia &#60;b&#62; \(Google\)/);
   const kept = JSON.stringify((await db.prepare("SELECT * FROM signups").all()).results);
-  assert.ok(!/nia@x\.test/i.test(kept) && !kept.includes(first.signup.split("=")[1].split(".")[0]), "neither the address nor the secret is kept");
+  assert.ok(!kept.includes(first.signup.split("=")[1].split(".")[0]), "the secret is not kept");
   assert.match((await view("/signup?other=yes", first.signup)).html, /Sign up with Google/);
 
   assert.equal((await post("/signup", first.signup, {}, "https://evil.example")).status, 403);
@@ -858,12 +870,12 @@ test("a sign-in without an account leads to the sign-up, and creates nothing bef
   assert.equal(await users(), before + 1);
   assert.equal((await post("/signup", first.signup)).status, 400, "only once");
 
-  // From now on both ways only sign in.
-  for (const path of ["/login?with=google", "/signup?with=google"]) {
-    const again = await arrive(path);
-    assert.equal(again.at, "/");
-    assert.ok(again.session, path);
-  }
+  // From now on a sign-in is enough, and a sign-up asks whether another account is meant.
+  const again = await arrive("/login?with=google");
+  assert.equal(again.at, "/");
+  assert.ok(again.session);
+  const twice = await arrive("/signup?with=google");
+  assert.deepEqual([twice.at, twice.session], ["/choose", undefined]);
   assert.equal(await users(), before + 1);
 });
 
@@ -891,7 +903,7 @@ test("Bitbucket and Hugging Face are ways to sign in too", async () => {
   claims.bitbucketEmails = null;
   assert.equal((await signInWith("bitbucket")).status, 502, "the app lacks the email permission");
   claims.bitbucketEmails = { values: [
-    { email: "other@x.test", is_primary: false, is_confirmed: true },
+    { email: "bea-too@x.test", is_primary: false, is_confirmed: true },
     { email: "bea@x.test", is_primary: true, is_confirmed: true },
   ] };
   assert.equal((await signInWith("bitbucket")).status, 303);
@@ -1013,24 +1025,133 @@ test("an account that is switched off stays off with every service", async () =>
   assert.equal(await db.prepare("SELECT 1 FROM identities WHERE subject = 'g-575'").first(), null);
 });
 
-test("an empty second account joins the first, and one in use does not", async () => {
-  const holder = async (subject) => (await db.prepare("SELECT user_id FROM identities WHERE subject = ?").bind(subject).first()).user_id;
-  // As if from before addresses were kept.
-  const old = await signIn(580, "early-bird");
-  assert.equal((await claim(await tokenFor(old), "early-bird")).status, 201);
-  claims.google = { sub: "g-580", name: "Early", email: "early@x.test", email_verified: true };
-  const empty = await signInWith("google");
-  assert.notEqual(await holder("g-580"), await holder("580"));
-  await signIn(580, "early-bird", { email: "early@x.test" });
-  assert.equal(await holder("g-580"), await holder("580"));
-  assert.match((await view("/", empty.cookie)).html, /Sign in to zpkg/, "the empty account's session has ended");
-  assert.match((await view("/orgs", (await signInWith("google")).cookie)).html, /@early-bird/);
+/** Signs in, and returns the accounts on offer with the cookie that knows who it is. */
+async function offered(path) {
+  const finished = await visit(await call("app", `${SITE}${path}`));
+  assert.equal(finished.headers.get("location"), "/choose");
+  assert.equal(cookieFrom(finished, "__Host-zpkg_session"), undefined, "nobody is signed in yet");
+  const signup = cookieFrom(finished, "__Host-zpkg_signup");
+  const { html } = await view("/choose", signup);
+  return { signup, html, ids: [...html.matchAll(/name="account" value="([\w-]+)"/g)].map(([, id]) => id) };
+}
+const userIdOf = async (login) => (await db.prepare("SELECT id FROM users WHERE login = ?").bind(login).first()).id;
 
-  claims.google = { sub: "g-581", name: "Busy", email: "busy@x.test", email_verified: true };
-  await tokenFor((await signInWith("google")).cookie);
-  await signIn(581, "busy-gh");
-  await signIn(581, "busy-gh", { email: "busy@x.test" });
-  assert.notEqual(await holder("g-581"), await holder("581"));
+test("somebody with several accounts chooses one, and sees what belongs to each", async () => {
+  // GitHub knows two addresses, and each has an account here already.
+  claims.google = { sub: "g-580", name: "Home", email: "home@x.test", email_verified: true };
+  const home = await signInWith("google");
+  const token = await tokenFor(home.cookie);
+  await proveDomain("Home (Google)", "home-org");
+  claims.bitbucketUser = { uuid: "{bb-580}", display_name: "Home" };
+  await db.prepare("INSERT INTO account_proofs VALUES (?, 'github', '5800', 'home-org', unixepoch() + 60)").bind(await userIdOf("Home (Google)")).run();
+  assert.equal((await claimOnly(token, "home-org")).status, 201);
+  await db.prepare("INSERT INTO packages (org, name, collision_key, created_at, updated_at) VALUES ('home-org', 'net.http', 'net.http', 1, 1)").run();
+  claims.gitlab = { sub: "580", nickname: "work", email: "work@y.test", email_verified: true };
+  await signInWith("gitlab");
+
+  profile = { id: 580, login: "both", email: "home@x.test", more: ["Work@y.test"] };
+  const both = profile;
+  const { signup, html, ids } = await offered("/login?with=github&to=account");
+  const [homeId, workId] = [await userIdOf("Home (Google)"), await userIdOf("work (GitLab)")];
+  assert.deepEqual(ids.toSorted(), [homeId, workId, "new"].toSorted());
+  assert.match(html, /Home \(Google\)<\/strong>\s*<p>Organizations: @home-org \(owner\)<\/p>\s*<p>Packages: @home-org\.net\.http<\/p>/);
+  assert.match(html, /work \(GitLab\)<\/strong>\s*<p>Organizations: none<\/p>\s*<p>Packages: none<\/p>/);
+  assert.equal(html.match(/<svg class="avatar"/g).length, 2);
+
+  // Only what was offered, only from our page, and only once.
+  await signIn(5801, "stranger");
+  assert.equal((await post("/choose", signup, { account: homeId }, "https://evil.example")).status, 403);
+  for (const account of [await userIdOf("stranger"), "", "x"]) {
+    const refused = await post("/choose", signup, { account });
+    assert.deepEqual([refused.headers.get("location"), cookieFrom(refused, "__Host-zpkg_session")], ["/choose", undefined], account);
+  }
+  const entered = await post("/choose", signup, { account: workId });
+  assert.equal(entered.headers.get("location"), "/account", "it goes on to where the sign-in led");
+  const mine = (await view("/account", cookieFrom(entered, "__Host-zpkg_session"))).html;
+  assert.match(mine, /Sign out work \(GitLab\)/);
+  assert.match(mine, /Primary email: <strong>work@y\.test</);
+  assert.match(mine, /<li><strong>home@x\.test</);
+  assert.equal((await post("/choose", signup, { account: homeId })).status, 400);
+  assert.equal((await view("/choose", signup)).status, 400);
+
+  // The other account is still there the next time, and knows this sign-in only once somebody chose it.
+  profile = both;
+  assert.equal((await offered("/login?with=github")).ids.length, 3);
+  const linked = await db.prepare("SELECT user_id FROM identities WHERE provider = 'github' AND subject = '580'").all();
+  assert.deepEqual(linked.results, [{ user_id: workId }]);
+});
+
+test("a person creates more accounts with one sign-in, up to a limit", async () => {
+  await signIn(590, "many", { email: "many@x.test" });
+  const count = async () => (await db.prepare("SELECT count(*) AS n FROM identities WHERE subject = '590'").first()).n;
+  const { signup, html } = await offered("/signup?with=github");
+  assert.match(html, /You have an account here already/);
+  const made = await Promise.all([1, 2].map(() => post("/choose", signup, { account: "new" })));
+  assert.ok(made.some((one) => cookieFrom(one, "__Host-zpkg_session")));
+  assert.equal(await count(), 2, "two clicks create one account");
+  for (let n = 3; n <= 5; n += 1) {
+    assert.ok(cookieFrom(await post("/choose", (await offered("/login?with=github")).signup, { account: "new" }), "__Host-zpkg_session"));
+    assert.equal(await count(), n);
+  }
+  const full = await offered("/login?with=github");
+  assert.ok(!full.ids.includes("new"));
+  assert.equal((await post("/choose", full.signup, { account: "new" })).status, 409);
+  assert.equal(await count(), 5);
+  // A new name there reaches all of them.
+  profile = { id: 590, login: "renamed-many", email: "many@x.test" };
+  await offered("/login?with=github");
+  await post("/choose", full.signup, { account: full.ids[0] });
+  const chosen = await offered("/login?with=github");
+  await post("/choose", chosen.signup, { account: chosen.ids[0] });
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM users WHERE login = 'renamed-many'").first()).n, 5);
+});
+
+test("the publishing limits count all accounts of one person together", async () => {
+  await signIn(595, "flooder", { email: "flooder@x.test" });
+  const first = await userIdOf("flooder");
+  claims.google = { sub: "g-595", name: "Flooder", email: "flooder@x.test", email_verified: true };
+  const other = await post("/choose", (await offered("/signup?with=google")).signup, { account: "new" });
+  const token = await tokenFor(cookieFrom(other, "__Host-zpkg_session"));
+  const second = await userIdOf("Flooder (Google)");
+  assert.notEqual(first, second);
+  await db.batch([1, 2, 3, 4, 5].map((n) => db.prepare("INSERT INTO uploads (id, user_id, at, size) VALUES (?, ?, unixepoch(), 1)").bind(`flood-${n}`, first)));
+  await db.batch([
+    db.prepare("INSERT INTO orgs (slug, collision_key, created_by, created_at, id) VALUES ('flood-org', 'flood-org', ?, 1, 'flood')").bind(second),
+    db.prepare("INSERT INTO org_members VALUES ('flood-org', ?, 'owner')").bind(second),
+  ]);
+  const refused = await status(publish(token, "flood-org", "a.b"));
+  assert.equal(refused[0], 429, JSON.stringify(refused));
+  await db.prepare("DELETE FROM uploads WHERE user_id = ?").bind(first).run();
+});
+
+test("an address that is known only as a hash still finds its account, and is shown after the next sign-in", async () => {
+  const cookie = await signIn(597, "hashed", { email: "hashed@x.test" });
+  await db.batch([
+    db.prepare("DELETE FROM identity_emails WHERE subject = '597'"),
+    db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = '597'").bind(createHash("sha256").update("hashed@x.test").digest("hex")),
+  ]);
+  assert.match((await view("/account", cookie)).html, /Primary email: not known[^]*We do not know your address at GitHub yet/);
+  claims.atlassian = { account_id: "5f:597", name: "Evil", email: "hashed@x.test" };
+  assert.equal((await signInWith("atlassian")).status, 409);
+  claims.google = { sub: "g-597", name: "Hashed", email: "Hashed@x.test", email_verified: true };
+  const { cookie: same } = await signInWith("google");
+  assert.match((await view("/account", same)).html, /Sign out hashed<[^]*Primary email: <strong>hashed@x\.test/);
+  await signIn(597, "hashed", { email: "hashed@x.test" });
+  assert.doesNotMatch((await view("/account", cookie)).html, /We do not know your address/);
+});
+
+test("every account has a picture, and its holder picks another", async () => {
+  const cookie = await signIn(598, "pictured");
+  const shown = async () => (await view("/account", cookie)).html.match(/<div class="person">(<svg.*?<\/svg>)/)[1].replace(/ (?:width|height)="72"/g, "");
+  const automatic = await shown();
+  const { html } = await view("/account", cookie);
+  assert.equal(html.match(/<button name="avatar"/g).length, 12);
+  assert.match(html, /value="0" aria-label="Picture 1" disabled/);
+  assert.equal((await post("/account/avatar", cookie, { avatar: "5" })).headers.get("location"), "/account");
+  assert.notEqual(await shown(), automatic);
+  for (const avatar of ["120", "-1", "x", ""]) assert.equal((await post("/account/avatar", cookie, { avatar })).status, 400, avatar);
+  assert.match((await view("/account?pictures=108", cookie)).html, /value="119"[^]*pictures=0#picture/);
+  assert.match((await view("/account?pictures=x", cookie)).html, /value="5" aria-label="Picture 6" disabled/);
 });
 
 test("a person adds a service with another address, from our page and soon after signing in", async () => {
@@ -1052,12 +1173,16 @@ test("a person adds a service with another address, from our page and soon after
   const through = await signInWith("atlassian");
   assert.match((await view("/account", through.cookie)).html, /Sign out adder/);
 
+  // One sign-in may belong to several accounts, and then it asks which.
   const second = await signIn(586, "other-adder");
-  await tokenFor(cookie);
-  const taken = await connect(second);
-  assert.equal(taken.status, 409);
-  assert.match(taken.html, /belongs to another account/);
-  assert.doesNotMatch((await view("/account", second)).html, /Adder \(/);
+  assert.equal((await connect(second)).location, "/account");
+  assert.match((await view("/account", second)).html, /Adder \(Atlassian\)/);
+  assert.equal((await offered("/login?with=atlassian")).ids.length, 3);
+
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'adder'").run();
+  const third = await signIn(587, "third-adder");
+  assert.equal((await connect(third)).status, 403, "it belongs to an account that is switched off");
+  assert.doesNotMatch((await view("/account", third)).html, /Adder \(/);
 
   await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = (SELECT id FROM users WHERE login = 'other-adder')").run();
   assert.equal((await connect(second)).status, 403, "a stolen cookie is not enough");

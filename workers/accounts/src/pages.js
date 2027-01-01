@@ -5,6 +5,7 @@ import { collisionKey } from "../../shared/package-segment.js";
 import { icon } from "./icons.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { notices } from "./transfer-pages.js";
+import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
 import { providerName } from "./providers.js";
 
@@ -39,7 +40,7 @@ export function page(title, body, { status = 200, cookies = [], user = null, ope
   const nav =
     user &&
     `<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/">Your packages</a>
-     <a href="/orgs">Your organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a> <a href="/account">Account</a>
+     <a href="/orgs">Your organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a> <a class="who" href="/account">${avatar(user, 24)}Account</a>
      <a href="/mcp">AI tools</a>
      <form method="post" action="/logout"><button>Sign out ${escape(user.login)}</button></form></nav>`;
   return new Response(
@@ -52,6 +53,8 @@ pre{padding:1rem;border:1px solid;overflow:auto}.note{opacity:.7}.notice{border:
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8rem .4rem 0;border-bottom:1px solid #8884}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}.providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
 .providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem}.providers .used{border-width:2px;font-weight:600}
+.who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p{margin:.2rem 0}
+.card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
 </style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script></html>`,
     { status, headers },
@@ -62,7 +65,8 @@ export function problem(title, reason, back, user, status = 400) {
   return page(title, `<p>${escape(reason)}</p><p><a href="${escape(back)}">Go back</a></p>`, { status, user });
 }
 
-const WHAT_WE_READ = `We read only your name, your id there and your email address. We keep the address only as a hash, to recognize you.
+const WHAT_WE_READ = `We read only your name, your id there and your email addresses. We keep those that the service has verified, to recognize you and to
+       show them to you under "Account".
        This browser remembers your name and address, to show them when you sign in next time.`;
 
 /** One button for each service. `path` is "/login" or "/signup", and `to` is where it leads. */
@@ -84,7 +88,7 @@ export function signInPage(providers, to) {
        Only installing public packages works without one.</p>
      ${LAST_SIGN_IN}${serviceButtons(providers, "/login", "Sign in", to)}
      <p>New here? <a href="/signup${to && `?to=${escape(to)}`}">Sign up</a>.</p>
-     <p class="note">It does not matter which one you choose: the same email address is the same account. ${WHAT_WE_READ}</p>`,
+     <p class="note">It does not matter which one you choose: the same email address leads to the same accounts. ${WHAT_WE_READ}</p>`,
     { open: true },
   );
 }
@@ -124,20 +128,59 @@ export function continuePage(user, name, href, cookies) {
   );
 }
 
-export function accountPage(user, identities, providers) {
+/** Where a sign-in may open more than one account. `accounts` are from `describeAccounts`. */
+export function choosePage({ login }, service, accounts, canCreate) {
+  const several = (items, total, one) =>
+    items.length ? `${items.map(one).join(", ")}${total > items.length ? ` and ${total - items.length} more` : ""}` : "none";
+  const cards = accounts.map(
+    (account) => `<div class="card person">${avatar(account, 56)}<div><strong>${escape(account.login)}</strong>
+      <p>Organizations: ${several(account.orgs, account.orgs.length, ({ org, role }) => `@${escape(org)} (${escape(role)})`)}</p>
+      <p>Packages: ${several(account.packages, account.packages[0]?.total ?? 0, ({ org, name }) => escape(`@${org}.${name}`))}</p>
+      <p class="note">Since ${day(account.created_at)}</p>
+      <form method="post" action="/choose">${hidden({ account: account.id })}<button>Use this account</button></form></div></div>`,
+  );
+  return page(
+    "Choose an account",
+    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>. ${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."}</p>
+     ${cards.join("")}
+     ${canCreate ? `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>` : ""}`,
+  );
+}
+
+/** Each address once, the main one of the oldest sign-in first, with the services that know it. */
+function addressesOf(identities) {
+  const found = new Map();
+  const all = identities.flatMap(({ provider, emails }) => (emails ?? []).map((email) => ({ ...email, provider })));
+  for (const { email, provider } of [...all.filter(({ main }) => main), ...all.filter(({ main }) => !main)]) {
+    found.set(email, (found.get(email) ?? new Set()).add(providerName(provider)));
+  }
+  return [...found].map(([email, services]) => `<strong>${escape(email)}</strong> <span class="note">${escape([...services].join(", "))}</span>`);
+}
+
+export function accountPage(user, identities, providers, firstAvatar) {
+  const [primary, ...others] = addressesOf(identities);
+  const unseen = identities.filter(({ emails }) => emails === null).map(({ provider }) => providerName(provider));
   const rows = identities.map(
     (row) => `<tr><td>${escape(providerName(row.provider))}</td><td>${escape(row.login)}</td>
       <td>${row.added_at === null ? "" : day(row.added_at)}</td></tr>`,
   );
-  const used = new Set(identities.map(({ provider }) => provider));
-  const others = providers.filter(({ key }) => !used.has(key));
+  const choices = Array.from({ length: AVATARS_SHOWN }, (_, n) => firstAvatar + n).filter((n) => n < AVATARS);
+  const next = firstAvatar + AVATARS_SHOWN < AVATARS ? firstAvatar + AVATARS_SHOWN : 0;
   return page(
     "Your account",
-    `<h2>You can sign in with</h2>${table(["Service", "Name there", "Since"], rows)}
-     <p>A sign-in with another service joins this account by itself when that service has verified the same email address.
+    `<div class="person">${avatar(user, 72)}<div><p><strong>${escape(user.login)}</strong></p>
+       <p>Primary email: ${primary ?? "not known"}</p>
+       ${others.length ? `<p>Other emails:</p><ul>${others.map((one) => `<li>${one}</li>`).join("")}</ul>` : ""}</div></div>
+     ${unseen.length ? `<p class="notice">We do not know your address at ${escape([...new Set(unseen)].join(", "))} yet. It appears here after your next sign-in there.</p>` : ""}
+     <p><a href="/login?to=account">Switch to another account</a> or <a href="/signup?other=yes">create another one</a>.</p>
+     <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
+       .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)
+       .join("")}</form><p><a href="/account?pictures=${next}#picture">Show others</a></p>
+     <h2>You can sign in with</h2>${table(["Service", "Name there", "Since"], rows)}
+     <p>A sign-in with another service can open this account too when that service has verified one of these email addresses.
        If something here is not yours, <a href="https://github.com/zed-pkg/zed-infra/issues">tell the registry operator</a>.</p>
-     ${others.length ? "<h2>Add another</h2><p>For example if you have another email address there.</p>" : ""}
-     <div class="buttons">${others
+     ${providers.length ? "<h2>Add another</h2><p>For example if you have another email address there. One sign-in can belong to several accounts.</p>" : ""}
+     <div class="buttons">${providers
        .map(({ key, name }) => `<form method="post" action="/account/connect">${hidden({ with: key })}<button>Add ${escape(name)}</button></form>`)
        .join("")}</div>`,
     { user },

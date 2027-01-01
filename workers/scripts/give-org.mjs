@@ -41,8 +41,9 @@ export function questions(org, githubId) {
   ];
 }
 
-export function refusal(org, [person], [existing]) {
+export function refusal(org, [person, second], [existing]) {
   if (!person) return "this person has never signed in on app.zpkg.net";
+  if (second) return "this person has several accounts; send a code from app.zpkg.net/codes, which they use in the right one";
   if (person.disabled_at !== null) return "this account is switched off";
   if (existing && existing.slug !== org) return `the organization ${existing.slug} exists, and differs only in - and _`;
   if (existing?.members > 0) return "this organization already has members";
@@ -58,7 +59,8 @@ export function refusal(org, [person], [existing]) {
  */
 export function gift({ org, githubId, actor, id, now }) {
   const person = `SELECT u.id FROM identities i JOIN users u ON u.id = i.user_id
-                  WHERE i.provider = 'github' AND i.subject = ?2 AND u.disabled_at IS NULL`;
+                  WHERE i.provider = 'github' AND i.subject = ?2 AND u.disabled_at IS NULL
+                    AND (SELECT count(*) FROM identities WHERE provider = 'github' AND subject = ?2) = 1`;
   const free = "NOT EXISTS (SELECT 1 FROM org_members WHERE org = ?1)";
   return [
     {
