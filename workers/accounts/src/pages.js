@@ -131,8 +131,8 @@ export function continuePage(user, name, href, cookies) {
   );
 }
 
-/** Which account to sign in to. `emails` are those of the sign-in, and `accounts` are from `describeAccounts`. */
-export function choosePage({ login }, emails, service, accounts, canCreate) {
+/** Which account to sign in to. `emails` are those of the sign-in, `accounts` are from `describeAccounts`, and `limit` is HTML that says why there cannot be another one. */
+export function choosePage({ login }, emails, service, accounts, limit) {
   const several = (items, total, one) =>
     items.length ? `${items.map(one).join(", ")}${total > items.length ? ` and ${total - items.length} more` : ""}` : "none";
   const cards = accounts.map(
@@ -150,7 +150,7 @@ export function choosePage({ login }, emails, service, accounts, canCreate) {
      }
      <p>${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."} Next we ask for a code from your authenticator app.</p>
      ${cards.join("")}
-     ${canCreate ? `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>` : ""}
+     ${limit ? `<p class="note">${limit}</p>` : `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>`}
      <p>Not the one you are looking for? <a href="/login">Use another service</a>.</p>`,
   );
 }

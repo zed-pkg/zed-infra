@@ -9,6 +9,7 @@
  */
 
 import {
+  accountLimit,
   accountsFor,
   createAccount,
   createSession,
@@ -17,6 +18,7 @@ import {
   keepChoice,
   MAX_ACCOUNTS,
   openAccount,
+  openLimit,
   SESSION_SECONDS,
   SIGNUP_SECONDS,
 } from "../../shared/registry-db.js";
@@ -32,7 +34,7 @@ import {
   stepOf,
 } from "../../shared/second-factor.js";
 import { cookie, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
-import { page, problem, redirect } from "./pages.js";
+import { escape, page, problem, redirect } from "./pages.js";
 import { providerName } from "./providers.js";
 import { codePage, recoveryPage, setupPage } from "./second-factor-pages.js";
 
@@ -51,11 +53,18 @@ export async function keptSignup(request, env) {
 export const expired = () =>
   page("Sign-in did not finish", '<p>It expired or was finished already. <a href="/">Start again</a>.</p>', { status: 400, cookies: [clearSignup] });
 
+export const LIMITS = ["service_full", "email_full"];
+/** What `accountLimit` found, as HTML. People see only their own addresses here. */
+export const limitText = ({ error, email }, name) =>
+  error === "email_full"
+    ? `${MAX_ACCOUNTS} accounts here use <strong>${escape(email)}</strong> already, and one email address can have no more.`
+    : `${MAX_ACCOUNTS} accounts here use this ${name} account already, and one ${name} account can have no more.`;
+
 /** Say why this person cannot sign in. */
-export function refuse(error, person, cookies = []) {
+export function refuse({ error, email }, person, cookies = []) {
+  const name = providerName(person.provider);
   const stop = (title, html, status) => page(title, html, { status, cookies: [...cookies, clearSignup] });
   if (error === "known_email") {
-    const name = providerName(person.provider);
     return stop(
       "You already have an account",
       `<p>Somebody uses your email address here, and ${name} does not tell us that it has verified the address.
@@ -64,7 +73,7 @@ export function refuse(error, person, cookies = []) {
       409,
     );
   }
-  if (error === "too_many_accounts") return stop("You have too many accounts", `<p>One person can have ${MAX_ACCOUNTS}. <a href="/login">Sign in</a> to one of them.</p>`, 409);
+  if (LIMITS.includes(error)) return stop("You have reached a limit", `<p>${limitText({ error, email }, name)} <a href="/login">Sign in</a> to one of them.</p>`, 409);
   if (error === "disabled") return stop("This account is disabled", "<p>Contact the registry operator.</p>", 403);
   return expired();
 }
@@ -73,6 +82,8 @@ export function refuse(error, person, cookies = []) {
 export async function secondStep(env, { person, secret, to }, accounts, id, cookies = []) {
   // One person's accounts often have the same name, and the app shows only a name.
   const at = id === "new" ? accounts.length : accounts.findIndex((account) => account.id === id);
+  const limit = await (id === "new" ? accountLimit(env.DB, person) : openLimit(env.DB, person, accounts[at]));
+  if (limit) return refuse(limit, person, cookies);
   const name = accounts[at]?.login ?? person.login;
   const label = at > 0 ? `${name.slice(0, 60)} ${at + 1}` : name.slice(0, 60);
   await keepChoice(env.DB, secret, { account: id, label, secret: await newSecret(env.TOTP_KEY) });
@@ -87,6 +98,9 @@ async function progress(request, env) {
   if (id === "new") return { kept, account: null, app: null };
   const account = id && (await accountsFor(env.DB, kept.person)).accounts.find((one) => one.id === id);
   if (!account) return { answer: redirect("/choose") };
+  // Before the code: whoever cannot open this account must not connect an app to it.
+  const limit = await openLimit(env.DB, kept.person, account);
+  if (limit) return { answer: refuse(limit, kept.person) };
   return { kept, account, app: await authenticatorOf(env.DB, id) };
 }
 
@@ -107,8 +121,8 @@ export async function verified({ request, env, form }) {
     if (result.error) return codePage(account, app, result);
     // A second click must not start a second session.
     if (!(await endSignup(env.DB, kept.secret))) return expired();
-    const { error } = await openAccount(env.DB, kept.person, account.id);
-    if (error) return refuse(error, kept.person);
+    const opened = await openAccount(env.DB, kept.person, account.id);
+    if (opened.error) return refuse(opened, kept.person);
     // Whoever used a recovery code may need another app, which is under "Account".
     return redirect(result.recovery ? "/account#authenticator" : (TARGETS[kept.to] ?? "/"), await signedIn(env, account.id));
   }
@@ -117,14 +131,14 @@ export async function verified({ request, env, form }) {
   if (step === null) return setup(env, kept.choice, { account, message: WRONG });
   // Nor create a second account.
   if (!(await endSignup(env.DB, kept.secret))) return expired();
-  const { userId, error } = account ? { userId: account.id } : await createAccount(env.DB, kept.person);
-  if (error) return refuse(error, kept.person);
+  const { userId, ...failed } = account ? { userId: account.id } : await createAccount(env.DB, kept.person);
+  if (failed.error) return refuse(failed, kept.person);
   const codes = await addAuthenticator(env.DB, userId, { secret, label, step });
   // Somebody else has just added an app to this account. Theirs counts.
   if (!codes) return expired();
   if (account) {
     const opened = await openAccount(env.DB, kept.person, userId);
-    if (opened.error) return refuse(opened.error, kept.person);
+    if (opened.error) return refuse(opened, kept.person);
   }
   return recoveryPage(codes, { next: TARGETS[kept.to] ?? "/", cookies: await signedIn(env, userId) });
 }

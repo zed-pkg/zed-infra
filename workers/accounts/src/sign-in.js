@@ -17,13 +17,13 @@
  */
 
 import {
+  accountLimit,
   connectIdentity,
   describeAccounts,
   endSession,
   findPerson,
   identitiesOf,
   keepSignup,
-  MAX_ACCOUNTS,
   randomSecret,
   saveProofs,
   setAvatar,
@@ -37,7 +37,7 @@ import { cookie, LOGIN_COOKIE, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from 
 import { whoCookie } from "./last-sign-in.js";
 import { accountPage, choosePage, continuePage, createAccountPage, page, problem, redirect, signInPage, signUpPage } from "./pages.js";
 import { accessToken, authorizeUrl, providerFor, providerName, providersFor } from "./providers.js";
-import { clearSignup, expired, keptSignup, refuse, secondStep, TARGETS } from "./second-factor.js";
+import { clearSignup, expired, keptSignup, LIMITS, limitText, refuse, secondStep, TARGETS } from "./second-factor.js";
 
 const LOGIN_SECONDS = 600;
 const WHAT = { "sign-in": "person", "sign-up": "person", connect: "person", show: "owned" };
@@ -90,7 +90,7 @@ export async function createAccount({ request, env }) {
   const kept = await keptSignup(request, env);
   if (!kept) return expired();
   const { accounts, error } = await findPerson(env.DB, kept.person);
-  if (error) return refuse(error, kept.person);
+  if (error) return refuse({ error }, kept.person);
   // They got an account in the meantime.
   return accounts.length > 0 ? redirect("/choose") : secondStep(env, kept, accounts, "new");
 }
@@ -100,19 +100,20 @@ export async function choose({ request, env }) {
   const kept = await keptSignup(request, env);
   if (!kept) return expired();
   const { accounts, error } = await findPerson(env.DB, kept.person);
-  if (error) return refuse(error, kept.person);
+  if (error) return refuse({ error }, kept.person);
   if (accounts.length === 0) return redirect("/signup");
   const described = await describeAccounts(env.DB, accounts, kept.person);
-  return choosePage(kept.person, verifiedEmails(kept.person), providerName(kept.person.provider), described, accounts.length < MAX_ACCOUNTS);
+  const service = providerName(kept.person.provider);
+  const limit = await accountLimit(env.DB, kept.person);
+  return choosePage(kept.person, verifiedEmails(kept.person), service, described, limit && limitText(limit, service));
 }
 
 export async function chosen({ request, env, form }) {
   const kept = await keptSignup(request, env);
   if (!kept) return expired();
   const { accounts, error } = await findPerson(env.DB, kept.person);
-  if (error) return refuse(error, kept.person);
+  if (error) return refuse({ error }, kept.person);
   const id = form?.get("account") ?? "";
-  if (id === "new" && accounts.length >= MAX_ACCOUNTS) return refuse("too_many_accounts", kept.person);
   if (id !== "new" && !accounts.some((account) => account.id === id)) return redirect("/choose");
   return secondStep(env, kept, accounts, id);
 }
@@ -187,7 +188,7 @@ const unconfirmed = ({ name }) => stop(`${name} did not confirm the sign-in`, '<
 
 async function finishSignIn(env, person, to, isSignUp) {
   const { accounts, error } = await findPerson(env.DB, person);
-  if (error) return refuse(error, person, [clearLogin]);
+  if (error) return refuse({ error }, person, [clearLogin]);
   const kept = { person, to, secret: await keepSignup(env.DB, person) };
   const cookies = [clearLogin, whoCookie(person)];
   if (isSignUp && accounts.length === 0) return secondStep(env, kept, accounts, "new", cookies);
@@ -204,7 +205,11 @@ async function finishShow(env, user, provider, key, token, to) {
 }
 
 async function finishConnect(env, user, { name }, person) {
-  if (await connectIdentity(env.DB, user.id, person)) return redirect("/account", [clearLogin]);
+  const refused = await connectIdentity(env.DB, user.id, person);
+  if (!refused) return redirect("/account", [clearLogin]);
+  if (LIMITS.includes(refused.error)) {
+    return stop("You have reached a limit", `<p>${limitText(refused, name)} Nothing was changed. <a href="/account">Go back</a></p>`, 409);
+  }
   return stop(
     "This belongs to a disabled account",
     `<p>So you cannot add this ${name} account. Nothing was changed. <a href="/account">Go back</a></p>`,

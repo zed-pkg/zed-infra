@@ -1270,7 +1270,10 @@ test("a person creates more accounts with one sign-in, up to a limit", async () 
   }
   const full = await offered("/login?with=github");
   assert.ok(!full.ids.includes("new"));
-  assert.equal((await post("/choose", full.signup, { account: "new" })).status, 409);
+  assert.match(full.html, /5 accounts here use this GitHub account already/);
+  const refused = await post("/choose", full.signup, { account: "new" });
+  assert.equal(refused.status, 409);
+  assert.match(await refused.text(), /5 accounts here use this GitHub account already/);
   assert.equal(await count(), 5);
   // A new name there reaches all of them.
   profile = { id: 590, login: "renamed-many", email: "many@x.test" };
@@ -1423,6 +1426,122 @@ test("a person connects another app, which ends the old one and every other sess
   assert.equal((await view("/account/authenticator", mine)).status, 403);
   const log = await db.prepare("SELECT action FROM audit_log WHERE actor = ? AND action LIKE 'user.%' ORDER BY seq").bind(await userIdOf("mover")).all();
   assert.deepEqual(log.results.map(({ action }) => action), ["user.create", "user.authenticator.add", "user.authenticator.replace", "user.recovery.new", "user.recovery.use"]);
+});
+
+/** Accounts as if somebody had made them with Google, each with its own Google account. */
+async function accountsWith(email, count, name) {
+  const ids = Array.from({ length: count }, (_, n) => `${name}-${n}`);
+  await db.batch(ids.flatMap((id) => [
+    db.prepare("INSERT INTO users (id, login, created_at) VALUES (?1, ?1, 1)").bind(id),
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('google', ?1, ?1, ?1, 1)").bind(id),
+    db.prepare("INSERT INTO identity_emails VALUES ('google', ?, ?, 1)").bind(id, email),
+  ]));
+  return ids;
+}
+const newAccount = async (path) => enter((await offered(path)).signup, "new");
+const noNewAccount = async (path) => post("/choose", (await offered(path)).signup, { account: "new" });
+const accountsOf = async (email) =>
+  (await db.prepare("SELECT count(DISTINCT user_id) AS n FROM identities JOIN identity_emails USING (provider, subject) WHERE email = ?").bind(email).first()).n;
+
+test("one address has five accounts at most, whichever service it comes from", async () => {
+  await accountsWith("full@x.test", 4, "full");
+  profile = { id: 5901, login: "full-gh", email: "Full@x.test" };
+  claims.gitlab = { sub: "5901", nickname: "full-gl", email: "full@x.test", email_verified: true };
+  // Two services at the same time, and there is room for one account. This needs the
+  // address in the same transaction as the account.
+  const signups = [(await offered("/login?with=github")).signup, (await offered("/login?with=gitlab")).signup];
+  for (const signup of signups) assert.equal((await post("/choose", signup, { account: "new" })).headers.get("location"), "/verify");
+  const made = await Promise.all(signups.map(enterCode));
+  assert.deepEqual(made.map(({ status }) => status).toSorted(), [303, 409]);
+  assert.equal(await accountsOf("full@x.test"), 5);
+
+  const { html, ids } = await offered("/login?with=github");
+  assert.ok(!ids.includes("new"));
+  assert.match(html, /5 accounts here use <strong>full@x\.test<\/strong> already/);
+  assert.equal((await noNewAccount("/login?with=gitlab")).status, 409);
+  assert.equal(await accountsOf("full@x.test"), 5);
+});
+
+test("an address known only as a hash counts too", async () => {
+  const ids = await accountsWith("hashes@x.test", 5, "hashes");
+  await db.batch(ids.flatMap((id) => [
+    db.prepare("DELETE FROM identity_emails WHERE subject = ?").bind(id),
+    db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = ?").bind(createHash("sha256").update("hashes@x.test").digest("hex"), id),
+  ]));
+  profile = { id: 5902, login: "hashes-gh", email: "hashes@x.test" };
+  assert.equal((await noNewAccount("/login?with=github")).status, 409);
+});
+
+test("each address and each service account is counted by itself", async () => {
+  const [x] = await accountsWith("three@x.test", 3, "three-x");
+  await accountsWith("three@y.test", 3, "three-y");
+  profile = { id: 5903, login: "two-addresses", email: "three@x.test", more: ["three@y.test"] };
+  const mine = profile;
+  // Six accounts together, but neither address has five, and this GitHub account has none.
+  for (let n = 1; n <= 2; n += 1) {
+    assert.ok((await newAccount("/login?with=github")).cookie, `account ${n}`);
+    profile = mine;
+  }
+  assert.match((await offered("/login?with=github")).html, /5 accounts here use <strong>three@/);
+  // Without the addresses, the GitHub account may still have three more.
+  profile = { id: 5903, login: "two-addresses" };
+  for (let n = 3; n <= 5; n += 1) {
+    assert.ok((await newAccount("/login?with=github")).cookie, `account ${n}`);
+  }
+  assert.match((await offered("/login?with=github")).html, /5 accounts here use this GitHub account already/);
+
+  // It opens those five, and no sixth one by its address.
+  profile = mine;
+  const { signup, ids } = await offered("/login?with=github");
+  assert.ok(ids.includes(x));
+  const sixth = await post("/choose", signup, { account: x });
+  assert.deepEqual([sixth.status, cookieFrom(sixth, "__Host-zpkg_session")], [409, undefined]);
+  const own = ids.find((id) => !id.startsWith("three-"));
+  const fresh = (await offered("/login?with=github")).signup;
+  assert.ok((await enter(fresh, own)).cookie);
+});
+
+test("who cannot open an account for a limit does not connect an app to it either", async () => {
+  const [x] = await accountsWith("limited@x.test", 1, "limited");
+  profile = { id: 5904, login: "at-limit", email: "limited@x.test" };
+  const { signup } = await offered("/login?with=github");
+  assert.equal((await post("/choose", signup, { account: x })).headers.get("location"), "/verify");
+  const code = await codeFor(signup);
+  // The limit is reached only after the choice.
+  await db.batch((await accountsWith("others@x.test", 5, "others")).map((id) =>
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('github', '5904', ?, 'at-limit', 1)").bind(id)));
+  const refused = await enters(signup, code);
+  assert.deepEqual([refused.status, refused.cookie], [409, undefined]);
+  assert.match(refused.html, /5 accounts here use this GitHub account already/);
+  assert.equal(await db.prepare("SELECT 1 FROM authenticators WHERE user_id = ?").bind(x).first(), null, "its owner can still connect one");
+  assert.equal(await db.prepare("SELECT 1 FROM identities WHERE user_id = ? AND provider = 'github'").bind(x).first(), null);
+});
+
+test("adding a service keeps to both limits", async () => {
+  const connectGoogle = async (session) => {
+    const asked = await post("/account/connect", session, { with: "google" });
+    const href = (await asked.text()).match(/href="(https:\/\/accounts\.google\.com[^"]+)"/)[1].replaceAll("&#38;", "&");
+    const back = `${SITE}/callback?${new URLSearchParams({ code: CODE, state: new URL(href).searchParams.get("state") })}`;
+    const finished = await call("app", back, { headers: { cookie: `${cookieFrom(asked, "__Host-zpkg_login")}; ${session}` } });
+    return { status: finished.status, location: finished.headers.get("location"), html: await finished.text() };
+  };
+  claims.google = { sub: "g-shared", name: "Shared", email: "shared@y.test", email_verified: true };
+  const sessions = [];
+  for (let n = 0; n < 6; n += 1) sessions.push(await signIn(5910 + n, `sharer-${n}`));
+  for (const session of sessions.slice(0, 5)) assert.equal((await connectGoogle(session)).location, "/account");
+  const sixth = await connectGoogle(sessions[5]);
+  assert.equal(sixth.status, 409);
+  assert.match(sixth.html, /5 accounts here use this Google account already/);
+  assert.equal((await connectGoogle(sessions[0])).location, "/account", "one that is there already can be added again");
+
+  // Another Google account with the same address is a way around neither.
+  claims.google = { sub: "g-shared-2", name: "Shared", email: "shared@y.test", email_verified: true };
+  const other = await connectGoogle(sessions[5]);
+  assert.equal(other.status, 409);
+  assert.match(other.html, /5 accounts here use <strong>shared@y\.test<\/strong> already/);
+  assert.equal((await connectGoogle(sessions[1])).location, "/account", "an account that has the address already does not count twice");
+  const links = await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.link' AND subject = 'google:g-shared-2'").first();
+  assert.equal(links.n, 1, "a refusal is not recorded as a new way to sign in");
 });
 
 test("the publishing limits count all accounts of one person together", async () => {
