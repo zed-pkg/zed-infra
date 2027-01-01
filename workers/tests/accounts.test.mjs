@@ -2013,6 +2013,104 @@ test("the passkey pages run our two scripts and nothing else", async () => {
   assert.match((await view("/login")).html, /<li><a class="button" href="\/passkey"><svg [^>]+><path [^>]+><\/svg>Sign in with a passkey<\/a><\/li><\/ul>/);
 });
 
+let nextAddress = 0;
+/** Each from another network, unless it says which. */
+const asks = async (path, body, from = `2001:db8:${(nextAddress += 1).toString(16)}::1`) => {
+  const text = JSON.stringify(body);
+  const response = await call("app", `${SITE}${path}`, { method: "POST", body: text, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)), "cf-connecting-ip": from } });
+  return { status: response.status, ...(await response.json()) };
+};
+const program = (more = {}) => asks("/cli/start", { name: "zed on <box>", scopes: ["upload"], days: 1, ...more });
+
+test("a program gets a token that its person allows with a passkey", async () => {
+  const cookie = await signIn(7201, "cli-ann");
+  const one = device();
+  await addPasskey("cli-ann", cookie, one);
+  const asked = await program();
+  assert.equal(asked.status, 200);
+  assert.match(asked.user_code, /^[B-Z]{4}-[B-Z]{4}$/);
+  assert.equal(asked.verification_uri_complete, `${SITE}/cli?code=${asked.user_code}`);
+  const fetchIt = () => asks("/cli/token", { device_code: asked.device_code });
+  assert.deepEqual(await fetchIt(), { status: 400, error: "authorization_pending" });
+  assert.ok(!JSON.stringify((await db.prepare("SELECT * FROM cli_requests").all()).results).includes(asked.device_code));
+
+  const path = `/cli?code=${asked.user_code.toLowerCase()}`;
+  const outside = (await view(path)).html;
+  assert.match(outside, /Sign in first/);
+  assert.doesNotMatch(outside, /zed on/, "only somebody signed in sees what it asks for");
+  const { html } = await view(path, cookie);
+  assert.match(html, /zed on &#60;box&#62;/);
+  assert.match(html, /Publish packages/);
+  assert.doesNotMatch(html, /Withdraw and restore/);
+
+  // A signature for signing in, or for another program, allows nothing.
+  const signing = askedIn((await view("/passkey")).html).challenge;
+  const other = await program();
+  const forOther = askedIn((await view(`/cli?code=${other.user_code}`, cookie)).html).challenge;
+  for (const challenge of [signing, forOther, "made-up"]) {
+    assert.equal((await answered("/cli/allow", cookie, one.use(challenge), { code: asked.user_code })).status, 400);
+  }
+  assert.equal((await post("/cli/allow", cookie, { request: asked.user_code })).status, 400, "the session alone is not enough");
+  assert.equal((await fetchIt()).error, "authorization_pending");
+  assert.match((await answered("/cli/allow", cookie, one.use(askedIn(html).challenge), { code: asked.user_code })).html, /gets its token now/);
+
+  const [first, second] = await Promise.all([fetchIt(), fetchIt()]);
+  const got = first.token ? first : second;
+  assert.match(got.token, /^zpkg_/);
+  assert.equal((got === first ? second : first).error, "expired_token", "one token only");
+  assert.match((await view("/tokens", cookie)).html, /zed on &#60;box&#62;/);
+  const row = await db.prepare("SELECT scopes, org, expires_at - created_at AS seconds FROM tokens WHERE token_sha256 = ?").bind(createHash("sha256").update(got.token).digest("hex")).first();
+  assert.deepEqual(row, { scopes: "upload", org: null, seconds: 86400 });
+});
+
+test("a person without a passkey allows a program with the app, or refuses it", async () => {
+  const cookie = await signIn(7202, "cli-bob");
+  const asked = await program({ scopes: ["yank", "read"], days: 90 });
+  const page = (await view(`/cli?code=${asked.user_code}`, cookie)).html;
+  assert.doesNotMatch(page, /data-options/);
+  const allow = async (code) => (await post("/cli/allow", cookie, { request: asked.user_code, code })).status;
+  const code = await appCode("cli-bob");
+  assert.equal(await allow(code === "000000" ? "000001" : "000000"), 400);
+  assert.equal(await allow(code), 200);
+  assert.equal(await allow(code), 404, "it is decided");
+  assert.match((await asks("/cli/token", { device_code: asked.device_code })).token, /^zpkg_/);
+
+  const unwanted = await program();
+  assert.match(await (await post("/cli/refuse", cookie, { request: unwanted.user_code })).text(), /gets no access/);
+  assert.equal((await asks("/cli/token", { device_code: unwanted.device_code })).error, "access_denied");
+  assert.equal((await asks("/cli/token", { device_code: unwanted.device_code })).error, "expired_token");
+
+  const late = await program();
+  await db.prepare("UPDATE cli_requests SET expires_at = unixepoch()").run();
+  assert.equal((await view(`/cli?code=${late.user_code}`, cookie)).status, 404);
+  assert.equal((await asks("/cli/token", { device_code: late.device_code })).error, "expired_token");
+
+  const foreign = await program({ org: "site-acme" });
+  const answer = await post("/cli/allow", cookie, { request: foreign.user_code, code: await appCode("cli-bob") });
+  assert.equal(answer.status, 403, "not in an organization of others");
+});
+
+test("one network cannot keep the others from asking", async () => {
+  const ask = (from) => asks("/cli/start", { name: "x", scopes: ["upload"], days: 1 }, from);
+  for (let n = 1; n <= 10; n += 1) assert.equal((await ask(`2001:db8:ffff:1::${n}`)).status, 200);
+  assert.match((await ask("2001:db8:ffff:1:a:b:c:d")).detail, /Try again in some minutes/);
+  assert.equal((await ask("2001:db8:ffff:2::1")).status, 200);
+  await db.prepare("UPDATE cli_requests SET expires_at = unixepoch()").run();
+  assert.equal((await ask("2001:db8:ffff:1::1")).status, 200);
+  const answers = [];
+  for (let n = 0; n < 62; n += 1) answers.push((await asks("/cli/token", { device_code: "x" }, "192.0.2.77")).error);
+  assert.deepEqual([answers[0], answers.at(-1)], ["expired_token", "slow_down"]);
+});
+
+test("a program can ask only for what a token can have", async () => {
+  for (const more of [{ name: "" }, { name: "a\nb" }, { days: 0 }, { days: 366 }, { days: "1" }, { scopes: [] }, { scopes: ["root"] }, { scopes: ["upload", "upload"] }, { scopes: "upload" }, { org: "A B" }, { org: "acme", scopes: ["claim"] }]) {
+    const answer = await program(more);
+    assert.deepEqual([answer.status, answer.error], [400, "invalid_request"], JSON.stringify(more));
+  }
+  for (const body of [null, {}, { device_code: 7 }, { device_code: "x" }]) assert.equal((await asks("/cli/token", body)).error, "expired_token");
+  assert.equal((await asks("/cli/start", { name: "x".repeat(3000) })).status, 400);
+});
+
 test("without a sender address no code is offered or sent", async () => {
   const { accountPage } = await import("../accounts/src/pages.js");
   const html = await accountPage({ id: "a", login: "a", avatar: 0 }, [], [], { firstAvatar: 0, authenticator: null, primary: null, canMail: false }).text();
@@ -2492,7 +2590,7 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/code", "/account/emails/primary", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/code", "/account/emails/primary", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }
