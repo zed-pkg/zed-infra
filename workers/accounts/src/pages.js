@@ -5,6 +5,7 @@ import { collisionKey, orgName, packageName, reversed } from "../../shared/packa
 import { icon } from "./icons.js";
 import { iconPart } from "./icon-pages.js";
 import { withLogo } from "./logos.js";
+import { ICON_LINKS, MARK } from "./site-icon.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { keysSection } from "./key-pages.js";
 import { movedNote, moveLinks, openMoves } from "./move-pages.js";
@@ -23,7 +24,7 @@ import { authenticatorPart } from "./second-factor-pages.js";
 const TOKEN_DAYS = [30, 90, 365];
 
 const policy = (scripts, more = "") =>
-  `default-src 'none'; script-src ${scripts};${more} img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+  `default-src 'none'; script-src ${scripts};${more} style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
 
 const SECURITY_HEADERS = {
   "cache-control": "no-store",
@@ -59,7 +60,7 @@ export function page(title, body, { status = 200, cookies = [], user = null, ope
      <form method="post" action="/logout"><button>Sign out ${escape(user.login)}</button></form></nav>`;
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>${escape(title)} · zpkg</title><style>
+<title>${escape(title)} · zpkg</title>${ICON_LINKS}<style>
 :root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}
 nav{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin-bottom:2rem}nav form{margin:0 0 0 auto}
 h1{overflow-wrap:anywhere}label{display:block;margin:.75rem 0}form{margin:.5rem 0}td form{margin:0}
@@ -69,10 +70,11 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
 .providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem;width:100%;background:none;cursor:pointer}.providers form{margin:0}.providers .used{border-width:2px;font-weight:600}
 .logo{flex:none;border-radius:20%;object-fit:contain}img.logo{background:#fff}h1 .logo,p>.logo{vertical-align:-.3em}h1 .logo{margin-right:.6rem}.named{display:flex;gap:.6rem;align-items:flex-start}.named>div{min-width:0;overflow-wrap:anywhere}
+.mark a{display:inline-flex;align-items:center;gap:.5rem;font-weight:700;text-decoration:none;color:inherit}
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? visitor}${notices(user?.notices ?? [])}${openMoves(user?.moves ?? [])}<h1>${logo}${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
+</style>${MARK}${nav ?? visitor}${notices(user?.notices ?? [])}${openMoves(user?.moves ?? [])}<h1>${logo}${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
     { status, headers },
   );
 }
@@ -118,7 +120,7 @@ export function signUpPage(providers, to) {
        use already, and enter a code from an authenticator app such as Authy on your phone.</p>
      ${serviceButtons(providers, "/signup", "Sign up", to)}
      <p>Do you have an account? <a href="/login${to && `?to=${escape(to)}`}">Sign in</a>.</p>
-     <p class="note">You can add more services later. ${WHAT_WE_READ}</p>`,
+     <p class="note">A new account needs an email address that the service has verified. You can add more services later. ${WHAT_WE_READ}</p>`,
     { open: true },
   );
 }

@@ -64,6 +64,7 @@ import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
 import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, pickUsername, show, signup, username, welcome } from "./sign-in.js";
 import * as factor from "./second-factor.js";
+import { ICON_ROUTES } from "./site-icon.js";
 import * as transfers from "./transfers.js";
 
 const MAX_FORM_BYTES = 4096;
@@ -135,7 +136,7 @@ async function answerProgram({ handler }, request, env) {
   }
 }
 
-const PROGRAMS = { "POST /cli/start": cli.start, "POST /cli/token": cli.token };
+const PROGRAMS = { ...ICON_ROUTES, "POST /cli/start": cli.start, "POST /cli/token": cli.token };
 const OPEN = {
   "GET /": home,
   "GET /login": login,

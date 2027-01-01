@@ -12,6 +12,7 @@ import { iconsOf } from "../../shared/icons.js";
 import { sourceHosts } from "../../shared/source-hosts.js";
 import { DRAWN, PICTURES } from "./brands.js";
 import { mark, markName } from "./icons.js";
+import { SHAPES } from "./site-icon.js";
 
 const brands = new Map([[DRAWN, "svg"], [PICTURES, "webp"]].flatMap(([names, ending]) => names.trim().split(/\s+/).map((name) => [name, `/brands/${name}.${ending}`])));
 
@@ -23,8 +24,7 @@ const drawing = (size, content, label) =>
   `<svg class="logo" width="${size}" height="${size}" viewBox="0 0 24 24" ${label ? `role="img" aria-label="${label}"` : 'aria-hidden="true"'}>${content}</svg>`;
 
 /** The mark of zed, as on zpkg.net. */
-export const zedLogo = (size) =>
-  drawing(size, '<rect width="24" height="24" rx="5" fill="#0a0a0b"/><path d="M5.25 5.6h13.5v3h-13.5zM15.75 8.6h3L8.25 15.4h-3z" fill="#ff7a1a"/><path d="M5.25 15.4h13.5v3H5.25z" fill="#8fd3f4"/>');
+export const zedLogo = (size) => drawing(size, `<g transform="scale(.1875)">${SHAPES}</g>`);
 
 /** One picture for any set of hosts: a grid of their marks. */
 export function hostsLogo(hosts, size) {
