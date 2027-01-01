@@ -1,6 +1,6 @@
 import { archive, tarEntry, tarGz } from "./archive.mjs";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, generateKeyPairSync, sign } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
@@ -1109,8 +1109,8 @@ test("Bitbucket and Hugging Face are ways to sign in too", async () => {
   assert.equal(await userOf("bb-4611"), await userOf("4610"));
   claims.bitbucketUser = { uuid: "{bb-4612}", display_name: "Mallory" };
   claims.bitbucketEmails = { values: [{ email: "bea@x.test", is_primary: true, is_confirmed: false }] };
-  assert.equal((await signInWith("bitbucket")).status, 303);
-  assert.notEqual(await userOf("bb-4612"), await userOf("4610"), "an unconfirmed address joins nothing");
+  assert.match((await signInWith("bitbucket")).html, /Bitbucket did not confirm an email address/);
+  assert.equal(await userOf("bb-4612"), undefined, "an unconfirmed address joins nothing");
 
   givenBack.length = 0;
   claims.huggingface = { sub: "hf-4613", preferred_username: "bea-hf", email: "bea@x.test", email_verified: true };
@@ -1208,11 +1208,46 @@ test("an address that the service has not verified joins no account", async () =
   assert.equal(own.status, 303);
   assert.doesNotMatch((await view("/account", own.cookie)).html, /victim/);
 
-  // With a new address Atlassian gets an account of its own, and keeps it.
+});
+
+test("a new account needs a verified address, and an old one without stays", async () => {
+  const users = async () => (await db.prepare("SELECT count(*) AS n FROM users").first()).n;
+  const before = await users();
   claims.atlassian = { account_id: "5f:new", name: "New\u0000 <i>", email: "new-atl@x.test" };
+  claims.gitlab = { sub: "573", nickname: "none" };
+  for (const [provider, name] of [["atlassian", "Atlassian"], ["gitlab", "GitLab"]]) {
+    for (const way of ["login", "signup"]) {
+      const refused = await visit(await call("app", `${SITE}/${way}?with=${provider}`));
+      assert.equal(refused.status, 409, `${way} with ${name}`);
+      assert.ok(!signupCookie(refused)?.split("=")[1], "nothing to go on with");
+      assert.match(await refused.text(), new RegExp(`${name} did not confirm an email address`));
+    }
+  }
+  assert.equal(await users(), before);
+
+  // Somebody who was on the sign-up page already when this rule came.
+  const secret = "s".repeat(43);
+  await db.prepare("INSERT INTO signups (token_sha256, person, expires_at) VALUES (?, ?, unixepoch() + 600)")
+    .bind(createHash("sha256").update(secret).digest("hex"), JSON.stringify({ provider: "atlassian", subject: "5f:new", login: "New", email: null, emailVerified: false })).run();
+  assert.equal((await post("/signup", `__Host-zpkg_signup=${secret}.`)).status, 409);
+  assert.equal(await users(), before);
+
+  // An account from before opens, and makes no second one.
+  await db.batch([
+    db.prepare("INSERT INTO users (id, login, created_at) VALUES ('old-atl', 'Old', 1)"),
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('atlassian', '5f:new', 'old-atl', 'Old', 1)"),
+  ]);
+  const { signup, html, ids } = await offered("/login?with=atlassian");
+  assert.deepEqual(ids, ["old-atl"]);
+  assert.match(html, /A new account needs a verified email address, and Atlassian did not confirm one/);
+  assert.equal((await post("/choose", signup, { account: "new" })).status, 409);
+  const { cookie } = await enter((await offered("/login?with=atlassian")).signup, "old-atl");
+  assert.match((await view("/account", cookie)).html, /New &#60;i&#62; \(Atlassian\)/);
+  assert.equal(await users(), before + 1);
+
+  // When Atlassian does say so, it is as good as any other.
+  claims.atlassian = { account_id: "5f:sure", name: "Sure", email: "sure@x.test", email_verified: true };
   assert.equal((await signInWith("atlassian")).status, 303);
-  const again = await signInWith("atlassian");
-  assert.match((await view("/account", again.cookie)).html, /New &#60;i&#62; \(Atlassian\)/);
 });
 
 test("an account that is switched off stays off with every service", async () => {
@@ -1761,7 +1796,7 @@ test("a person adds a service with another address, from our page and soon after
   const second = await signIn(586, "other-adder");
   assert.equal((await connect(second)).location, "/account");
   assert.match((await view("/account", second)).html, /Adder \(Atlassian\)/);
-  assert.equal((await offered("/login?with=atlassian")).ids.length, 3);
+  assert.equal((await offered("/login?with=atlassian")).ids.length, 2, "both, and no new one");
 
   await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'adder'").run();
   const third = await signIn(587, "third-adder");
@@ -2341,6 +2376,111 @@ test("a signed release needs the time it was signed with", async () => {
   assert.equal((await signed("2026-12-29T10:00:00Z")).status, 201);
 });
 
+/** A key as `zed key generate` makes it, and the signature that `zed publish` sends. */
+function signingKey(keyId) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const key = { key_id: keyId, public_key: base58(publicKey.export({ format: "der", type: "spki" }).subarray(-32)) };
+  const signed = (org, [project, name], version, content) => {
+    const bytes = Buffer.from(archive(content));
+    const meta = { published_at: "2026-12-29T10:00:00Z", vcs_commit: "c".repeat(40) };
+    const payload = {
+      org, project, name, version, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length,
+      format: "tar.gz", vcs_tag: `v${version}`, vcs_commit: meta.vcs_commit, published_at: meta.published_at,
+    };
+    const signature = base58(sign(null, Buffer.from(JSON.stringify(payload)), privateKey));
+    return { ...meta, signatures: [{ key_id: keyId, algorithm: "ed25519", signature_multibase: signature }] };
+  };
+  return { ...key, signed };
+}
+
+function base58(bytes) {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let text = "";
+  for (let number = BigInt(`0x${bytes.toString("hex")}`); number > 0n; number /= 58n) text = alphabet[Number(number % 58n)] + text;
+  return `z${"1".repeat(bytes.findIndex((byte) => byte !== 0))}${text}`;
+}
+
+test("an org with a signing key takes only what is signed with it", async () => {
+  const owner = await signIn(1500, "signer");
+  const token = await tokenFor(owner);
+  assert.equal((await claim(token, "signer")).status, 201);
+  const send = (version, key, { content = `signer ${version}`, as = content } = {}) =>
+    publish(token, "signer", "p.a", version, content, undefined, key?.signed("signer", ["p", "a"], version, as));
+  const read = async (path) => (await call("registry", `${REGISTRY}/v1${path}`)).json();
+  const keyPage = async (cookie = owner) => view("/keys?org=signer", cookie);
+  const add = (cookie, { key_id, public_key }) => post("/keys", cookie, { org: "signer", key_id, public_key });
+  const end = (cookie, { key_id }, state) => post("/keys/end", cookie, { org: "signer", key_id, state });
+  const [one, two] = [signingKey("one"), signingKey("two")];
+
+  assert.equal((await send("1.0.0")).status, 201);
+  assert.equal((await send("1.0.1", one)).status, 201, "a signature that nobody can check yet");
+  assert.equal((await read("/packages/signer/p.a/versions/1.0.1")).checks.signatures, "unchecked");
+  assert.deepEqual(await read("/orgs/signer/keys"), { keys: [] });
+  assert.equal((await read("/packages/signer/p.a")).signing_keys, undefined);
+  assert.match((await view("/orgs/signer", owner)).html, /Sign the packages of this organization/);
+
+  // Only an owner can add a key, on the website and soon after signing in.
+  const stranger = await signIn(1501, "signer-stranger");
+  assert.equal((await keyPage(stranger)).status, 403);
+  assert.equal((await add(stranger, one)).status, 403);
+  const member = await signIn(1502, "signer-member");
+  await db.prepare("INSERT INTO org_members (org, user_id, role) SELECT 'signer', id, 'publisher' FROM users WHERE login = 'signer-member'").run();
+  assert.equal((await add(member, one)).status, 403);
+  assert.doesNotMatch((await view("/orgs/signer", member)).html, /\/keys\?org/);
+  const put = await call("registry", `${REGISTRY}/v1/orgs/signer/keys`, { method: "PUT", body: "{}", headers: { authorization: `Bearer ${token}` } });
+  assert.deepEqual([put.status, (await put.json()).error], [403, "forbidden"]);
+  const sessions = (change) => db.prepare(`UPDATE sessions SET created_at = created_at ${change} WHERE user_id = (SELECT id FROM users WHERE login = 'signer')`).run();
+  await sessions("- 601");
+  assert.equal((await add(owner, one)).status, 403);
+  assert.match((await keyPage()).html, /sign-in from the last 10 minutes/);
+  await sessions("+ 601");
+  for (const bad of [{ key_id: "a/b" }, { key_id: "" }, { public_key: "zabc" }, { public_key: one.public_key.slice(1) }]) {
+    assert.equal((await add(owner, { ...one, ...bad })).status, 409, JSON.stringify(bad));
+  }
+  assert.deepEqual(await read("/orgs/signer/keys"), { keys: [] });
+
+  assert.equal((await add(owner, one)).status, 303);
+  assert.ok((await keyPage()).html.includes(one.public_key));
+  const { keys } = await read("/orgs/signer/keys");
+  assert.deepEqual(keys.map(({ key_id, algorithm, public_key_multibase, state }) => [key_id, algorithm, public_key_multibase, state]), [["one", "ed25519", one.public_key, "active"]]);
+  assert.deepEqual((await read("/packages/signer/p.a")).signing_keys, keys);
+  assert.ok((await read("/packages/signer/p.a/versions/1.0.0")).registry_received_at < keys[0].enrolled_at);
+
+  // A token alone is no longer enough, and nothing of a refused upload is kept.
+  const bucket = await mf.getR2Bucket("ARTIFACTS", "registry");
+  const uploads = () => db.prepare("SELECT count(*) AS n FROM uploads").first("n");
+  const before = await uploads();
+  assert.deepEqual(await status(send("2.0.0")), [422, "signature_required"]);
+  assert.deepEqual(await status(send("2.0.0", two)), [422, "invalid_signature"]);
+  assert.deepEqual(await status(send("2.0.0", one, { content: "changed", as: "signer 2.0.0" })), [422, "invalid_signature"]);
+  assert.equal(await bucket.head("metadata/signer/p.a/versions/2.0.0.json"), null);
+  assert.equal(await uploads(), before);
+  assert.equal((await send("2.0.0", one)).status, 201);
+  assert.equal((await read("/packages/signer/p.a/versions/2.0.0")).checks.signatures, "checked");
+  assert.match((await view("/orgs/signer")).html, /refuses one that is not/, "anybody can see the keys");
+
+  // Another key takes over. The same key cannot come back.
+  assert.equal((await add(owner, two)).status, 303);
+  assert.equal((await end(member, one, "retired")).status, 404);
+  assert.equal((await end(owner, one, "active")).status, 404);
+  assert.equal((await end(owner, one, "retired")).status, 303);
+  assert.equal((await add(owner, { ...one, key_id: "three" })).status, 409);
+  assert.deepEqual(await status(send("2.0.1", one)), [422, "invalid_signature"]);
+  assert.equal((await send("2.0.1", two)).status, 201);
+  assert.equal((await end(owner, one, "revoked")).status, 303, "it turned out to be stolen");
+  assert.match((await read("/orgs/signer/keys")).keys[0].revoked_reason, /^reported as stolen on \d{4}-/);
+  assert.match((await view("/orgs/signer", owner)).html, /added the signing key <code>two<\/code>/);
+
+  // Without the keys nobody can tell whether a signature is missing, so no new version is offered.
+  await db.prepare("ALTER TABLE org_keys RENAME TO org_keys_gone").run();
+  try {
+    assert.equal((await call("registry", `${REGISTRY}/v1/packages/signer/p.a`)).status, 503);
+    assert.equal((await call("registry", `${REGISTRY}/v1/packages/signer/p.a/versions/2.0.1`)).status, 200);
+  } finally {
+    await db.prepare("ALTER TABLE org_keys_gone RENAME TO org_keys").run();
+  }
+});
+
 test("repeating a publish repairs a version that was stored but not recorded", async () => {
   assert.equal((await publish(OPERATOR, "legacy-co", "repair")).status, 201);
   await db.prepare("DELETE FROM versions WHERE name = 'repair'").run();
@@ -2716,6 +2856,8 @@ test("packages and orgs are found by what they do", async () => {
   const packages = await view(`/packages?q=${near}`);
   assert.match(packages.html, /<h2>Similar to your search<\/h2>[^]*near-org\/sql\.pool/);
   assert.doesNotMatch(packages.html, /sql\.gone<|packages\/nobody|Nothing matches/);
+  assert.match((await view(`/packages?by=text&q=${near}`)).html, /Nothing matches/, "without the model");
+  assert.match((await view(`/organizations?by=text&q=${near}`)).html, /Nothing matches/);
   const both = await view(`/packages?q=sql.pool`);
   assert.doesNotMatch(both.html, /Similar to your search/);
 
@@ -2776,7 +2918,7 @@ test("the list follows what people type, and comes back when they clear it", asy
 
   const on = {};
   const listen = (name, run) => { on[name] = run; };
-  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, querySelector: () => null, querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
+  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => (what === "tbody tr" && !address.includes("none") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
   const box = { value: "xyz", defaultValue: "xyz", addEventListener: listen };
   const byId = { "search-status": {}, results: list("/packages?q=xyz"), search: { elements: { q: box }, getAttribute: () => "/packages", addEventListener: listen } };
   const asked = [];
@@ -2802,15 +2944,29 @@ test("the list follows what people type, and comes back when they clear it", asy
   await soon();
   assert.deepEqual([shown, bar], ["/packages", "/packages"]);
 
+  const answer = async (address) => {
+    asked.find((one) => one.address === address).answer();
+    await soon();
+  };
   await type("old");
   await type("new");
-  asked[2].answer();
-  await soon();
-  asked[1].answer();
-  await soon();
+  await answer("/packages?q=new&by=text");
+  assert.deepEqual([shown, bar], ["/packages?q=new&by=text", "/packages"], "what matches the text comes first");
+  await answer("/packages?q=new");
+  await answer("/packages?q=old&by=text");
+  await answer("/packages?q=old");
   assert.deepEqual([shown, bar], ["/packages?q=new", "/packages?q=new"], "a late answer changes nothing");
+
+  await type("none");
+  await answer("/packages?q=none&by=text");
+  assert.equal(shown, "/packages?q=new", "something similar may still come, so not \"Nothing matches\"");
+  await type("half");
+  await answer("/packages?q=half&by=text");
   await type("");
-  assert.deepEqual([shown, asked.length], ["/packages", 3], "the whole list is still there");
+  assert.deepEqual([shown, asked.length], ["/packages", 9], "the whole list is still there");
+  await type("ab");
+  assert.equal(asked.at(-1).address, "/packages?q=ab", "two letters have no meaning yet, so one question");
+  assert.equal(asked.length, 10);
 });
 
 test("a version is scanned when it is published, and only members see where a secret is", async () => {

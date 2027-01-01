@@ -7,6 +7,7 @@ import { authenticate, handleEdgePublish, handleEdgeYank, refuseScope } from "..
 import { nearInMeaning, packagesAt } from "../../shared/catalogue-search.js";
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { jsonResponse, parseRegistryPath } from "../../shared/github-fallback.js";
+import { orgKeys } from "../../shared/org-keys.js";
 import { publicNativeHostFromOrg } from "../../shared/native-public.js";
 import { collisionKey } from "../../shared/package-segment.js";
 import { overReadLimit } from "../../shared/read-limit.js";
@@ -43,6 +44,7 @@ export async function handleEdgeBackend(request, env, routeName) {
     version: request.method === "PUT" ? publish : null,
     yank,
     claim_org: claim,
+    org_keys: keys,
     search: list,
     list_packages: list,
     changes,
@@ -77,6 +79,16 @@ async function yank(request, env, url) {
     parseRegistryPath(url.pathname.replace(/\/yank$/, "")),
   );
   return answer(status, body);
+}
+
+/** The keys an org signs with. Anybody may read them, and no token may change them. */
+async function keys(request, env, url) {
+  const org = url.pathname.split("/")[3];
+  if (request.method === "PUT") {
+    return answer(403, { error: "forbidden", detail: `no token can change signing keys. An owner does it at https://app.zpkg.net/keys?org=${org}` });
+  }
+  const response = answer(200, { keys: await orgKeys(env.DB, org) });
+  return request.method === "HEAD" ? new Response(null, response) : response;
 }
 
 async function claim(request, env) {
