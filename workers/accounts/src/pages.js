@@ -3,6 +3,8 @@
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
 import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
 import { icon } from "./icons.js";
+import { iconPart } from "./icon-pages.js";
+import { withLogo } from "./logos.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
@@ -19,7 +21,7 @@ import { authenticatorPart } from "./second-factor-pages.js";
 const TOKEN_DAYS = [30, 90, 365];
 
 const policy = (scripts, more = "") =>
-  `default-src 'none'; script-src ${scripts};${more} style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+  `default-src 'none'; script-src ${scripts};${more} img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
 
 const SECURITY_HEADERS = {
   "cache-control": "no-store",
@@ -41,8 +43,8 @@ export function redirect(location, cookies = []) {
   return new Response(null, { status: 303, headers });
 }
 
-/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in, and `script` is one more script, as `{ text, hash }`, with `connects` if it loads something from this site. */
-export function page(title, body, { status = 200, cookies = [], user = null, open = false, script = null } = {}) {
+/** `title` is text, `body` is HTML. `open` is a page that people also see without signing in, and `script` is one more script, as `{ text, hash }`, with `connects` if it loads something from this site. `logo` is HTML for the heading. */
+export function page(title, body, { status = 200, cookies = [], user = null, open = false, script = null, logo = "" } = {}) {
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
   if (script) headers.set("content-security-policy", policy(`${SCRIPT_HASH} ${script.hash}`, script.connects ? " connect-src 'self';" : ""));
   for (const value of cookies) headers.append("set-cookie", value);
@@ -64,10 +66,11 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .8
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}.qr{width:15rem;max-width:100%}.qr svg{display:block}.code{font-size:1.4rem;letter-spacing:.2em;width:9em}
 .providers{flex-direction:column;max-width:20rem;list-style:none;padding:0}
 .providers .button{display:flex;align-items:center;gap:.75rem;padding:.6rem .9rem;width:100%;background:none;cursor:pointer}.providers form{margin:0}.providers .used{border-width:2px;font-weight:600}
+.logo{flex:none;border-radius:20%;object-fit:contain}img.logo{background:#fff}h1 .logo,p>.logo{vertical-align:-.3em}h1 .logo{margin-right:.6rem}.named{display:flex;gap:.6rem;align-items:flex-start}.named>div{min-width:0;overflow-wrap:anywhere}
 .who{display:inline-flex;align-items:center;gap:.4rem}.avatar{flex:none;vertical-align:middle}.person{display:flex;gap:1rem;align-items:flex-start}.person p,.person ul{margin:.2rem 0}
 .card{border:1px solid #8888;border-radius:.3rem;padding:1rem;margin:1rem 0}.avatars button{padding:.3rem;line-height:0}.avatars [disabled]{outline:3px solid;opacity:1}
 input,select,button,.button{font:inherit;padding:.3rem .6rem;max-width:100%;box-sizing:border-box}.button{border:1px solid;border-radius:.3rem;text-decoration:none;color:inherit}
-</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
+</style>${nav ?? visitor}${notices(user?.notices ?? [])}<h1>${logo}${escape(title)}</h1>${body}<script>${SCRIPT}</script>${script ? `<script>${script.text}</script>` : ""}</html>`,
     { status, headers },
   );
 }
@@ -255,22 +258,22 @@ export function accountPage(user, identities, providers, { firstAvatar, authenti
   );
 }
 
-export function packagesPage(user, { items, more }, offset, pageSize) {
+export function packagesPage(user, { items, more }, logos, offset, pageSize) {
   return page(
     "Your packages",
     items.length
-      ? packageList({ items, more }, "/", offset, pageSize)
+      ? packageList({ items, more }, logos, "/", offset, pageSize)
       : `<p>None yet. <a href="/orgs">Claim an organization</a>, then <a href="/publish">publish your first package here</a>.
          To publish with <code>zed publish</code> instead, <a href="/tokens">create a token</a>.</p>`,
     { user },
   );
 }
 
-/** One page of packages, with links to the pages around it. `path` is the address of the list. */
-export function packageList({ items, more }, path, offset, pageSize) {
+/** One page of packages, with links to the pages around it. `path` is the address of the list, and `logos` is from `logosOf`. */
+export function packageList({ items, more }, logos, path, offset, pageSize) {
   const rows = items.map(
-    (item) => `<tr><td><a href="${packageHref(item.org, item.name)}"><code>${escape(packageName(item.org, item.name))}</code></a>
-      ${item.description ? `<br><span class="note">${escape(item.description)}</span>` : ""}</td>
+    (item) => `<tr><td>${withLogo(logos.package(item.org, item.name), `<a href="${packageHref(item.org, item.name)}"><code>${escape(packageName(item.org, item.name))}</code></a>
+      ${item.description ? `<br><span class="note">${escape(item.description)}</span>` : ""}`)}</td>
       <td>${item.versions}</td><td>${day(item.updated_at)}</td></tr>`,
   );
   const pages = [
@@ -283,8 +286,8 @@ export function packageList({ items, more }, path, offset, pageSize) {
 export const repositoryLink = (url) =>
   /^https:\/\//.test(url ?? "") ? `<p><a rel="noreferrer nofollow" href="${escape(url)}">${escape(url)}</a></p>` : "";
 
-/** `scan` is that of the version in the first row. */
-export function packagePage(user, found, scan) {
+/** `scan` is that of the version in the first row. An owner can change the icon. */
+export function packagePage(user, found, scan, logos, isOwner) {
   const { org, name } = found;
   const rows = found.versions.map(
     (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ` <a href="${filesHref(org, name, row.version)}">Files</a>`}</td>
@@ -300,8 +303,9 @@ export function packagePage(user, found, scan) {
      ${table(["Version", "Published", "Size", "By", ""], rows)}
      <p class="note">Nobody can newly install a withdrawn version. Projects that already have it in their lockfile
        keep working. You can restore it at any time.</p>
+     ${isOwner ? iconPart({ org, name }, logos.package(org, name, 72), logos.hasOwn(org, name)) : ""}
      ${found.versions.length ? scanSection(found.versions[0].version, scan) : ""}`,
-    { user },
+    { user, logo: logos.package(org, name, 40) },
   );
 }
 
@@ -322,10 +326,10 @@ export function notClaimedPage(user, org, { error, detail }, status) {
   );
 }
 
-export function orgsPage(user, orgs, proofs, providers, operator = false) {
+export function orgsPage(user, orgs, proofs, providers, logos, operator = false) {
   const rows = orgs.map(
     ({ org, role, verified_by: proof }) =>
-      `<tr><td><a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
+      `<tr><td>${withLogo(logos.org(org), `<a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a>`)}</td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
   );
   return page(
     "Your organizations",
@@ -410,24 +414,25 @@ const byMail = (domain, mailboxes) =>
        <button>Use code</button></form>
      <h2>With a DNS record</h2>`;
 
-export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize = 50 } = {}) {
+export function orgPage(user, org, logos, { isOwner = false, canTransfer = false, offset = 0, pageSize = 50 } = {}) {
   const members = org.members.map(({ login, role }) => `<tr><td>${escape(login)}</td><td>${escape(role)}</td></tr>`);
   const activity = org.activity.map(
     (row) => `<tr><td>${day(row.at)}</td><td>${escape(row.actor)}</td>
-      <td>${ACTIONS[row.action] ?? escape(row.action)}${row.action.startsWith("version.") ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
+      <td>${ACTIONS[row.action] ?? escape(row.action)}${/^(?:version|package)\./.test(row.action) ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
   );
   return page(
     orgName(org.slug),
     `<p>Ownership: ${proofText(org.verified_by, org.slug)}</p>
-     <h2>Packages</h2>${org.packages.items.length ? packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, pageSize) : "<p>None yet.</p>"}
+     <h2>Packages</h2>${org.packages.items.length ? packageList(org.packages, logos, `/orgs/${escape(org.slug)}`, offset, pageSize) : "<p>None yet.</p>"}
      <p><a class="button" href="/publish?org=${escape(org.slug)}">Publish a package</a></p>
+     ${isOwner ? iconPart({ org: org.slug }, logos.org(org.slug, 72), logos.hasOwn(org.slug)) : ""}
      <h2>Show that a repository is yours</h2>
      <p>A package names the repository of its code. To show that the repository belongs to this organization, add this line to its file
        <code>${escape(CONTROL_FILE)}</code>:</p><pre>${escape(controlLine(org.id))}</pre>
      <h2>Members</h2>${table(["Name", "Role"], members)}
      ${canTransfer ? `<p><a href="/transfers/new?org=${escape(org.slug)}">Hand this organization to somebody else</a></p>` : ""}
      <h2>Latest changes</h2>${table(["Date", "By", "Change"], activity)}`,
-    { user },
+    { user, logo: logos.org(org.slug, 40) },
   );
 }
 
@@ -482,6 +487,8 @@ const ACTIONS = {
   "org.transfer.stopped": "stopped the transfer",
   "org.transfer.expired": "got no answer to the transfer in time",
   "org.transfer.void": "could no longer hand the organization over",
+  "org.icon": "changed the logo",
+  "package.icon": "changed the icon of",
   "token.create": "created a token for this organization",
   "version.publish": "published",
   "version.yank": "withdrew",

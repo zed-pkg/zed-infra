@@ -8,6 +8,7 @@
 
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { collisionKey, isDomainOrg, isOrg, reversed, splitPackageSegment, usernameKey } from "./package-segment.js";
+import { sourceHosts } from "./source-hosts.js";
 import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
@@ -763,10 +764,10 @@ export async function recordVersion(db, { org, name, version }, metadata, record
       .bind(org, name, version, received, record.userId ?? "operator"),
     db
       .prepare(
-        `UPDATE packages SET description = ?4, repo_url = ?5, updated_at = ?6
+        `UPDATE packages SET description = ?4, repo_url = ?5, updated_at = ?6, hosts = ?7
          WHERE org = ?1 AND name = ?2 AND ${isNew}`,
       )
-      .bind(org, name, version, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received),
+      .bind(org, name, version, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received, sourceHosts(metadata.package?.repo_url, metadata.mirrors).join(" ")),
     db
       .prepare(
         `INSERT INTO versions (org, name, version, sha256, size, org_id, repo_check, repo_id,

@@ -230,6 +230,23 @@ The operator token published these without a repository check. They have no `rec
 aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<account id>.r2.cloudflarestorage.com
 ```
 
+## Logos of orgs and packages
+
+Owners upload a square PNG, JPEG or WebP on the page of their org or package (`accounts/src/icon-pages.js`). `shared/icon-image.js` checks it without decoding and keeps only the parts that make up the picture. It is stored in `icons` under its SHA-256 and served at `/icons/<sha256>`, which browsers keep for a day. The search and all lists show it.
+
+Without an upload, `accounts/src/logos.js` decides:
+
+- **An org** has the mark of zed. If an operator gave it a name from `reserved_orgs`, it has that company's logo from `accounts/public/brands/`. Those files come from `scripts/brand-logos.mjs`; look at each new one before you commit it. The logos are trademarks of their owners, so no other org may show them.
+- **A package** shows where its source and its mirrors are: GitHub, GitLab, Bitbucket, Codeberg, Gitea, SourceHut, SourceForge, Hugging Face, another Git host, or any set of these in one picture. `packages.hosts` holds the set, written with each version. It is NULL for packages from before, and then `repo_url` says it.
+
+To take a picture down everywhere, clear it and then delete it:
+
+```sql
+UPDATE orgs SET icon = NULL WHERE icon = '<sha256>';
+UPDATE packages SET icon = NULL WHERE icon = '<sha256>';
+DELETE FROM icons WHERE sha256 = '<sha256>';
+```
+
 ## Backups
 
 `registry-backup` copies the database to the bucket `zpkg-registry-backups` every day at 07:17 UTC and keeps 90 days. A copy has every table except `sessions`, `account_proofs`, `uploads`, `package_vectors`, `version_scans` and `reserved_orgs`, which the migrations fill. A failed run shows as an error on the Worker's Cron Events page, and old copies are removed only after a new one is stored.
