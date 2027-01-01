@@ -232,7 +232,7 @@ const MAX_NAMED = 10;
 
 /**
  * Null when neither this version nor anything it depends on is in a circle of
- * packages. Nobody may publish one, whatever their token or way of publishing.
+ * packages. Nobody may publish or restore one, whatever their token.
  */
 async function refuseCircles(env, route, dependencies) {
   let older = Promise.resolve();
@@ -256,7 +256,7 @@ async function refuseCircles(env, route, dependencies) {
   const more = circles.length > MAX_NAMED ? `; and ${circles.length - MAX_NAMED} more` : "";
   return refusal(
     "circular_dependency",
-    `packages that depend on each other cannot be published. Circular dependencies found: ${named.join("; ")}${more}. Move what they share into a package of its own, or make them one package`,
+    `packages that depend on each other are not accepted. Circular dependencies found: ${named.join("; ")}${more}. Move what they share into a package of its own, or make them one package`,
   );
 }
 
@@ -948,6 +948,11 @@ export async function setYanked(principal, env, route, yanked) {
   // A version that was taken down stays down, even while its file is still there.
   if (!metadata || (env.DB && (await wasRemoved(env.DB, route)))) {
     return { status: 404, body: { error: "not_found", detail: "no such version" } };
+  }
+  // Withdrawing always works. Restoring makes a version available like publishing does.
+  if (env.DB && !yanked && metadata.yanked) {
+    const circular = await refuseCircles(env, route, metadata.dependencies ?? (await archivedDependencies(env, route, metadata)));
+    if (circular) return circular;
   }
   await env.ARTIFACTS.put(key, JSON.stringify({ ...metadata, yanked }), {
     customMetadata: {

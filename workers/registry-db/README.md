@@ -148,6 +148,7 @@ A token may do only what was ticked when it was made: `upload`, `yank`, `claim` 
 **Circular dependencies.** Packages that depend on each other compile and install, with a warning, but nobody can publish them: with exact versions, no one of them can be released or checked alone. `shared/circular.js` follows everything a new version depends on, through the versions an installer would take now. It refuses when it finds any circle, also one that the new version only leads to, and names up to ten of them. `zed publish` does the same before it uploads, and also looks at packages in local folders. What the registry cannot see:
 
 - The first package of a circle passes, because the others do not exist yet. The one that closes the circle is refused, so no circle can be complete.
+- Withdrawing a version always works, and can make a range take an older one that closes a circle. Restoring a version is checked like publishing it.
 - Two uploads at the same moment can close a circle together. The next version of anything that leads to it is refused.
 - Packages that are not in our bucket, such as those found on GitHub only, are not followed.
 
