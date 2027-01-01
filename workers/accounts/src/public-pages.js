@@ -1,13 +1,13 @@
 /**
- * What anybody may see without signing in: all packages, one org and one
- * package. An org that has published nothing looks like one that does not
+ * What anybody may see without signing in: all packages, all orgs, one org and
+ * one package. An org that has published nothing looks like one that does not
  * exist. Members, changes, who published a version and what proved the name are
  * only for members.
  */
 
 import { isPackageCoordinate } from "../../shared/package-segment.js";
 import { overReadLimit } from "../../shared/read-limit.js";
-import { PACKAGES_PER_PAGE, publicOrg, publicPackage, searchPackages } from "../../shared/registry-db.js";
+import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
 import { day, escape, packageHref, packageList, packageName, page, problem, repositoryLink, size, table } from "./pages.js";
 
 const MAX_QUERY_LENGTH = 200;
@@ -35,9 +35,28 @@ export const browse = limited(async ({ env, url, user, offset }) => {
     offset + PACKAGES_PER_PAGE < total && `<a href="${href(offset + PACKAGES_PER_PAGE)}">Older</a>`,
   ].filter(Boolean);
   return page(
-    "All packages",
+    "Packages",
     `<form method="get" action="/packages"><input type="search" name="q" aria-label="Search packages" maxlength="${MAX_QUERY_LENGTH}" value="${escape(query)}"> <button>Search</button></form>
      ${rows.length ? `${table(["Package", "Organization", "Latest"], rows)}<p>${pages.join(" · ")}</p>` : `<p>${query ? "Nothing matches." : "Nothing has been published yet."}</p>`}`,
+    { user, open: true },
+  );
+});
+
+export const browseOrgs = limited(async ({ env, user, offset }) => {
+  const { items, more } = await publicOrgs(env.DB, offset);
+  const rows = items.map(
+    ({ slug, verified, packages, updated_at: updated }) =>
+      `<tr><td><a href="/orgs/${escape(slug)}"><code>@${escape(slug)}</code></a>${verified ? note("Verified name") : ""}</td>
+      <td>${packages}</td><td>${day(updated)}</td></tr>`,
+  );
+  const pages = [
+    offset > 0 && `<a href="/organizations?after=${Math.max(0, offset - PACKAGES_PER_PAGE)}">Previous</a>`,
+    more && `<a href="/organizations?after=${offset + PACKAGES_PER_PAGE}">Next</a>`,
+  ].filter(Boolean);
+  return page(
+    "Organizations",
+    `${rows.length ? table(["Organization", "Packages", "Updated"], rows) : "<p>No organization has published a package yet.</p>"}
+     <p>${pages.join(" · ")}</p>`,
     { user, open: true },
   );
 });

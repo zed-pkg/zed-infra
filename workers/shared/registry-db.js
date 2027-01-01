@@ -619,6 +619,20 @@ export async function packagesOfUser(db, userId, offset) {
 /** SQL for the versions of package `p` that can be newly installed. */
 const AVAILABLE = "FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL";
 
+/** The orgs that have a package to install, by name. */
+export async function publicOrgs(db, offset = 0) {
+  const { results } = await db
+    .prepare(
+      `SELECT o.slug, o.verified_by IS NOT NULL AS verified, count(*) AS packages, max(p.updated_at) AS updated_at
+       FROM packages p JOIN orgs o ON o.slug = p.org
+       WHERE EXISTS (SELECT 1 ${AVAILABLE}) GROUP BY o.slug ORDER BY o.slug LIMIT ? OFFSET ?`,
+    )
+    .bind(PACKAGES_PER_PAGE + 1, offset)
+    .all();
+  const { items, more } = onePage(results);
+  return { items: items.filter(({ slug }) => !isOtherRegistryName(slug)), more };
+}
+
 /** What anybody may see of an org, or null while it has no package to install. */
 export async function publicOrg(db, org, offset = 0) {
   if (isOtherRegistryName(org)) return null;
