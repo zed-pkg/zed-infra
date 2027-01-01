@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: declarative-migrations/declarative-postgres-migrate.rs
-          ref: 3e95a98600a21a8c4720ca3592ae2eb06561aced
+          ref: 2e619f55428fa8a11998d40a60ca3e40aaca273b
           path: _dpm
           persist-credentials: false
       - name: Build the pinned, locked Rust migration binaries
@@ -57,3 +57,11 @@ jobs:
             exit 0
           fi
           bash workers/registry-db/convergence/check-d1.sh
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: "24.19.0"
+      - name: Compare the locked Wrangler local D1 runtime with the Rust replay
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --prefix workers
+          bash workers/registry-db/convergence/wrangler-local.sh

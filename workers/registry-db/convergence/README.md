@@ -61,3 +61,13 @@ executes a migration remotely. A missing identity is explicitly marked
 NOT EXECUTED. Partial configuration fails. A changed declaration can reflect
 formatting, so review it before deciding whether to add a corrective migration.
 No scheduled job reads production rows or applies repairs.
+
+## Wrangler parity
+
+Run `npm ci --ignore-scripts --prefix workers` and then
+`bash workers/registry-db/convergence/wrangler-local.sh`. This applies every
+migration with the locked Wrangler in a fresh, temporary local D1 store.
+The Rust verifier compares the resulting catalog, including indexes and
+constraints, and every projected field against its own fresh replay. It
+ignores differences in SQL comments outside literals and identifiers.
+The test refuses ambiguous local database paths and never uses a remote binding.
