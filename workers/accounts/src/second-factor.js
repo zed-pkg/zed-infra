@@ -57,10 +57,12 @@ export const expired = () =>
 
 export const LIMITS = ["service_full", "email_full"];
 /** What `accountLimit` found, as HTML. People see only their own addresses here. */
-export const limitText = ({ error, email }, name) =>
-  error === "email_full"
+export function limitText({ error, email }, name) {
+  if (error === "no_verified_email") return `A new account needs a verified email address, and ${name} did not confirm one.`;
+  return error === "email_full"
     ? `${MAX_ACCOUNTS} accounts here use <strong>${escape(email)}</strong> already, and one email address can have no more.`
     : `${MAX_ACCOUNTS} accounts here use this ${name} account already, and one ${name} account can have no more.`;
+}
 
 /** Say why this person cannot sign in. */
 export function refuse({ error, email }, person, cookies = []) {
@@ -72,6 +74,16 @@ export function refuse({ error, email }, person, cookies = []) {
       `<p>Somebody uses your email address here, and ${name} does not tell us that it has verified the address.
          If that is you, <a href="/login?to=account">sign in the way you did before</a>. Then you can add ${name}
          under "Account", and use either of them.</p>`,
+      409,
+    );
+  }
+  if (error === "no_verified_email") {
+    return stop(
+      `${name} did not confirm an email address`,
+      `<p>A new account needs one that the service has verified, so nothing was created.</p>
+       <p>If you can verify your address at ${name}, do that and <a href="/signup">try again</a>. Otherwise
+         <a href="/signup">sign up with another service</a>, and add ${name} under "Account" afterwards.</p>
+       <p>Do you have an account already? <a href="/login">Sign in the way you did before</a>.</p>`,
       409,
     );
   }

@@ -35,6 +35,7 @@ import {
   nativeAddressName,
   nativeSpelling,
 } from "../../shared/native-registry-catalog.js";
+import { movedTo } from "../../shared/package-moves.js";
 import { terraformModuleUrl } from "../../shared/native-terraform-module.js";
 import { edgeIsBackend, handleEdgeBackend, publishResponse } from "./edge-backend.js";
 import { NonPublicObjectError } from "../../shared/public-visibility.js";
@@ -284,6 +285,29 @@ async function edgeHealth(env) {
   });
 }
 
+const MOVED_MS = 500;
+
+/**
+ * The new name of a package that moved, once a version can be installed there.
+ * Installs work without the database, so this never fails or takes long.
+ */
+async function newName(env, { org, name }) {
+  if (!env.DB) return null;
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the database is slow")), MOVED_MS);
+  });
+  try {
+    const to = await Promise.race([movedTo(env.DB, org, name), late]);
+    return to?.ready ? to.name : null;
+  } catch (error) {
+    console.error("cannot tell whether the package moved", error);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function r2PublishedFallback(route, env) {
   // `npm/x` is the package on npm, whatever this bucket holds.
   if (!env.ARTIFACTS || isOtherRegistryName(route.org)) return null;
@@ -293,8 +317,8 @@ async function r2PublishedFallback(route, env) {
     return null;
   }
   if (route.kind === "get_package") {
-    const listing = await r2PackageMetadata(env, route);
-    if (listing) return jsonResponse(listing, 200, { source: "edge-r2" });
+    const [listing, to] = await Promise.all([r2PackageMetadata(env, route), newName(env, route)]);
+    if (listing) return jsonResponse({ ...listing, ...(to && { moved_to: to }) }, 200, { source: "edge-r2" });
   }
   return null;
 }

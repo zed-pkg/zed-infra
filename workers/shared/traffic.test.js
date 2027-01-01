@@ -20,6 +20,7 @@ test("network bucketing expands compressed prefixes and ignores forwarded header
 
 test("separate route counters and an early MCP refusal", async () => {
   for (const [path, name] of Object.entries({
+    "/verify/email":"VERIFY", "/verify/email/send":"MAIL",
     "/signup":"SIGNUP", "/verify":"VERIFY", "/account/emails":"MAIL", "/tokens":"SENSITIVE",
   })) assert.equal(routeBudget("POST", path), name + "_LIMIT");
   assert.equal(routeBudget("GET", "/login"), "LOGIN_LIMIT");

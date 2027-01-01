@@ -37,6 +37,10 @@ TRANSFERS_ENABLED = "false"
 # "Domain codes" in ../registry-db/README.md.
 DOMAIN_MAIL_FROM = ""
 
+# The logos of well-known companies, which scripts/brand-logos.mjs fetched.
+[assets]
+directory = "public"
+
 # Completes transfers whose waiting time is over.
 [triggers]
 crons = ["41 * * * *"]

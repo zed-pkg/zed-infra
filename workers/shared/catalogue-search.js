@@ -99,10 +99,9 @@ export async function findOrgs(db, query, near, limit = MAX_ORGS) {
   const installable = new Set((await packagesAt(db, near ?? [])).map(({ org, project, name }) => `${org}/${project ? `${project}.` : ""}${name}`));
   const byName = new Map(close.results.map((row) => [row.slug, row]));
   const order = [...reasons.keys()].filter((org) => byName.has(org) && reasons.get(org).some((name) => installable.has(`${org}/${name}`)));
-  const found = fuse([named.results, order.map((org) => byName.get(org))], ({ slug }) => slug);
-  // A search for a name means that org, whatever is near it.
-  const exact = found.filter(({ slug }) => slug === wanted);
-  return [...exact, ...found.filter(({ slug }) => slug !== wanted)]
+  // By name first, as for packages: a search for a name means that org, whatever is near it.
+  const known = new Set(named.results.map(({ slug }) => slug));
+  return [...named.results, ...order.filter((org) => !known.has(org)).map((org) => byName.get(org))]
     .filter(({ slug }) => !isOtherRegistryName(slug))
     .slice(0, limit)
     .map((row) => ({

@@ -126,6 +126,7 @@ export function registryServer(env, principal) {
     { name: NAME },
     {
       ...PACKAGE.shape,
+      moved_to: text.optional().describe("The package's new name. New versions come out there, so recommend that one"),
       repository: text.optional(),
       repository_proven: z.boolean(),
       organization_verified: z.boolean(),

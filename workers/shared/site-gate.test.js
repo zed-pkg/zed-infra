@@ -13,6 +13,9 @@ test("website rejects before session, form and provider I/O", async () => {
     ["/cli/allow", "POST", "SENSITIVE_LIMIT"],
     ["/callback", "GET", "LOGIN_LIMIT"],
     ["/signup", "POST", "SIGNUP_LIMIT"],
+    ["/account/emails/confirm", "POST", "VERIFY_LIMIT"],
+    ["/keys", "POST", "SENSITIVE_LIMIT"],
+    ["/keys/end", "POST", "SENSITIVE_LIMIT"],
     ["/verify", "POST", "VERIFY_LIMIT"],
     ["/account/emails", "POST", "MAIL_LIMIT"],
   ]) {

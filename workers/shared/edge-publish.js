@@ -43,11 +43,13 @@ import { manifestProblem, readManifest } from "./artifact-manifest.js";
 import { findCircles, MAX_DEPENDENCIES, MAX_FOLLOWED, ownDependencies } from "./circular.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
+import { orgKeys, signatureProblem } from "./org-keys.js";
 import { refusalOf, scanArchive } from "./package-scan.js";
 import { isPackageCoordinate, packageName, splitPackageSegment } from "./package-segment.js";
 import { BUSY, withOrgLock } from "./org-lock.js";
 import { stillMayPublish } from "./org-transfers.js";
 import { countUpload, hasMembers, installableVersions, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
+import { movedTo } from "./package-moves.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { saveScan } from "./version-scans.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
@@ -361,7 +363,8 @@ function packageLevels(segment) {
  *
  * `checks` says what we looked at ourselves. The rest is the publisher's word:
  * nobody here compared the tag, commit or signatures with anything, except for
- * those in `checked`. They are of code that we fetched by that tag.
+ * those in `checked`: a signature was made with a key of the org, and the tag
+ * and commit are of code that we fetched by that tag.
  */
 export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, receivedAt, orgId, repoCheck = "none", checked = [], dependencies = {} }) {
   const extension = artifactExtension(meta.format);
@@ -399,8 +402,7 @@ export function buildVersionMetadata({ route, meta, sha256, size, cdnBase, recei
   // Also when there are none: a document without them is from before we kept them.
   metadata.dependencies = dependencies;
   if (Array.isArray(meta.mirrors) && meta.mirrors.length > 0) metadata.mirrors = meta.mirrors;
-  // Signatures are carried through untouched. The edge cannot add trust it
-  // does not have, but it must not drop trust the publisher established.
+  // Carried through untouched, also from an org without a registered key.
   if (Array.isArray(meta.signatures) && meta.signatures.length > 0) {
     metadata.signatures = meta.signatures;
   }
@@ -434,6 +436,10 @@ export async function r2VersionMetadata(env, route) {
  * Newest first by the time each version was received. A yank rewrites the
  * document, so the upload time alone would make an old version the newest. The package-level facts come from the newest
  * version, which is the most recent statement the publisher made about them.
+ *
+ * Throws when the database cannot be asked for the keys of the org. Without
+ * them `zed` would take a version that lost its signature. What a lockfile
+ * pins needs only `r2VersionMetadata`, which works without the database.
  */
 export async function r2PackageMetadata(env, route) {
   if (!env || !env.ARTIFACTS) return null;
@@ -497,6 +503,8 @@ export async function r2PackageMetadata(env, route) {
     checks: { repository: newest.checks?.repository ?? "none" },
   };
   if (typeof facts.description === "string") metadata.description = facts.description;
+  const keys = env.DB ? await orgKeys(env.DB, route.org) : [];
+  if (keys.length > 0) metadata.signing_keys = keys;
   return metadata;
 }
 
@@ -773,7 +781,16 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
   // Refused before anything is stored. Otherwise repeating an old version with
   // new bytes each time would fill the bucket with files nobody counts.
   const isNew = !(await env.ARTIFACTS.head(versionKey));
+  let isSigned = false;
   if (env.DB) {
+    const moved = isNew && (await refuseMoved(env, route));
+    if (moved) return moved;
+    // After `receivedAt`, so that whatever passes without a signature is older
+    // than the first key. `zed` counts on that.
+    const keys = isNew ? await orgKeys(env.DB, route.org) : [];
+    const unsigned = await signatureProblem(keys, route.org, packageLevels(route.name), meta);
+    if (unsigned) return refusal(unsigned.error, unsigned.detail);
+    isSigned = keys.some(({ state }) => state === "active");
     const upload = [env.DB, principal.userId, route.org, route.name, bytes.byteLength];
     const isLimited = isNew && !principal.operator;
     // Asked first, because looking at the repository uses up our quota there.
@@ -814,7 +831,7 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     receivedAt,
     orgId: record.orgId,
     repoCheck: record.repoCheck,
-    checked,
+    checked: isSigned ? [...checked, "signatures"] : checked,
     dependencies,
   });
 
@@ -839,6 +856,9 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
         body: { error: "not_an_org_member", detail: `${route.org} changed hands, or this token was revoked, during the upload` },
       };
     }
+    // It may have moved during the upload too. A move takes this lock alone.
+    const moved = env.DB && (await refuseMoved(env, route));
+    if (moved) return moved;
     // The claim. `If-None-Match: *` makes this one create-if-absent operation in
     // R2, so exactly one of any number of concurrent publishes establishes the
     // version. `put` answers null when the precondition fails.
@@ -877,6 +897,15 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
       version: route.version,
       sha256: digest,
     },
+  };
+}
+
+/** A package that moved takes no new versions under its old name. */
+async function refuseMoved(env, { org, name }) {
+  const to = await movedTo(env.DB, org, name);
+  return to && {
+    status: 409,
+    body: { error: "package_moved", detail: `${packageName(org, name)} has moved to ${to.name}. Publish new versions under that name` },
   };
 }
 

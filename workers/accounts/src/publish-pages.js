@@ -3,7 +3,7 @@
 import { NEW_PACKAGE_LIMITS, VERSION_LIMITS } from "../../shared/registry-db.js";
 import { orgName } from "../../shared/package-segment.js";
 import { CONTROL_FILE } from "../../shared/repo-control.js";
-import { escape, hidden, page } from "./pages.js";
+import { CREATE_ORG, escape, hidden, page } from "./pages.js";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -37,7 +37,7 @@ export const SOURCES = {
 
 export function publishPage(user, orgs, from, chosen) {
   if (orgs.length === 0) {
-    return page("Publish a package", '<p>Every package belongs to an organization. <a href="/orgs">Claim one first</a>.</p>', { user });
+    return page("Publish a package", '<p>Every package belongs to an organization. <a href="/orgs">Claim an org</a>.</p>', { user });
   }
   const org = orgs.some((one) => one.org === chosen) ? chosen : orgs[0].org;
   const tabs = Object.entries(SOURCES).map(([key, { title }]) =>
@@ -45,7 +45,8 @@ export function publishPage(user, orgs, from, chosen) {
   );
   return page(
     "Publish a package",
-    `<p>From: ${tabs.join(" · ")}</p>
+    `<p>${CREATE_ORG}</p>
+     <p>From: ${tabs.join(" · ")}</p>
      <form method="post" action="/publish" enctype="multipart/form-data">${hidden({ from })}
        ${SOURCES[from].fields}
        <h2>Package</h2>

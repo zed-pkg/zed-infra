@@ -1,79 +1,207 @@
 /**
- * The email addresses of an account: adding one with a code that we mail to it,
- * and choosing the main one, which takes a code from the authenticator app.
+ * Changes to how an account is reached: another address, another primary one,
+ * or a service with an address that the account does not have.
  * (shared/account-emails.js)
+ *
+ * Each takes a code from the inbox of the primary address, and the
+ * authenticator app or a passkey. An address that no service has verified takes
+ * a code from its own inbox too, and so does a new primary one. While we cannot
+ * send mail, the app or the passkey is all that we can ask for.
  */
 
-import { addEmail, EMAIL_CODE_SECONDS, hasEmail, newEmailCode, parseEmail, setPrimaryEmail } from "../../shared/account-emails.js";
-import { MAX_ACCOUNTS } from "../../shared/registry-db.js";
-import { appCodeProblem } from "./app-code.js";
+import {
+  checkEmailCodes, EMAIL_CODE_SECONDS, emailPerson, hasEmail, isHeld, mainEmail, newEmailCode, parseEmail, setPrimaryEmail, useEmailCodes,
+} from "../../shared/account-emails.js";
+import { newChallenge, passkeysOf, usePasskey } from "../../shared/passkeys.js";
+import { connectIdentity, connectProblem, endSignup, findSignup, keepChoice, keepSignup, releaseEmail } from "../../shared/registry-db.js";
+import { APP_CODE_FIELD, appCodeProblem } from "./app-code.js";
+import { answerIn, askFor, passkeyForm, siteOf } from "./passkeys.js";
 import { escape, hidden, page, problem, redirect } from "./pages.js";
+import { PASSKEY_SCRIPT } from "./passkey-script.js";
+import { providerName } from "./providers.js";
+import { limitText } from "./second-factor.js";
 
 /** Whether we can mail codes. It is the same sender as for domains. */
 export const canMail = (env) => Boolean(env.DOMAIN_MAIL_FROM && env.EMAIL);
 
-const stop = (user, reason, status = 400) => problem("The address was not added", reason, "/account#emails", user, status);
+const stop = (user, reason, status = 400) => problem("Nothing was changed", reason, "/account#emails", user, status);
 
-const codeForm = (user, email, { message, status = 200 } = {}) =>
-  page(
-    "Enter the code from the email",
-    `${message ? `<p class="notice" role="alert">${escape(message)}</p>` : ""}
-     <p>We sent six digits to <strong>${escape(email)}</strong>. They work for ${EMAIL_CODE_SECONDS / 60} minutes. Look in the spam folder too.</p>
-     <form method="post" action="/account/emails/code">${hidden({ email })}<label>Code from the email <input class="code" name="code" required autofocus
-       inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" title="Six digits"></label><button>Add this address</button></form>
-     <form method="post" action="/account/emails">${hidden({ email })}<button>Send another code</button></form>
+/** Why a sign-in cannot join this account, as a page. */
+export const notJoined = (user, refused, name) =>
+  refused.error === "disabled"
+    ? stop(user, "It belongs to an account that is disabled.", 403)
+    : page("You have reached a limit", `<p>${limitText(refused, name)} Nothing was changed. <a href="/account">Go back</a></p>`, { user, status: 409 });
+
+/**
+ * What the form asks for, or `{ answer }` when that cannot be. `purpose` names
+ * the change, `inboxes` are the addresses that get a code, `what` completes
+ * "wants to ...", and `apply` makes the change and returns a page when it is refused.
+ */
+async function changeIn({ env, user, form }) {
+  const db = env.DB;
+  const kind = form?.get("kind") ?? "add";
+  const current = await mainEmail(db, user.id);
+  const plan = (rest, more = []) => ({ ...rest, inboxes: canMail(env) ? [...new Set([current, ...more])].filter(Boolean) : [] });
+  if (kind === "service") {
+    const secret = form.get("secret") ?? "";
+    const kept = await findSignup(db, secret);
+    // Another person's sign-in, or one that was to be something else, does not do.
+    if (kept?.choice?.connect !== user.id) return { answer: stop(user, "It took too long. Start again.") };
+    const { person } = kept;
+    const name = providerName(person.provider);
+    return plan({
+      purpose: `service:${person.provider}:${person.subject}`,
+      what: `add a ${name} account`,
+      title: `Add ${name}`,
+      text: `<p>Whoever can use the ${escape(name)} account <strong>${escape(person.login)}</strong> can then open this account, after the code from your authenticator app.</p>`,
+      fields: { kind, secret },
+      apply: async () => {
+        if (!(await endSignup(db, secret))) return stop(user, "It was added already, or it took too long.");
+        const refused = await connectIdentity(db, user.id, person);
+        return refused && notJoined(user, refused, name);
+      },
+    });
+  }
+  const email = parseEmail(form?.get("email"));
+  if (!email) return { answer: stop(user, "That is not an email address that we can write to.") };
+  const has = await hasEmail(db, user.id, email);
+  if (kind === "primary") {
+    if (!has) return { answer: stop(user, "Choose one of the addresses of your account.") };
+    if (email === current) return { answer: stop(user, "It is your primary email already.") };
+    return plan(
+      {
+        purpose: `primary:${current}:${email}`,
+        what: `make ${email} its primary address`,
+        title: "Change your primary email",
+        text: `<p>It changes from <strong>${escape(current)}</strong> to <strong>${escape(email)}</strong>. From then on, changes take a code from the new one.</p>`,
+        fields: { kind, email },
+        apply: async () => ((await setPrimaryEmail(db, user.id, email)) ? null : stop(user, "Choose one of the addresses of your account.")),
+      },
+      [email],
+    );
+  }
+  if (has) return { answer: stop(user, "Your account has this address already.") };
+  const held = await isHeld(db, user.id, email);
+  if (!held && !canMail(env)) return { answer: stop(user, "We cannot send email yet.", 503) };
+  const person = await emailPerson(email);
+  // The address is the service here, so both limits are the same one.
+  const notAdded = ({ error }) => notJoined(user, error === "service_full" ? { error: "email_full", email } : { error, email }, "email");
+  const refused = await connectProblem(db, user.id, person);
+  if (refused) return { answer: notAdded(refused) };
+  return plan(
+    {
+      purpose: `add:${email}`,
+      what: `add the address ${email}`,
+      title: "Add an email address",
+      text: `<p>Whoever controls <strong>${escape(email)}</strong> can then choose this account, and needs the code from your authenticator app to open it.</p>`,
+      fields: { kind: "add", email },
+      apply: async () => {
+        if (held) return (await releaseEmail(db, user.id, email)) ? null : stop(user, "This address cannot be added now. Try again.", 409);
+        const full = await connectIdentity(db, user.id, person);
+        return full && notAdded(full);
+      },
+    },
+    held ? [] : [email],
+  );
+}
+
+/** The field for the code from the inbox at this place in `inboxes`. */
+const fieldOf = (index) => `mailed_${index}`;
+const codesIn = (form, inboxes) => inboxes.map((email, index) => [email, form?.get(fieldOf(index))]);
+
+async function askPage(env, user, change, { message, status = 200 } = {}) {
+  const passkeys = await passkeysOf(env.DB, user.id);
+  const mailed = change.inboxes.map(
+    (email, index) => `<label>Code from the inbox of ${escape(email)} <input class="code" name="${fieldOf(index)}" required inputmode="numeric"
+       autocomplete="off" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" title="Six digits"></label>`,
+  );
+  return page(
+    change.title,
+    `${message ? `<p class="notice" role="alert">${escape(message)}</p>` : ""}${change.text}
+     ${mailed.length ? `<p>We sent six digits to <strong>${change.inboxes.map(escape).join("</strong> and <strong>")}</strong>${mailed.length > 1 ? ", different ones to each" : ""}. They work for ${EMAIL_CODE_SECONDS / 60} minutes. Look in the spam folder too.</p>` : ""}
+     <form method="post" action="/account/emails/confirm">${hidden(change.fields)}${mailed.join("")}${APP_CODE_FIELD}<button>Confirm</button>
+       ${passkeys.length ? '<button name="with" value="passkey" formnovalidate>Use a passkey instead of the app</button>' : ""}</form>
+     ${mailed.length ? `<form method="post" action="/account/emails">${hidden(change.fields)}<button>Send new codes</button></form>` : ""}
      <p><a href="/account#emails">Cancel</a></p>`,
     { user, status },
   );
-
-/** Mail a code. Soon after a sign-in, because the address gives lasting access to this account. */
-export async function sendEmailCode({ env, form, user, recent }) {
-  if (!canMail(env)) return stop(user, "We cannot send email yet.", 503);
-  const email = parseEmail(form?.get("email"));
-  if (!email) return stop(user, "That is not an email address that we can write to.");
-  if (await hasEmail(env.DB, user.id, email)) return stop(user, "Your account has this address already.");
-  if (!(await recent())) return problem("Sign in again first", "This step needs a sign-in from the last 10 minutes.", "/login?to=account", user, 403);
-  const code = await newEmailCode(env.DB, user.id, email);
-  if (!code) return stop(user, "Enough messages were sent today. Try again tomorrow.", 429);
-  try {
-    await env.EMAIL.send({ to: email, from: { email: env.DOMAIN_MAIL_FROM, name: "zpkg" }, subject: "Your code for zpkg", text: message(env, code) });
-  } catch (error) {
-    console.error("email code failed", error.code ?? error);
-    return stop(user, `We could not send a message to ${email}.`, 502);
-  }
-  return codeForm(user, email);
 }
 
-/** It names nobody, because people choose their own names, and those could say anything. */
-const message = (env, code) => `Somebody who signed in at ${env.PUBLIC_URL} wants to add this email address to their account.
+const WRONG_MAIL = "A code from your email does not work. It may be mistyped, too old, or replaced by a newer one. After a few wrong tries you need new ones.";
+
+/** Mail the codes for a change, and ask for them. Only soon after a sign-in, because each message may bother somebody. */
+export async function startChange(context) {
+  const { env, user, recent } = context;
+  const change = await changeIn(context);
+  if (change.answer) return change.answer;
+  if (!(await recent())) return problem("Sign in again first", "This step needs a sign-in from the last 10 minutes.", "/login?to=account", user, 403);
+  return mailAndAsk(env, user, change);
+}
+
+async function mailAndAsk(env, user, change) {
+  for (const email of change.inboxes) {
+    const code = await newEmailCode(env.DB, user.id, email, change.purpose);
+    if (!code) return stop(user, "Enough messages were sent today. Try again tomorrow.", 429);
+    try {
+      await env.EMAIL.send({ to: email, from: { email: env.DOMAIN_MAIL_FROM, name: "zpkg" }, subject: "Your code for zpkg", text: message(env, change.what, code) });
+    } catch (error) {
+      console.error("email code failed", error.code ?? error);
+      return stop(user, `We could not send a message to ${email}.`, 502);
+    }
+  }
+  return askPage(env, user, change);
+}
+
+/** It does not name the account, because people choose their own names, and those could say anything. */
+const message = (env, what, code) => `Somebody who signed in at ${env.PUBLIC_URL} wants to ${what}.
 
 If that is you, this is the code:
 
 ${code}
 
-It works for ${EMAIL_CODE_SECONDS / 60} minutes, and only in the account that asked for it.
+It works for ${EMAIL_CODE_SECONDS / 60} minutes, and only for this change.
 
 If you do not know about this, do nothing and do not pass the code on. Nothing happens without it.
 `;
 
-export async function enterEmailCode({ env, form, user }) {
-  const email = parseEmail(form?.get("email"));
-  if (!email) return redirect("/account#emails");
-  const refused = await addEmail(env.DB, user.id, email, form.get("code"));
-  if (!refused) return redirect("/account#emails");
-  if (refused.error === "wrong_code") {
-    return codeForm(user, email, { message: "That code does not work. It may be mistyped, too old, or replaced by a newer one. After a few wrong tries you need a new one.", status: 400 });
-  }
-  if (refused.error === "disabled") return stop(user, "It belongs to an account that is disabled.", 403);
-  return stop(user, `${MAX_ACCOUNTS} accounts here use ${email} already, and one email address can have no more.`, 409);
+/** Ask for the passkey when the codes from the inboxes are right. They go along, because they are used only at the end. */
+async function passkeyPage(env, user, change, form) {
+  const passkeys = await passkeysOf(env.DB, user.id);
+  const fields = { ...change.fields, ...Object.fromEntries(codesIn(form, change.inboxes).map(([, code], index) => [fieldOf(index), code])) };
+  const options = askFor(env, await newChallenge(env.DB, `email:${change.purpose}`, user.id), passkeys.map(({ id }) => id));
+  return page(
+    change.title,
+    `${change.text}${passkeyForm("/account/emails/confirm", "Confirm with my passkey", options, fields)}<p><a href="/account#emails">Cancel</a></p>`,
+    { user, script: PASSKEY_SCRIPT },
+  );
 }
 
-export async function choosePrimary({ env, form, user }) {
-  const back = (reason, status = 400) => problem("Your primary email was not changed", reason, "/account#emails", user, status);
-  const email = parseEmail(form?.get("email"));
-  // Before the code, because each works only once.
-  if (!email || !(await hasEmail(env.DB, user.id, email))) return back("Choose one of the addresses of your account.");
-  const refused = await appCodeProblem(env, user, form.get("code"));
-  if (refused) return back(refused.reason, refused.status);
-  return (await setPrimaryEmail(env.DB, user.id, email)) ? redirect("/account#emails") : back("Choose one of the addresses of your account.");
+export async function confirmChange(context) {
+  const { env, user, form } = context;
+  const change = await changeIn(context);
+  if (change.answer) return change.answer;
+  const checked = await checkEmailCodes(env.DB, user.id, change.purpose, codesIn(form, change.inboxes));
+  if (!checked) return askPage(env, user, change, { message: WRONG_MAIL, status: 400 });
+  if (form.get("with") === "passkey") return passkeyPage(env, user, change, form);
+  const answer = answerIn(form);
+  if (answer) {
+    if (!(await usePasskey(env.DB, `email:${change.purpose}`, user.id, answer, siteOf(env)))) {
+      return askPage(env, user, change, { message: "Your passkey did not confirm it. Try again.", status: 400 });
+    }
+  } else {
+    const refused = await appCodeProblem(env, user, form.get("code"));
+    if (refused) return askPage(env, user, change, { message: refused.reason, status: refused.status });
+  }
+  // Last, so that a mistyped code from the app does not cost new messages.
+  if (!(await useEmailCodes(env.DB, checked))) return askPage(env, user, change, { message: WRONG_MAIL, status: 400 });
+  return (await change.apply()) ?? redirect("/account#emails");
+}
+
+/** A service that came back with an address which the account does not have. It is kept until the change is confirmed. */
+export async function askForService(env, user, person) {
+  const secret = await keepSignup(env.DB, person);
+  await keepChoice(env.DB, secret, { connect: user.id });
+  const form = new Map([["kind", "service"], ["secret", secret]]);
+  const change = await changeIn({ env, user, form });
+  return change.answer ?? mailAndAsk(env, user, change);
 }

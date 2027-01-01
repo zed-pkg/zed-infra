@@ -8,6 +8,7 @@
 
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { collisionKey, isDomainOrg, isOrg, reversed, splitPackageSegment, usernameKey } from "./package-segment.js";
+import { sourceHosts } from "./source-hosts.js";
 import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
@@ -83,11 +84,13 @@ export function verifiedEmails({ email, emailVerified, moreEmails = [] }) {
 
 /**
  * SQL for the ids of accounts that have one of these addresses: `emails` is a
- * JSON list, and `hashes` has the same ones for sign-ins from before 0011.
+ * JSON list, and `hashes` has the same ones for sign-ins from before 0011. An
+ * address that waits for its approval in an account does not count there.
  */
 const withEmail = (emails, hashes) =>
   `SELECT i.user_id FROM identity_emails e JOIN identities i ON i.provider = e.provider AND i.subject = e.subject
    WHERE e.email IN (SELECT value FROM json_each(${emails}))
+     AND NOT EXISTS (SELECT 1 FROM held_emails h WHERE h.user_id = i.user_id AND h.email = e.email)
    UNION SELECT user_id FROM identities WHERE email_sha256 IN (SELECT value FROM json_each(${hashes}))`;
 
 const hashesOf = async (emails) => JSON.stringify(await Promise.all(emails.map(sha256Text)));
@@ -144,12 +147,16 @@ const roomFor = async (person, userId, emails = verifiedEmails(person)) => {
   return [person.provider, person.subject, JSON.stringify(hashed), userId];
 };
 
+/** A new account needs an address that the service has verified. Accounts from before this rule stay as they are. */
+const lacksEmail = (person) => verifiedEmails(person).length === 0;
+
 /**
  * Why this sign-in cannot join one more account (`userId`, or a new one):
- * "service_full", "email_full" with that `email`, or null when it can. `emails`
- * are those to count.
+ * "service_full", "email_full" with that `email`, "no_verified_email" for a new
+ * one, or null when it can. `emails` are those to count.
  */
 export async function accountLimit(db, person, userId = null, emails = undefined) {
+  if (userId === null && lacksEmail(person)) return { error: "no_verified_email" };
   const row = await db
     .prepare(`SELECT ${SERVICE_IS_FULL} AS service, (${FULL_EMAILS} LIMIT 1) AS email`)
     .bind(...(await roomFor(person, userId, emails)))
@@ -170,14 +177,16 @@ async function isKnownEmail(db, { email, emailVerified }) {
  * permanent id, `login` the name to show, `account` the name it gives them
  * there if that can prove an org name, and `email` and `moreEmails` are
  * addresses. Returns `{ accounts }`, which is empty for somebody new, or
- * `{ error }`: "disabled" or "known_email". This alone signs nobody in: a code
+ * `{ error }`: "disabled", "known_email", or "no_verified_email" for somebody
+ * new who cannot have an account. This alone signs nobody in: a code
  * from their authenticator app is still to come.
  */
 export async function findPerson(db, person) {
   const { accounts, disabled } = await accountsFor(db, person);
   if (accounts.length > 0) return { accounts };
   if (disabled) return { error: "disabled" };
-  return (await isKnownEmail(db, person)) ? { error: "known_email" } : { accounts };
+  if (await isKnownEmail(db, person)) return { error: "known_email" };
+  return lacksEmail(person) ? { error: "no_verified_email" } : { accounts };
 }
 
 /**
@@ -197,14 +206,26 @@ export async function openAccount(db, person, userId, now = unixNow()) {
   return { userId };
 }
 
+/** True when the account has this sign-in, or one of its addresses. Then the sign-in can open it already. */
+export const opensAccount = async (db, person, userId) => (await accountsFor(db, person)).accounts.some(({ id }) => id === userId);
+
+/** Why `connectIdentity` would refuse, or null. */
+export async function connectProblem(db, userId, person) {
+  if ((await accountsFor(db, person)).disabled) return { error: "disabled" };
+  return accountLimit(db, person, userId);
+}
+
 /** A new account, also for somebody who has one already. `username` has passed `usernameRefusal`, and is checked again here. */
 export async function createAccount(db, person, username = null, now = unixNow()) {
   const { provider, subject, login } = person;
   const { accounts, disabled } = await accountsFor(db, person);
   if (disabled) return { error: "disabled" };
+  if (lacksEmail(person)) return { error: "no_verified_email" };
   const id = crypto.randomUUID();
   const key = username && usernameKey(username);
-  const [created] = await db.batch([
+  const [, created] = await db.batch([
+    // Other accounts with this sign-in do not get its new addresses by this.
+    await holdEmails(db, person, now),
     // Two clicks at the same time create one account, and two services at the same time keep to the limits.
     db
       .prepare(
@@ -279,32 +300,77 @@ export async function endSignup(db, secret) {
  */
 export async function connectIdentity(db, userId, person, now = unixNow()) {
   if ((await accountsFor(db, person)).disabled) return { error: "disabled" };
-  if (!(await addIdentity(db, userId, person, now))) return (await accountLimit(db, person, userId)) ?? { error: "service_full" };
+  if (!(await addIdentity(db, userId, person, now, undefined, true))) return (await accountLimit(db, person, userId)) ?? { error: "service_full" };
   await refresh(db, userId, person, now);
   return null;
 }
 
-/** False when the account does not have this sign-in, because there was no room for it. `emails` are those to count. */
-async function addIdentity(db, userId, person, now, emails) {
+/** Let an address count that waited for it. False when there is no room for it, or it does not wait. */
+export async function releaseEmail(db, userId, email, now = unixNow()) {
+  const [released] = await db.batch([
+    db
+      .prepare(`DELETE FROM held_emails WHERE user_id = ?4 AND email IN (SELECT value ->> 'email' FROM json_each(?3)) AND NOT EXISTS (${FULL_EMAILS}) AND ?1 IS ?2`)
+      .bind(...(await roomFor({ provider: null, subject: null }, userId, [email]))),
+    db
+      .prepare("INSERT INTO audit_log (at, actor, action, org, subject) SELECT ?1, ?2, 'user.email.approve', NULL, ?3 WHERE changes() = 1")
+      .bind(now, userId, `email:${await sha256Text(email)}`),
+  ]);
+  return released.meta.changes === 1;
+}
+
+/**
+ * Make the new addresses of this sign-in wait in the accounts that have it, and
+ * in `joining`, until somebody approves them there. This comes before anything
+ * else that a transaction writes, because "new" means that the account does not
+ * have the address. An account without any takes them at once: nobody could
+ * approve them.
+ */
+async function holdEmails(db, person, now, joining = null) {
+  return db
+    .prepare(
+      `WITH touched AS (SELECT user_id FROM identities WHERE provider = ?1 AND subject = ?2 AND email_sha256 IS NULL
+           UNION SELECT ?4 WHERE ?4 IS NOT NULL),
+         present AS (SELECT i.user_id, e.email, NULL AS hash FROM identities i JOIN identity_emails e ON e.provider = i.provider AND e.subject = i.subject
+             WHERE i.user_id IN (SELECT user_id FROM touched)
+           UNION SELECT user_id, NULL, email_sha256 FROM identities WHERE email_sha256 IS NOT NULL AND user_id IN (SELECT user_id FROM touched))
+       INSERT INTO held_emails (user_id, email, since) SELECT t.user_id, m.value ->> 'email', ?5 FROM touched t JOIN json_each(?3) m
+       WHERE EXISTS (SELECT 1 FROM present p WHERE p.user_id = t.user_id)
+         AND NOT EXISTS (SELECT 1 FROM present p WHERE p.user_id = t.user_id AND (p.email = m.value ->> 'email' OR p.hash = m.value ->> 'hash'))
+       ON CONFLICT DO NOTHING`,
+    )
+    .bind(...(await roomFor(person, joining)), now);
+}
+
+/** False when the account does not have this sign-in, because there was no room for it. `emails` are those to count, and `approved` says that all of its addresses may count there. */
+async function addIdentity(db, userId, person, now, emails, approved = false) {
   const { provider, subject, login } = person;
   const has = "EXISTS (SELECT 1 FROM identities WHERE provider = ?1 AND subject = ?2 AND user_id = ?3)";
-  const [, , found] = await db.batch([
+  const results = await db.batch([
+    await holdEmails(db, person, now, userId),
     db
       .prepare(`INSERT INTO identities (provider, subject, user_id, login, added_at) SELECT ?1, ?2, ?4, ?5, ?6 WHERE ${HAS_ROOM} ON CONFLICT DO NOTHING`)
       .bind(...(await roomFor(person, userId, emails)), login, now),
     db
       .prepare(`INSERT INTO audit_log (at, actor, action, org, subject) SELECT ?4, ?3, 'user.link', NULL, ?1 || ':' || ?2 WHERE ${has}`)
       .bind(provider, subject, userId, now),
-    db.prepare(`SELECT ${has} AS linked`).bind(provider, subject, userId),
+    ...(approved
+      ? [
+          db
+            .prepare(`DELETE FROM held_emails WHERE user_id = ?3 AND email IN (SELECT value FROM json_each(?4)) AND ${has}`)
+            .bind(provider, subject, userId, JSON.stringify(verifiedEmails(person))),
+        ]
+      : []),
     ...keepEmails(db, person),
+    db.prepare(`SELECT ${has} AS linked`).bind(provider, subject, userId),
   ]);
-  return Boolean(found.results[0].linked);
+  return Boolean(results.at(-1).results[0].linked);
 }
 
 /** Keep what this sign-in says: names, the addresses, and the account it proves. */
 async function refresh(db, userId, person, now) {
   const { provider, subject, login, account = null } = person;
   await db.batch([
+    await holdEmails(db, person, now),
     db.prepare("DELETE FROM account_proofs WHERE expires_at <= ?").bind(now),
     ...(account === null ? [] : [
       // Whoever had this name before has lost it, also when their proof is still fresh.
@@ -350,12 +416,14 @@ const keepEmails = (db, person) => [
 /**
  * How this person can sign in, each with its addresses. `emails` is empty when
  * the service has verified none, and for an old sign-in until the next one.
+ * Those with `held` wait for their approval.
  */
 export async function identitiesOf(db, userId) {
   const { results } = await db
     .prepare(
       `SELECT provider, login, added_at,
-         (SELECT json_group_array(json_object('email', email, 'main', is_main) ORDER BY is_main DESC, email) FROM identity_emails e
+         (SELECT json_group_array(json_object('email', email, 'main', is_main,
+             'held', EXISTS (SELECT 1 FROM held_emails h WHERE h.user_id = i.user_id AND h.email = e.email)) ORDER BY is_main DESC, email) FROM identity_emails e
           WHERE e.provider = i.provider AND e.subject = i.subject) AS emails
        FROM identities i WHERE user_id = ? ORDER BY added_at, rowid`,
     )
@@ -377,12 +445,13 @@ export async function describeAccounts(db, accounts, person) {
     .prepare(
       `SELECT DISTINCT i.user_id, m.value ->> 'email' AS email FROM identities i JOIN json_each(?1) m
        WHERE i.user_id IN (SELECT value FROM json_each(?2)) AND (i.email_sha256 = m.value ->> 'hash'
-         OR EXISTS (SELECT 1 FROM identity_emails e WHERE e.provider = i.provider AND e.subject = i.subject AND e.email = m.value ->> 'email'))`,
+         OR EXISTS (SELECT 1 FROM identity_emails e WHERE e.provider = i.provider AND e.subject = i.subject AND e.email = m.value ->> 'email')
+           AND NOT EXISTS (SELECT 1 FROM held_emails h WHERE h.user_id = i.user_id AND h.email = m.value ->> 'email'))`,
     )
     .bind(JSON.stringify(hashed), JSON.stringify(accounts.map(({ id }) => id)))
     .all();
   const has = (id, email) => results.some((row) => row.user_id === id && row.email === email);
-  // An account that this sign-in has opened before has all of its addresses.
+  // An account that this sign-in has opened before is theirs, also by an address that still waits there.
   return accounts.map((account) => ({ ...account, emails: mine.filter((email) => account.own || has(account.id, email)) }));
 }
 
@@ -763,10 +832,10 @@ export async function recordVersion(db, { org, name, version }, metadata, record
       .bind(org, name, version, received, record.userId ?? "operator"),
     db
       .prepare(
-        `UPDATE packages SET description = ?4, repo_url = ?5, updated_at = ?6
+        `UPDATE packages SET description = ?4, repo_url = ?5, updated_at = ?6, hosts = ?7
          WHERE org = ?1 AND name = ?2 AND ${isNew}`,
       )
-      .bind(org, name, version, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received),
+      .bind(org, name, version, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received, sourceHosts(metadata.package?.repo_url, metadata.mirrors).join(" ")),
     db
       .prepare(
         `INSERT INTO versions (org, name, version, sha256, size, org_id, repo_check, repo_id,
@@ -932,11 +1001,15 @@ export async function publicOrg(db, org, offset = 0) {
   return { ...found.results[0], packages: onePage(packages.results) };
 }
 
+/** SQL: 1 when package `p` has moved and a version can be installed under its new name. */
+export const MOVE_READY = `EXISTS (SELECT 1 FROM versions v
+  WHERE v.org = p.moved_to_org AND v.name = p.moved_to_name AND v.yanked = 0 AND v.removed_at IS NULL)`;
+
 /** What anybody may see of a package with its last 200 versions, or null when none can be installed. */
 export async function publicPackage(db, org, name) {
   if (isOtherRegistryName(org)) return null;
   const [found, versions] = await db.batch([
-    db.prepare("SELECT description, repo_url FROM packages WHERE org = ? AND name = ?").bind(org, name),
+    db.prepare(`SELECT p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready FROM packages p WHERE p.org = ? AND p.name = ?`).bind(org, name),
     db
       .prepare(
         `SELECT v.version, v.size, v.received_at FROM packages p JOIN versions v ON v.org = p.org AND v.name = p.name
@@ -962,7 +1035,9 @@ export async function packageOfUser(db, userId, org, name) {
   const [found, versions] = await db.batch([
     db
       .prepare(
-        `SELECT p.org, p.name, p.description, p.repo_url FROM packages p JOIN org_members m ON m.org = p.org
+        `SELECT p.org, p.name, p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready, m.role,
+           (SELECT id FROM package_moves WHERE org = p.org AND name = p.name AND ended_at IS NULL) AS move_id
+         FROM packages p JOIN org_members m ON m.org = p.org
          WHERE m.user_id = ? AND p.org = ? AND p.name = ?`,
       )
       .bind(userId, org, name),

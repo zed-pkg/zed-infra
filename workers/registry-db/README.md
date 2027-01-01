@@ -35,15 +35,31 @@ People sign in with GitHub, GitLab, Bitbucket, Atlassian, Google or Hugging Face
 
 `/login` finds the accounts that a sign-in may open: those it has opened before, and those with an address that the provider has verified for this person. GitHub and Bitbucket can name several addresses. `/choose` shows each with its picture, its name and those of its addresses that this person has just shown, and the person confirms one, also when there is only one. It shows nothing else, because no code was entered yet, and whoever controls one address must not learn the others. Without any, `/signup` shows who they are at that provider and asks for a username for the new account. Then `/verify` asks for a code ("Second step" below). Until that is done, `signups` keeps what the provider said and what the person chose, for ten minutes after each step.
 
+A new account needs an email address that the service has verified. Otherwise nothing is created, and the page suggests another service first; this one can be added under "Account" afterwards. Atlassian does not document that it verifies addresses, so count on that path there. Accounts from before this rule keep working.
+
 Somebody who signs up and has an account already may create another one. There are two limits, each counted by itself (`MAX_ACCOUNTS`): five accounts for one verified email address, whichever services it comes from, and five for one account at a service, such as one GitHub account, whichever addresses that has. They hold for creating an account and for adding a service under "Account". Somebody who opens an account by its address is stopped only by the second one, because the account exists already. Nobody loses an account that they have: when a service reports a new address, an address can get more than five, and then it creates no others. The publishing limits count all accounts that share a sign-in or an address together, so this gives nobody more room.
 
-`identity_emails` keeps the verified addresses as text, to show them under "Account". The primary one is the main address of the oldest sign-in, unless the person chose another. Before 0011 we kept only hashes: such a sign-in still finds its account, and its addresses appear after the next sign-in with it. An unverified address never leads to an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
+`identity_emails` keeps the verified addresses as text, to show them under "Account". The primary one is the main address of the oldest sign-in, unless the person chose another. Before 0011 we kept only hashes: such a sign-in still finds its account, and its addresses appear after the next sign-in with it. An unverified address never leads to an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account".
 
 Whoever controls an email address, also by buying an expired domain, can choose its accounts, but needs the code to get in. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one. If one of the accounts is switched off, the sign-in opens only accounts that it has opened before, and creates none.
 
-A person can add an address that none of their services has (`shared/account-emails.js`). We mail six digits to it, which work for ten minutes, five tries and only in the account that asked. Asking needs a sign-in from the last 10 minutes. We send at most 5 a day for one person, 3 to one address and 200 in all. The address becomes a row in `identities` with the provider `email`, so it counts like the verified address of a service and under the same limits, but it is no way to sign in by itself. Messages need `DOMAIN_MAIL_FROM` ("Domain codes" below); without it the page says that this is not available yet.
+#### Changing the addresses
 
-Choosing another primary address takes a code from the authenticator app. A recovery code does not do. `users.primary_email` holds the choice, which stops counting when the account no longer has that address.
+The inbox of the primary address decides who can reach an account, so that nobody adds a private address to a work account with a borrowed session (`shared/account-emails.js`, `accounts/src/emails.js`). Each change takes the authenticator app or a passkey, and codes from these inboxes:
+
+| Change | Primary address | New address |
+| --- | --- | --- |
+| Add an address | yes | yes |
+| Add a service whose addresses the account does not have | yes | no, the service has verified it |
+| Add an address that waits (below) | yes | no, the service has verified it |
+| Choose another primary address | yes | yes |
+
+- **Addresses that wait:** a service can have more addresses than the account, for example a GitHub account with the work address and a private one. The others go to `held_emails`. There they open nothing, count for no limit and cannot become the primary one, until the person adds them under "Account". A new account has all addresses of its first service at once, and so does an account that had none.
+- **Codes** have six digits and work for ten minutes, five tries, one change and one account. Asking takes a sign-in from the last 10 minutes. We send at most 10 a day for one person, 5 to one address and 200 in all. A recovery code does not do in place of the app.
+- **Without mail:** messages need `DOMAIN_MAIL_FROM` ("Domain codes" below). Until it is set, the app or the passkey is all that a change takes, and an address that no service has verified cannot be added.
+- An address that a person types becomes a row in `identities` with the provider `email`. It counts like the verified address of a service, but is no way to sign in by itself.
+- `users.primary_email` holds the choice. It stops counting when the account no longer has that address.
+- **Not solved yet:** somebody who has lost the inbox of the primary address cannot change it.
 
 ### Usernames
 
@@ -69,7 +85,7 @@ Every sign-in with a service takes six digits from an authenticator app, such as
 
 - **A passkey** replaces both the service and the code (`shared/passkeys.js`). The device keeps the key and checks a fingerprint, face or PIN before it signs; we insist on that. Adding one takes a code from the app, not a recovery code, and removing one a sign-in from the last 10 minutes. An account can have ten. Whoever signed in with one cannot replace the authenticator app or make recovery codes (`sessions.second_factor` is 2), because that would also open what takes the app, such as the primary email. Each signature is for a challenge that works once, for five minutes and for one purpose. Passkeys belong to the host in `PUBLIC_URL`: if that changes, nobody can use theirs any more.
 
-- **A program** such as `zed` gets a token that its person allows in the browser (`shared/cli-requests.js`, after RFC 8628). `POST /cli/start` names it and what it asks for: permissions, one organization or all, and up to 365 days. The person opens `/cli`, compares the code, and confirms with a passkey or a code from the app, because a session alone would let a stranger's link do it. One network can have ten requests open (`cli_requests.network_sha256`). The program asks `POST /cli/token` until then, and the token is made when it is fetched. A passkey always needs a person, so what runs on its own uses such a token.
+- **A program** such as `zed` gets a token that its person allows in the browser (`shared/cli-requests.js`, after RFC 8628). `POST /cli/start` names it and what it asks for: permissions, one organization or all, and up to 365 days. The person opens `/cli`, compares the code, and confirms with a passkey or a code from the app, because a session alone would let a stranger's link do it. One network can have ten requests open (`cli_requests.network_sha256`), and requests that are over are deleted every hour. The program asks `POST /cli/token` until then, and the token is made when it is fetched. A passkey always needs a person, so what runs on its own uses such a token.
 
 `authenticators.secret` is encrypted with the Worker secret `TOTP_KEY` (AES-GCM), so the database or a backup alone gives nobody a code.
 
@@ -119,6 +135,18 @@ There is an older way without a code, for a person who has signed in with GitHub
 Before you switch transfers on, `zed` has to warn people when a package they use comes from a new owner. It notes `owner_id` in the lockfile, but a release that compares it is still missing.
 
 The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. When orgs can have more than one owner, the co-owners need that notice after the transfer too.
+
+### Moving one package
+
+`shared/package-moves.js` gives a package another name, in the same org or in another one. The org is part of the name, and the name is in every archive, so the old versions cannot go along:
+
+- **The old name** keeps its versions, and they still install. It takes no new ones (409 `package_moved`), its page points to the new name, and the registry's listing says so in `moved_to`, such as `"@acme.net.http"`, once a version can be installed there. Withdrawing a version there still works.
+- **The new name** gets the next versions. It may be a package that exists already, but not one that has moved away itself.
+- **Nobody is moved without noticing.** A project gets code from the new org only after somebody writes the new name into it. So this does not wait for `TRANSFERS_ENABLED`, but `zed` does not show `moved_to` yet.
+
+Somebody who owns both orgs moves a package at once. Otherwise an owner of the new org has five days to approve, and then either side can stop it for seven days. An owner of the old org can open the old name again at any time. Starting and approving need a sign-in from the last 10 minutes, and one person can start five a day.
+
+The last step is one D1 transaction under the lock of the old org, as for a transfer. The accounts Worker runs it every hour for moves that are due. `packages.moved_to_org` and `moved_to_name` say where a package is now, and `package_moves` is the history. The listing is the one answer about a move that installers read, and it leaves `moved_to` out when D1 does not answer within half a second.
 
 ## Publishing
 
@@ -171,6 +199,14 @@ Every version carries `checks`. `checks.repository` is `proven` when the reposit
 
 A token may do only what was ticked when it was made: `upload`, `yank`, `claim` or `read`. Only the MCP server asks for `read`; installing and searching at the registry take no token.
 
+**Signatures.** An org can register the public keys it signs with (`org_keys`, `shared/org-keys.js`). As long as it has an active one, the registry refuses every upload without a good signature of an active key (`signature_required`, `invalid_signature`, 422), whatever the token, and also an upload from the website. So a stolen token is not enough. That is also why no token can change keys: an owner does it at `app.zpkg.net/keys?org=…`, at most 10 minutes after signing in with the second factor.
+
+- A retired key signs nothing new, and its older versions stay good. A revoked one was stolen: `zed` takes no version signed with it into a project any more. Neither can be undone, and no key is ever deleted.
+- When an org changes hands, its active keys are retired.
+- `GET /v1/orgs/{org}/keys` and `signing_keys` of a package show all keys. `zed` checks each version with them and keeps the key in the lockfile. Without the database a package answers 503, because `zed` could not tell that a signature is missing. Locked versions still install.
+- `enrolled_at` is rounded up, and the keys are read after `received_at` is set. So a version without a signature is always older than the first key, and `zed` refuses a newer one.
+- `shared/signed-versions-v1.json` has samples of the signed bytes. zed-cli has the same file.
+
 **Circular dependencies.** Packages that depend on each other compile and install, with a warning, but nobody can publish them: with exact versions, no one of them can be released or checked alone. `shared/circular.js` follows everything a new version depends on, through the versions an installer would take now. It refuses when it finds any circle, also one that the new version only leads to, and names up to ten of them. `zed publish` does the same before it uploads, and also looks at packages in local folders. What the registry cannot see:
 
 - The first package of a circle passes, because the others do not exist yet. The one that closes the circle is refused, so no circle can be complete.
@@ -202,7 +238,7 @@ To see what needs a look: `SELECT org, name, version, findings FROM version_scan
 
 The website, `/v1/search` at the registry and the MCP server find packages and orgs by what they do. Only `mcp` has the model and the index. The other two ask it through the entry point `finder`, which has no address. They get names back and look each up in D1, so a withdrawn version never appears. All of them together may ask 600 times a minute (`PUBLIC_LIMIT`). Above that, after 2.5 seconds, or when `mcp` is down, they show what matches the text.
 
-On the website the results follow what people type (`accounts/src/live-search.js`), and the meaning counts from three letters on. A search shows its best 100: a package with exactly this name, then names with the text in them, then descriptions, then what is similar. Without a search the list goes on when people scroll. Without the script, the form and a "More" link do the same.
+On the website the results follow what people type (`accounts/src/live-search.js`), and the meaning counts from three letters on. The script asks twice, with `by=text` for what matches the text, which is there in a moment, and then for everything. A search shows its best 100: a package with exactly this name, then names with the text in them, then descriptions, then what is similar. Without a search the list goes on when people scroll. Without the script, the form and a "More" link do the same.
 
 - **Packages:** `/packages` on the website and `/v1/search` list first what matches the text, in the order as before, and then what is near in meaning. In `/v1/search` those are only on the first page, and only as many as `limit` leaves room for.
 - **Orgs:** an org has no description of its own, so it is as near as its nearest package (`findOrgs` in `shared/catalogue-search.js`). There are no vectors of orgs. The website and the MCP server say which packages were the reason.
@@ -230,6 +266,23 @@ The operator token published these without a repository check. They have no `rec
 
 ```sh
 aws s3 ls s3://zed-pkg-artifacts/metadata/ --recursive --endpoint-url https://<account id>.r2.cloudflarestorage.com
+```
+
+## Logos of orgs and packages
+
+Owners upload a square PNG, JPEG or WebP on the page of their org or package (`accounts/src/icon-pages.js`). `shared/icon-image.js` checks it without decoding and keeps only the parts that make up the picture. It is stored in `icons` under its SHA-256 and served at `/icons/<sha256>`, which browsers keep for a day. The search and all lists show it.
+
+Without an upload, `accounts/src/logos.js` decides:
+
+- **An org** has the mark of zed. If an operator gave it a name from `reserved_orgs`, it has that company's logo from `accounts/public/brands/`. Those files come from `scripts/brand-logos.mjs`; look at each new one before you commit it. The logos are trademarks of their owners, so no other org may show them.
+- **A package** shows where its source and its mirrors are: GitHub, GitLab, Bitbucket, Codeberg, Gitea, SourceHut, SourceForge, Hugging Face, another Git host, or any set of these in one picture. `packages.hosts` holds the set, written with each version. It is NULL for packages from before, and then `repo_url` says it.
+
+To take a picture down everywhere, clear it and then delete it:
+
+```sql
+UPDATE orgs SET icon = NULL WHERE icon = '<sha256>';
+UPDATE packages SET icon = NULL WHERE icon = '<sha256>';
+DELETE FROM icons WHERE sha256 = '<sha256>';
 ```
 
 ## Backups

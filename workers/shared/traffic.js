@@ -11,9 +11,9 @@ export function routeBudget(method, path) {
   if (path === "/signup") return method === "POST" ? "SIGNUP_LIMIT" : "LOGIN_LIMIT";
   if (["/login", "/passkey", "/callback", "/choose", "/show", "/account/connect"].includes(path)) return "LOGIN_LIMIT";
   if (method !== "POST") return null;
-  if (["/verify", "/account/authenticator/check", "/account/emails/code", "/domains/code"].includes(path)) return "VERIFY_LIMIT";
-  if (["/account/emails", "/domains/mail"].includes(path)) return "MAIL_LIMIT";
-  if (["/account/recovery", "/account/authenticator", "/tokens", "/codes", "/cli/allow", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove"].includes(path)) return "SENSITIVE_LIMIT";
+  if (["/verify", "/account/authenticator/check", "/account/emails/confirm", "/verify/email", "/domains/code"].includes(path)) return "VERIFY_LIMIT";
+  if (["/account/emails", "/domains/mail", "/verify/email/send"].includes(path)) return "MAIL_LIMIT";
+  if (["/account/recovery", "/account/authenticator", "/tokens", "/keys", "/keys/end", "/codes", "/cli/allow", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove"].includes(path)) return "SENSITIVE_LIMIT";
   return null;
 }
 
