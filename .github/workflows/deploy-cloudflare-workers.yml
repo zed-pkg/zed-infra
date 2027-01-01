@@ -70,6 +70,16 @@ jobs:
             exit 1
           }
 
+      # Without this key nobody can sign in, so stop before anything changes.
+      - name: Require the key of the authenticator apps
+        env:
+          TOTP_KEY: ${{ secrets.ZPKG_TOTP_KEY }}
+        run: |
+          test "$(printf '%s' "${TOTP_KEY}" | base64 -d 2>/dev/null | wc -c)" -eq 32 || {
+            echo "ZPKG_TOTP_KEY must be 32 bytes in base64; see workers/registry-db/README.md" >&2
+            exit 1
+          }
+
       # Without install scripts and without what only the tests need.
       - name: Install the locked wrangler
         run: npm ci --omit=dev --ignore-scripts --prefix workers
@@ -164,6 +174,7 @@ jobs:
           ATLASSIAN_CLIENT_SECRET: ${{ secrets.ZPKG_ATLASSIAN_CLIENT_SECRET }}
           BITBUCKET_CLIENT_SECRET: ${{ secrets.ZPKG_BITBUCKET_CLIENT_SECRET }}
           HUGGINGFACE_CLIENT_SECRET: ${{ secrets.ZPKG_HUGGINGFACE_CLIENT_SECRET }}
+          TOTP_KEY: ${{ secrets.ZPKG_TOTP_KEY }}
         run: |
           node scripts/sync-worker-secrets.mjs zpkg-registry-proxy
           node scripts/sync-worker-secrets.mjs zpkg-accounts
