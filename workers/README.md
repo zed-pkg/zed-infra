@@ -137,7 +137,7 @@ bucket_name = "zed-pkg-mirror"
 # How many new files one address may add to the mirror.
 [[ratelimits]]
 name = "MIRROR_KEEP_LIMIT"
-namespace_id = "7306"
+namespace_id = "7313"
 simple = { limit = 1000, period = 60 }
 ```
 
