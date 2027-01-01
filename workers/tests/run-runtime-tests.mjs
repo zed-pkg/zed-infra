@@ -58,6 +58,7 @@ try {
       fileURLToPath(new URL("web-publish.test.mjs", here)),
       fileURLToPath(new URL("registry-backup.test.mjs", here)),
       fileURLToPath(new URL("public-fallback.test.mjs", here)),
+      fileURLToPath(new URL("mcp.test.mjs", here)),
     ],
     { stdio: "inherit", timeout: 120_000, killSignal: "SIGKILL" },
   );

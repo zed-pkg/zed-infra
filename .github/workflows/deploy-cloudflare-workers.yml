@@ -110,6 +110,8 @@ jobs:
           deploy_one registry-backup zpkg-registry-backup
           deploy_one org-proxy zpkg-org-proxy
           deploy_one cdn-proxy zpkg-cdn
+          # Last: it reads files from the CDN, and nothing depends on it.
+          deploy_one mcp zpkg-mcp
 
       # The Worker's secrets are made *equal* to what this repository declares,
       # not merely topped up. A sync that only writes cannot take access away:
@@ -156,6 +158,18 @@ jobs:
           grep -q 'Sign in with GitHub' "${site}.html"
           curl -sS --max-time 30 -o /dev/null -D "${site}.headers" https://auth.zpkg.net/
           tr -d '\r' < "${site}.headers" | grep -qix 'location: https://app.zpkg.net/'
+
+      - name: Verify that the MCP server asks for a token
+        run: |
+          set -euo pipefail
+          headers="${RUNNER_TEMP}/mcp.headers"
+          # A new hostname can need a few minutes for its certificate.
+          status="$(curl -sS --connect-timeout 5 --max-time 30 \
+            --retry 10 --retry-all-errors --retry-delay 15 --retry-max-time 240 \
+            -X POST -H 'content-type: application/json' --data '{}' \
+            -D "${headers}" -o /dev/null -w '%{http_code}' https://mcp.zpkg.net/mcp)"
+          tr -d '\r' < "${headers}" | grep -qix 'x-zed-edge: mcp.zpkg.net'
+          test "${status}" = 401
 
       - name: Verify the registry routes on api.zpkg.net and bounded organization login
         run: |

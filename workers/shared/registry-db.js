@@ -24,7 +24,7 @@ const WEEK = 7 * DAY;
 export const VERSION_LIMITS = [[5, HOUR], [100, WEEK]];
 export const NEW_PACKAGE_LIMITS = [[3, 20 * 60], [10, DAY], [20, WEEK]];
 export const MAX_DAILY_BYTES = 1024 ** 3;
-export const TOKEN_SCOPES = ["upload", "yank", "claim"];
+export const TOKEN_SCOPES = ["upload", "yank", "claim", "read"];
 
 /**
  * Names that would read as ours, as a toolchain library, as a package manager,

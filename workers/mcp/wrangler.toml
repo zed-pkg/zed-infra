@@ -1,0 +1,51 @@
+name = "zpkg-mcp"
+main = "src/index.js"
+compatibility_date = "2026-08-28"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+
+# mcp.zpkg.net: lets AI tools search the registry for somebody with an account.
+# It changes nothing: it is not bound to the bucket and not to the registry's
+# entry point for changes, and uses the database only to read and to note what
+# it has indexed.
+
+[vars]
+SITE_URL = "https://app.zpkg.net"
+
+# Finds packages that are not in the vector index yet.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zpkg-registry"
+database_id = "481f00a2-dcfc-4ab7-8e4f-aabde85e116d"
+migrations_dir = "../registry-db/migrations"
+
+# Made by hand, once: see ../registry-db/README.md. Deploying fails without it.
+[[vectorize]]
+binding = "VECTORS"
+index_name = "zpkg-packages"
+
+[ai]
+binding = "AI"
+
+# Published files, to read a package's README.
+[[services]]
+binding = "CDN"
+service = "zpkg-cdn"
+
+# How often one account may ask, with all its tokens together.
+[[ratelimits]]
+name = "ACCOUNT_LIMIT"
+namespace_id = "7303"
+simple = { limit = 60, period = 60 }
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
+[[routes]]
+pattern = "mcp.zpkg.net"
+custom_domain = true
