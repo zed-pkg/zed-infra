@@ -3114,6 +3114,93 @@ test("either person can stop a transfer from an old session", async () => {
   assert.match(await (await call("app", `${SITE}/transfers`, { headers: { cookie: owner } })).text(), /the other person declined/);
 });
 
+test("a package moves to another name on the website", async () => {
+  const mover = await signIn(910, "mover");
+  const other = await signIn(911, "other-mover");
+  const [token, otherToken] = [await tokenFor(mover), await tokenFor(other)];
+  for (const [who, org] of [[token, "mover"], [otherToken, "other-mover"]]) assert.equal((await claim(who, org)).status, 201);
+  for (const name of ["net.http", "net.two"]) assert.equal((await publish(token, "mover", name)).status, 201);
+  const get = async (path, cookie = "") => (await call("app", `${SITE}${path}`, { headers: { cookie } })).text();
+  const send = async (path, cookie, fields) => {
+    const response = await post(path, cookie, fields);
+    return [response.status, response.headers.get("location") ?? (await response.text())];
+  };
+  const listing = async (org, name) => (await call("registry", `${REGISTRY}/v1/packages/${org}/${name}`)).json();
+
+  // In one org, at once.
+  assert.match(await get("/packages/mover/net.http", mover), /\/moves\/new\?org=mover&#38;name=net\.http/);
+  assert.match(await get("/moves/new?org=mover&name=net.http", mover), /action="\/moves"/);
+  const fields = { org: "mover", name: "net.http", to: " @mover.net.web " };
+  assert.equal((await send("/moves", other, fields))[0], 403);
+  assert.match((await send("/moves", mover, { ...fields, to: "net web" }))[1], /whole new name/);
+  assert.equal((await listing("mover", "net.http")).moved_to, undefined);
+  const [status1, path1] = await send("/moves", mover, fields);
+  assert.equal(status1, 303, path1);
+  assert.match(await get(path1, mover), /moved to <code>@mover\.net\.web/);
+  assert.equal((await listing("mover", "net.http")).moved_to, undefined, "nothing can be installed there yet");
+  assert.match(await get("/packages/mover/net.http"), /has moved to <code>@mover\.net\.web<\/code>\. The first version there is not out yet/);
+  const late = await publish(token, "mover", "net.http", "1.0.1");
+  assert.equal(late.status, 409);
+  const refusal = await late.json();
+  assert.deepEqual([refusal.error, refusal.detail], ["package_moved", "@mover.net.http has moved to @mover.net.web. Publish new versions under that name"]);
+  assert.deepEqual(await status(publish(token, "mover", "net.http")), [409, "version_already_published"]);
+  assert.equal((await call("registry", `${REGISTRY}/v1/packages/mover/net.http/versions/1.0.0`)).status, 200, "it still installs");
+  const yank = await call("registry", `${REGISTRY}/v1/packages/mover/net.http/versions/1.0.0/yank`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: '{"yanked":false}' });
+  assert.equal(yank.status, 200, "an old version can still be withdrawn or restored");
+  assert.equal((await publish(token, "mover", "net.web", "1.0.1")).status, 201);
+  const moved = await listing("mover", "net.http");
+  assert.deepEqual([moved.moved_to, moved.versions], ["@mover.net.web", ["1.0.0"]]);
+  assert.match(await get("/packages/mover/net.http"), /has moved to <a href="\/packages\/mover\/net\.web"/);
+
+  // Without the database, the listing only says nothing about the move.
+  await db.prepare("ALTER TABLE packages RENAME COLUMN moved_to_org TO gone").run();
+  try {
+    const without = await listing("mover", "net.http");
+    assert.deepEqual([without.versions, without.moved_to], [["1.0.0"], undefined]);
+  } finally {
+    await db.prepare("ALTER TABLE packages RENAME COLUMN gone TO moved_to_org").run();
+  }
+
+  assert.equal((await send("/moves/reopen", other, { org: "mover", name: "net.http" }))[0], 403);
+  assert.equal((await send("/moves/reopen", mover, { org: "mover", name: "net.http" }))[0], 303);
+  // It moves during an upload.
+  duringUpload = () => db.prepare("UPDATE packages SET moved_to_org = 'mover', moved_to_name = 'net.web' WHERE org = 'mover' AND name = 'net.http'").run();
+  assert.deepEqual(await status(publish(token, "mover", "net.http", "1.0.2")), [409, "package_moved"]);
+  assert.equal((await call("registry", `${REGISTRY}/v1/packages/mover/net.http/versions/1.0.2`)).status, 404);
+
+  // To somebody else's org.
+  const [, path] = await send("/moves", mover, { org: "mover", name: "net.two", to: "@other-mover.net.two" });
+  const id = path.split("/").at(-1);
+  assert.match(await get("/", other), /wants to move <code>@mover\.net\.two/);
+  assert.match(await get(path, other), /action="\/moves\/approve"/);
+  assert.doesNotMatch(await get(path, mover), /action="\/moves\/approve"/);
+  await db.prepare("UPDATE sessions SET created_at = created_at - 601").run();
+  assert.equal((await send("/moves/approve", other, { id }))[0], 403, "an old session is not enough");
+  assert.equal((await send("/moves", mover, fields))[0], 403);
+  await db.prepare("UPDATE sessions SET created_at = created_at + 601").run();
+  assert.equal((await send("/moves/approve", other, { id }))[0], 303);
+  assert.match(await get("/packages/mover/net.two", mover), /about to move/);
+  assert.match(await get("/", mover), /moves to/);
+  await db.prepare("UPDATE package_moves SET finish_at = unixepoch() WHERE id = ?").bind(id).run();
+
+  const locks = await mf.getDurableObjectNamespace("ORG_LOCK", "registry");
+  const lock = (action) =>
+    locks.get(locks.idFromName("mover")).fetch("https://org-lock/", { method: "POST", body: JSON.stringify({ action, kind: "shared", id: "test" }) });
+  const schedule = async () =>
+    assert.equal((await (await mf.getWorker("accounts")).scheduled({ scheduledTime: new Date(), cron: "41 * * * *" })).outcome, "ok");
+  await lock("acquire");
+  await schedule();
+  const isMoved = async () => (await get("/packages/mover/net.two")).includes("has moved to");
+  assert.equal(await isMoved(), false, "not in the middle of a publish");
+  await lock("release");
+  await schedule();
+  assert.equal(await isMoved(), true);
+  assert.match(await get("/orgs/other-mover", other), /took over <code>net\.two from mover\/net\.two/);
+  assert.equal((await publish(otherToken, "other-mover", "net.two", "2.0.0")).status, 201);
+  assert.equal((await listing("mover", "net.two")).moved_to, "@other-mover.net.two");
+  assert.deepEqual(await status(publish(token, "other-mover", "net.two", "2.0.1")), [403, "not_an_org_member"]);
+});
+
 test("without the switch there are no transfers", async () => {
   const cookie = await signIn(895, "early");
   assert.equal((await claim(await tokenFor(cookie), "early")).status, 201);

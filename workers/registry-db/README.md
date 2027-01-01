@@ -22,6 +22,8 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts`, `mcp` 
    | Bitbucket | a workspace's settings, OAuth consumers; "private consumer" | Account: Email and Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
    | Hugging Face (sign-in only, proves no org name) | huggingface.co/settings/applications/new | `openid`, `profile`, `email` | `ZPKG_HUGGINGFACE_CLIENT_SECRET` |
 
+   Atlassian is switched off: its page refuses the sign-in with "This app requires access to a User identity site", although the app is account-level and shared. Nobody has signed in with it. To try again, put the id back into `accounts/wrangler.toml`.
+
 5. Make the key that encrypts the secrets of authenticator apps with `openssl rand -base64 32`, and put it into the repository secret `ZPKG_TOTP_KEY`. Keep a copy in a password manager, because GitHub and Cloudflare never show it again. With another key no code is right any more, and nobody can sign in. The deploy stops if it is missing.
 6. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
@@ -117,6 +119,18 @@ There is an older way without a code, for a person who has signed in with GitHub
 Before you switch transfers on, `zed` has to warn people when a package they use comes from a new owner. It notes `owner_id` in the lockfile, but a release that compares it is still missing.
 
 The pages are under `/transfers` on app.zpkg.net, and the accounts Worker finishes due transfers every hour. Both are off until `TRANSFERS_ENABLED` in `accounts/wrangler.toml` is `"true"`; setting it back holds transfers that are under way, and they get a new week when it is on again. Starting and approving need a sign-in from the last 10 minutes. Everybody concerned sees a notice on every page. When orgs can have more than one owner, the co-owners need that notice after the transfer too.
+
+### Moving one package
+
+`shared/package-moves.js` gives a package another name, in the same org or in another one. The org is part of the name, and the name is in every archive, so the old versions cannot go along:
+
+- **The old name** keeps its versions, and they still install. It takes no new ones (409 `package_moved`), its page points to the new name, and the registry's listing says so in `moved_to`, such as `"@acme.net.http"`, once a version can be installed there. Withdrawing a version there still works.
+- **The new name** gets the next versions. It may be a package that exists already, but not one that has moved away itself.
+- **Nobody is moved without noticing.** A project gets code from the new org only after somebody writes the new name into it. So this does not wait for `TRANSFERS_ENABLED`, but `zed` does not show `moved_to` yet.
+
+Somebody who owns both orgs moves a package at once. Otherwise an owner of the new org has five days to approve, and then either side can stop it for seven days. An owner of the old org can open the old name again at any time. Starting and approving need a sign-in from the last 10 minutes, and one person can start five a day.
+
+The last step is one D1 transaction under the lock of the old org, as for a transfer. The accounts Worker runs it every hour for moves that are due. `packages.moved_to_org` and `moved_to_name` say where a package is now, and `package_moves` is the history. The listing is the one answer about a move that installers read, and it leaves `moved_to` out when D1 does not answer within half a second.
 
 ## Publishing
 
