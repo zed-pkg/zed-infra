@@ -5,7 +5,7 @@
  * There are no passwords. People sign in with GitHub, GitLab, Google or
  * others, and a verified email address leads to all accounts that have it
  * (sign-in.js). Then a code from an authenticator app lets them in
- * (second-factor.js). To claim a name they show a domain and an account of that name
+ * (second-factor.js). A passkey does both at once (passkeys.js). To claim a name they show a domain and an account of that name
  * (domains.js, providers.js).
  *
  * This Worker cannot write packages. It asks the registry Worker, which
@@ -46,6 +46,7 @@ import {
   redirect,
   tokensPage,
 } from "./pages.js";
+import { dropPasskey, passkeyLogin, passkeySignIn, savePasskey, startPasskey } from "./passkeys.js";
 import { providersFor } from "./providers.js";
 import { mcpPage } from "./mcp-page.js";
 import * as open from "./public-pages.js";
@@ -113,6 +114,8 @@ const OPEN = {
   "POST /choose": withForm(chosen),
   "GET /verify": factor.verify,
   "POST /verify": withForm(factor.verified),
+  "GET /passkey": passkeyLogin,
+  "POST /passkey": withForm(passkeySignIn),
   "GET /callback": callback,
   "POST /logout": logout,
   "GET /packages": browse,
@@ -133,6 +136,9 @@ const SIGNED_IN = {
   "POST /account/emails": withForm(sendEmailCode),
   "POST /account/emails/code": withForm(enterEmailCode),
   "POST /account/emails/primary": withForm(choosePrimary),
+  "POST /account/passkeys": withForm(startPasskey),
+  "POST /account/passkeys/save": withForm(savePasskey),
+  "POST /account/passkeys/remove": withForm(dropPasskey),
   "GET /account/authenticator": withForm(factor.replacement),
   "POST /account/authenticator": withForm(factor.startReplacement),
   "POST /account/authenticator/check": withForm(factor.replaced),
