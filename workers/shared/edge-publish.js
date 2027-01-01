@@ -851,10 +851,7 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
 
   const refused = await underLock(env, route.org, async () => {
     if (env.DB && !principal.operator && !(await stillMayPublish(env.DB, principal, route.org, record.orgId))) {
-      return {
-        status: 403,
-        body: { error: "not_an_org_member", detail: `${route.org} changed hands, or this token was revoked, during the upload` },
-      };
+      return changedHands(route.org);
     }
     // It may have moved during the upload too. A move takes this lock alone.
     const moved = env.DB && (await refuseMoved(env, route));
@@ -867,9 +864,13 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
       httpMetadata: { contentType: "application/json" },
       onlyIf: new Headers({ "If-None-Match": "*" }),
     });
-    if (claimed === null) return alreadyPublished(env, route, versionKey, digest);
-    if (env.DB) await recordVersion(env.DB, route, versionMetadata, record);
-    return null;
+    // Whoever stored it a moment ago also records it.
+    if (claimed === null) return ALREADY_PUBLISHED;
+    if (!env.DB || (await recordVersion(env.DB, route, versionMetadata, record))) return null;
+    // This publish lost the lock while it waited for R2. The claim above shows
+    // that the document is its own, so nobody else's is deleted.
+    await env.ARTIFACTS.delete(versionKey);
+    return (await refuseMoved(env, route)) ?? changedHands(route.org);
   });
   if (refused) return refused;
 
@@ -899,6 +900,11 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     },
   };
 }
+
+const changedHands = (org) => ({
+  status: 403,
+  body: { error: "not_an_org_member", detail: `${org} changed hands, or this token was revoked, in the meantime` },
+});
 
 /** A package that moved takes no new versions under its old name. */
 async function refuseMoved(env, { org, name }) {
@@ -938,6 +944,14 @@ function overLimit({ limit, most, seconds, wait }) {
   };
 }
 
+const ALREADY_PUBLISHED = {
+  status: 409,
+  body: {
+    error: "version_already_published",
+    detail: "this version already exists and versions are immutable",
+  },
+};
+
 async function alreadyPublished(env, route, versionKey, digest) {
   // An earlier attempt may have claimed the version and then failed to
   // record it. Repeating the same publish repairs that.
@@ -945,16 +959,10 @@ async function alreadyPublished(env, route, versionKey, digest) {
     const object = await env.ARTIFACTS.get(versionKey);
     const existing = object && (await parseJsonObject(object));
     if (existing?.sha256 === digest) {
-      await recordVersion(env.DB, route, existing, { ...object.customMetadata, receivedAt: receivedTime(object) });
+      await recordVersion(env.DB, route, existing, { ...object.customMetadata, receivedAt: receivedTime(object) }, { isRepair: true });
     }
   }
-  return {
-    status: 409,
-    body: {
-      error: "version_already_published",
-      detail: "this version already exists and versions are immutable",
-    },
-  };
+  return ALREADY_PUBLISHED;
 }
 
 async function mirrorToGhcr({ env, route, bytes, digest }) {
@@ -991,6 +999,8 @@ export async function handleEdgeYank(request, env, route) {
 export const setYanked = (principal, env, route, yanked) => underLock(env, route.org, () => changeYanked(principal, env, route, yanked));
 
 async function changeYanked(principal, env, route, yanked) {
+  // Read before the permission, so that a handover after either one shows.
+  const holder = env.DB ? await orgId(env.DB, route.org) : null;
   const refusal = await refuseWrite(principal, env, route.org, "yank");
   if (refusal) return refusal;
   if (typeof yanked !== "boolean") {
@@ -1008,16 +1018,27 @@ async function changeYanked(principal, env, route, yanked) {
     const circular = await refuseCircles(env, route, metadata.dependencies ?? (await archivedDependencies(env, route, metadata)));
     if (circular) return circular;
   }
-  await env.ARTIFACTS.put(key, JSON.stringify({ ...metadata, yanked }), {
-    customMetadata: {
-      ...object.customMetadata,
-      receivedAt: receivedTime(object),
-      visibility: "public",
-      yanked: String(yanked),
-    },
-    httpMetadata: { contentType: "application/json" },
-  });
-  if (env.DB) await recordYank(env.DB, principal, route, yanked);
+  const kept = { ...object.customMetadata, receivedAt: receivedTime(object), visibility: "public" };
+  /** Only if nobody changed the document since. Null if somebody did. */
+  const replace = (etag, document, customMetadata) =>
+    env.ARTIFACTS.put(key, JSON.stringify(document), {
+      customMetadata,
+      httpMetadata: { contentType: "application/json" },
+      onlyIf: { etagMatches: etag },
+    });
+  const changed = await replace(object.etag, { ...metadata, yanked }, { ...kept, yanked: String(yanked) });
+  if (changed === null) {
+    return {
+      status: 503,
+      retryAfter: 30,
+      body: { error: "version_busy", detail: "somebody else changed this version at the same moment. Try again" },
+    };
+  }
+  if (env.DB && !(await recordYank(env.DB, principal, route, yanked, holder))) {
+    // The org changed hands while this had lost the lock, so put it back.
+    await replace(changed.etag, metadata, kept);
+    return changedHands(route.org);
+  }
   return {
     status: 200,
     body: { org: route.org, ...packageLevels(route.name), version: route.version, yanked },

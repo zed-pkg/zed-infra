@@ -817,36 +817,46 @@ export async function reachedLimit(db, userId, org, name, size, now = unixNow())
 /**
  * Record a version that R2 already holds. Safe to repeat. `record` is what R2
  * keeps beside the version; a version from before accounts has only its time.
+ *
+ * Returns whether the version is recorded now. It is not if the org changed
+ * hands or the package moved since `record` was made, which happens to a
+ * publish that lost its lock (org-lock.js). `orgs.id` is another one for each
+ * holder. `isRepair` is for a version that was stored in time: it skips this.
  */
-export async function recordVersion(db, { org, name, version }, metadata, record) {
+export async function recordVersion(db, { org, name, version }, metadata, record, { isRepair = false } = {}) {
   const received = Math.floor(Date.parse(record.receivedAt) / 1000);
-  const isNew = "NOT EXISTS (SELECT 1 FROM versions WHERE org = ?1 AND name = ?2 AND version = ?3)";
-  // The version row goes last, so the first two statements still see whether
-  // it is new. The batch is one transaction.
-  await db.batch([
+  const isRecorded = "EXISTS (SELECT 1 FROM versions WHERE org = ?1 AND name = ?2 AND version = ?3)";
+  const inTime = `(?4 OR (EXISTS (SELECT 1 FROM orgs WHERE slug = ?1 AND id IS ?5)
+    AND NOT EXISTS (SELECT 1 FROM packages WHERE org = ?1 AND name = ?2 AND moved_to_org IS NOT NULL)))`;
+  const first = [org, name, version, isRepair ? 1 : 0, record.orgId ?? null];
+  // The version row goes after the two others, so they still see whether it is
+  // new. The batch is one transaction.
+  const results = await db.batch([
     db
       .prepare(
         `INSERT INTO audit_log (at, actor, action, org, subject)
-         SELECT ?4, ?5, 'version.publish', ?1, ?2 || '@' || ?3 WHERE ${isNew}`,
+         SELECT ?6, ?7, 'version.publish', ?1, ?2 || '@' || ?3 WHERE NOT ${isRecorded} AND ${inTime}`,
       )
-      .bind(org, name, version, received, record.userId ?? "operator"),
+      .bind(...first, received, record.userId ?? "operator"),
     db
       .prepare(
-        `UPDATE packages SET description = ?4, repo_url = ?5, updated_at = ?6, hosts = ?7
-         WHERE org = ?1 AND name = ?2 AND ${isNew}`,
+        `UPDATE packages SET description = ?6, repo_url = ?7, updated_at = ?8, hosts = ?9
+         WHERE org = ?1 AND name = ?2 AND NOT ${isRecorded} AND ${inTime}`,
       )
-      .bind(org, name, version, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received, sourceHosts(metadata.package?.repo_url, metadata.mirrors).join(" ")),
+      .bind(...first, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received, sourceHosts(metadata.package?.repo_url, metadata.mirrors).join(" ")),
     db
       .prepare(
         `INSERT INTO versions (org, name, version, sha256, size, org_id, repo_check, repo_id,
            published_by, token_id, received_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+         SELECT ?1, ?2, ?3, ?6, ?7, ?5, ?8, ?9, ?10, ?11, ?12 WHERE ${inTime} ON CONFLICT DO NOTHING`,
       )
       .bind(
-        org, name, version, metadata.sha256, metadata.size, record.orgId ?? null, record.repoCheck ?? "none",
+        ...first, metadata.sha256, metadata.size, record.repoCheck ?? "none",
         record.repoId === undefined ? null : Number(record.repoId), record.userId ?? null, record.tokenId ?? null, received,
       ),
+    db.prepare(`SELECT ${isRecorded} AS recorded`).bind(org, name, version),
   ]);
+  return results.at(-1).results[0].recorded === 1;
 }
 
 /** For each `{ org, name }`, the versions that an installer may choose for a range. One query, however many. */
@@ -876,13 +886,18 @@ export async function isActiveUser(db, userId) {
   return (await db.prepare("SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL").bind(userId).first()) !== null;
 }
 
-export async function recordYank(db, principal, { org, name, version }, yanked, now = unixNow()) {
-  await db.batch([
+/** `holder` is the org's id when this person was let in. Returns false, and changes nothing, if it is another one now. */
+export async function recordYank(db, principal, { org, name, version }, yanked, holder, now = unixNow()) {
+  const sameHolder = "(SELECT id FROM orgs WHERE slug = ?1) IS ?2";
+  const results = await db.batch([
     db
-      .prepare("UPDATE versions SET yanked = ? WHERE org = ? AND name = ? AND version = ?")
-      .bind(yanked ? 1 : 0, org, name, version),
-    audit(db, now, principal.userId ?? "operator", yanked ? "version.yank" : "version.unyank", org, `${name}@${version}`),
+      .prepare(`UPDATE versions SET yanked = ?5 WHERE org = ?1 AND name = ?3 AND version = ?4 AND ${sameHolder}`)
+      .bind(org, holder, name, version, yanked ? 1 : 0),
+    db
+      .prepare(`INSERT INTO audit_log (at, actor, action, org, subject) SELECT ?3, ?4, ?5, ?1, ?6 WHERE ${sameHolder}`)
+      .bind(org, holder, now, principal.userId ?? "operator", yanked ? "version.yank" : "version.unyank", `${name}@${version}`),
   ]);
+  return results[1].meta.changes === 1;
 }
 
 /** Published versions after `after`, oldest first, without those taken down. `next` is null at the end. */
