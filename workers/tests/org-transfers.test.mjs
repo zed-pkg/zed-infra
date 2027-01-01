@@ -23,7 +23,7 @@ let bo;
 const run = (sql, ...values) => db.prepare(sql).bind(...values).run();
 const first = (sql, ...values) => db.prepare(sql).bind(...values).first();
 const user = async (subject, login, now = T0) =>
-  (await signIn(db, { provider: "github", subject: String(subject), login, account: login }, now)).userId;
+  (await signIn(db, { provider: "github", subject: String(subject), login, account: login }, { now })).userId;
 const claim = (person, name, now = T0) => claimOrg(db, person, name, async () => false, now);
 const outcome = async (id) => (await first("SELECT outcome FROM org_transfers WHERE id = ?", id)).outcome;
 const publishOne = (name) =>

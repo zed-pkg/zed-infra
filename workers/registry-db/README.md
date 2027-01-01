@@ -29,6 +29,8 @@ Each deploy applies new files in `migrations/`. A migration may only add, becaus
 
 People sign in with GitHub, GitLab, Google or Atlassian. `identities` holds the provider's permanent id, and that decides who somebody is from the second sign-in on.
 
+`/signup` creates an account, and `/login` only finds one. Somebody who signs in without an account goes to `/signup`, which shows who they are at that provider and asks whether to create it, without another trip to the provider. Until then `signups` keeps what the provider said, for ten minutes, with the address only as a hash. Somebody who signs up and has an account already is signed in.
+
 A new sign-in joins the account that has the same email address, if the provider says it has verified the address. We keep only the address's SHA-256, which hides it from view but not from somebody who guesses. An unverified address never joins an account, because anybody can type somebody else's. If such an address already has an account here, the sign-in is refused and the page explains how to add the provider under "Account". Atlassian does not document that it verifies addresses, so count on that path there.
 
 This trusts every provider: whoever controls the email address, also by buying an expired domain, can get into the account. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one.

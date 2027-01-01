@@ -44,7 +44,7 @@ import {
 import { providersFor } from "./providers.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
-import { account, callback, connect, login, logout, show, welcome } from "./sign-in.js";
+import { account, callback, connect, createAccount, login, logout, show, signup, welcome } from "./sign-in.js";
 import * as transfers from "./transfers.js";
 
 const MAX_FORM_BYTES = 4096;
@@ -97,7 +97,15 @@ function toSite(url, env) {
   return redirect(`${env.PUBLIC_URL}/`);
 }
 
-const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse };
+const OPEN = {
+  "GET /": home,
+  "GET /login": login,
+  "GET /signup": signup,
+  "POST /signup": createAccount,
+  "GET /callback": callback,
+  "POST /logout": logout,
+  "GET /packages": browse,
+};
 const SIGNED_IN = {
   "GET /orgs": orgs,
   "POST /orgs": claimOrg,

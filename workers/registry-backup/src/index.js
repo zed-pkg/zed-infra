@@ -4,7 +4,8 @@
  * A row is read before the rows it refers to. Nothing here is ever deleted
  * while something refers to it, so a copy taken during writes still has every
  * parent. `sessions` and `account_proofs` are left out, because people can sign
- * in again, and so is `uploads`, which only counts the last days.
+ * in again, and so are `uploads`, which only counts
+ * the last days, and `signups`, which last ten minutes.
  */
 export const TABLES = ["org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identities", "users"];
 

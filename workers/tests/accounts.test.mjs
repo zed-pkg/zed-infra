@@ -234,7 +234,9 @@ async function visit(started, cookie = "") {
 }
 
 async function signInWith(provider, to = "") {
-  const finished = await visit(await call("app", `${SITE}/login?with=${provider}${to}`));
+  let finished = await visit(await call("app", `${SITE}/login?with=${provider}${to}`));
+  // Somebody new agrees to an account.
+  if (finished.headers.get("location") === "/signup") finished = await post("/signup", cookieFrom(finished, "__Host-zpkg_signup"));
   return { status: finished.status, location: finished.headers.get("location"), cookie: cookieFrom(finished, "__Host-zpkg_session"), html: await finished.text() };
 }
 
@@ -696,6 +698,59 @@ test("the same verified address is one account, whichever service comes first", 
   claims.google = { ...claims.google, email: "new@x.test" };
   await signInWith("google");
   assert.equal(await userIds("g-560", "561", "562"), 1);
+});
+
+test("a sign-in without an account leads to the sign-up, and creates nothing before the person agrees", async () => {
+  const users = async () => (await db.prepare("SELECT count(*) AS n FROM users").first()).n;
+  const before = await users();
+  claims.google = { sub: "g-900", name: "Nia <b>", email: "nia@x.test", email_verified: true };
+  const arrive = async (path) => {
+    const finished = await visit(await call("app", `${SITE}${path}`));
+    return { at: finished.headers.get("location"), signup: cookieFrom(finished, "__Host-zpkg_signup"), session: cookieFrom(finished, "__Host-zpkg_session") };
+  };
+  const first = await arrive("/login?with=google&to=orgs");
+  assert.deepEqual([first.at, first.session], ["/signup", undefined]);
+  assert.equal(await users(), before);
+  const { html } = await view("/signup", first.signup);
+  assert.match(html, /Create your account/);
+  assert.match(html, /Google as <strong>Nia &#60;b&#62; \(Google\)/);
+  const kept = JSON.stringify((await db.prepare("SELECT * FROM signups").all()).results);
+  assert.ok(!/nia@x\.test/i.test(kept) && !kept.includes(first.signup.split("=")[1].split(".")[0]), "neither the address nor the secret is kept");
+  assert.match((await view("/signup?other=yes", first.signup)).html, /Sign up with Google/);
+
+  assert.equal((await post("/signup", first.signup, {}, "https://evil.example")).status, 403);
+  assert.equal((await post("/signup", "__Host-zpkg_signup=wrong.")).status, 400);
+  assert.equal(await users(), before);
+  const made = await post("/signup", first.signup);
+  assert.deepEqual([made.status, made.headers.get("location")], [303, "/orgs"], "it goes on to where the sign-in led");
+  assert.match((await view("/account", cookieFrom(made, "__Host-zpkg_session"))).html, /Nia &#60;b&#62; \(Google\)/);
+  assert.equal(await users(), before + 1);
+  assert.equal((await post("/signup", first.signup)).status, 400, "only once");
+
+  // From now on both ways only sign in.
+  for (const path of ["/login?with=google", "/signup?with=google"]) {
+    const again = await arrive(path);
+    assert.equal(again.at, "/");
+    assert.ok(again.session, path);
+  }
+  assert.equal(await users(), before + 1);
+});
+
+test("signing up with a service creates the account at once, and an old sign-up has expired", async () => {
+  const page = (await view("/signup")).html;
+  for (const name of ["GitHub", "GitLab", "Google", "Atlassian"]) assert.match(page, new RegExp(`Sign up with ${name}`));
+  assert.match((await view("/")).html, /Sign in with Google[^]*href="\/signup"/);
+  claims.google = { sub: "g-901", name: "Ola", email: "ola@x.test", email_verified: true };
+  const made = await visit(await call("app", `${SITE}/signup?with=google`));
+  assert.equal(made.headers.get("location"), "/");
+  assert.match((await view("/account", cookieFrom(made, "__Host-zpkg_session"))).html, /Ola \(Google\)/);
+
+  claims.google = { sub: "g-902", name: "Late", email: "late@x.test", email_verified: true };
+  const late = cookieFrom(await visit(await call("app", `${SITE}/login?with=google`)), "__Host-zpkg_signup");
+  await db.prepare("UPDATE signups SET expires_at = unixepoch() - 1").run();
+  assert.match((await view("/signup", late)).html, /Sign up for zpkg/);
+  assert.equal((await post("/signup", late)).status, 400);
+  assert.equal(await db.prepare("SELECT 1 FROM identities WHERE subject = 'g-902'").first(), null);
 });
 
 test("an address that the service has not verified joins no account", async () => {
