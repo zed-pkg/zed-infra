@@ -74,9 +74,19 @@ test("account, auth, malformed, and unknown routes fail closed before origin I/O
     "/v1/../secret",
     "/v1/%2e%2e/secret",
     "/v1/packages/acme/http-kit/extra",
+    "/v1/packages/com.gitlab.acme/net.http",
+    "/v1/packages/com.github.acme/net.http/versions/1.0.0",
+    "/v1/packages/com.acme/http",
   ]) {
     assert.equal(classifyRegistryRequest("GET", path).action, REGISTRY_ACTION.DENY_ROUTE, path);
     assert.equal(isRegistryOnlyPath(path), false, path);
+  }
+});
+
+test("a domain's packages have routes that can be read", () => {
+  for (const path of ["/v1/packages/com.acme/net.http", "/v1/packages/com.acme/net.http/versions/1.0.0"]) {
+    assert.equal(classifyRegistryRequest("GET", path).action, REGISTRY_ACTION.FALLBACK_READ, path);
+    assert.equal(parseRegistryPath(path).org, "com.acme");
   }
 });
 

@@ -222,6 +222,8 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
   },
 ]);
 
+const PACKAGE_ROUTES = new Set(["get_package", "version", "yank"]);
+
 function normalizePath(pathname) {
   if (typeof pathname !== "string" || pathname.length > 2048) return null;
   // Registry routes have canonical ASCII spellings. Refusing all percent
@@ -251,6 +253,10 @@ function matchRegistryRoute(pathname) {
   for (const spec of REGISTRY_ROUTE_SPECS) {
     const match = path.match(spec.pattern);
     if (!match) continue;
+    // The patterns take any org with dots. Some are nobody's, such as `com.gitlab.acme`.
+    if (PACKAGE_ROUTES.has(spec.name) && !isPackageRoute(match[1], match[2]) && !isPackageCoordinate(match[1], match[2])) {
+      return null;
+    }
     return { path, spec, match };
   }
   return null;
