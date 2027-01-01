@@ -1,8 +1,9 @@
 /** Handing an org to somebody else, on app.zpkg.net. The rules are in shared/org-transfers.js. */
 
 import { isOrg } from "../../shared/package-segment.js";
+import { BUSY, withOrgLock } from "../../shared/org-lock.js";
 import { approveTransfer, endTransfer, offerOf, startTransfer, transferFor, transfersOf } from "../../shared/org-transfers.js";
-import { githubPerson } from "./github.js";
+import { accountNamed, cleanUsername } from "../../shared/usernames.js";
 import { problem, redirect } from "./pages.js";
 import { confirmPage, namePage, transferPage, transfersPage } from "./transfer-pages.js";
 
@@ -17,6 +18,7 @@ const REFUSALS = {
   no_longer_offered: "The person who started this can no longer hand the organization on.",
   too_many_orgs: "You already hold as many organizations as one person may.",
   org_unproven: "First show that the name is yours.",
+  org_busy: "Somebody is publishing to this organization right now. Try again in a minute.",
 };
 
 const refused = (user, error, back, status = 409) => problem("Nothing was changed", REFUSALS[error], back, user, status);
@@ -42,25 +44,29 @@ export async function confirm({ env, form, user }) {
   const org = form?.get("org");
   const offer = isOrg(org) && (await offerOf(env.DB, user.id, org));
   if (!offer) return refused(user, "not_an_owner", "/orgs", 403);
-  const person = await githubPerson(env, String(form.get("login") ?? "").trim().replace(/^@/, ""));
+  const person = await accountNamed(env.DB, cleanUsername(form.get("username")));
   return person ? confirmPage(user, offer, person) : unknownPerson(user, org);
 }
 
-/** Step 3. The name is looked up again, in case it has gone to another account since step 2. */
+/** Step 3. A username never goes to another account, so this is the one from step 2. */
 export async function start({ env, form, user, recent }) {
   if (!(await recent())) return signInAgain(user);
   const org = form?.get("org");
   if (!isOrg(org)) return refused(user, "not_an_owner", "/orgs", 403);
-  const person = await githubPerson(env, form.get("login") ?? "");
-  if (!person || String(person.id) !== form.get("id")) return unknownPerson(user, org);
-  const result = await startTransfer(env.DB, user.id, org, { provider: "github", subject: String(person.id), login: person.login });
+  const person = await accountNamed(env.DB, cleanUsername(form.get("username")));
+  if (!person) return unknownPerson(user, org);
+  const result = await startTransfer(env.DB, user.id, org, { provider: "zpkg", subject: person.id, login: person.username });
   return result.error ? refused(user, result.error, `/orgs/${org}`) : redirect(`/transfers/${result.id}`);
 }
 
 export async function approve({ env, form, user, recent }) {
   if (!(await recent())) return signInAgain(user);
   const id = String(form?.get("id") ?? "");
-  const result = await approveTransfer(env.DB, user.id, id);
+  const transfer = await transferFor(env.DB, user.id, id);
+  if (!transfer) return refused(user, "no_such_transfer", "/transfers");
+  // An org without versions changes hands here and now.
+  const result = await withOrgLock(env, transfer.org, "exclusive", () => approveTransfer(env.DB, user.id, id));
+  if (result === BUSY) return refused(user, "org_busy", `/transfers/${id}`, 503);
   return result.error ? refused(user, result.error, "/transfers") : redirect(`/transfers/${id}`);
 }
 
@@ -71,7 +77,7 @@ export async function end({ env, form, user }) {
 }
 
 const unknownPerson = (user, org) =>
-  problem("Nobody was found", "GitHub knows no person with that name now. An organization cannot receive a transfer; name one of its owners.", `/transfers/new?org=${org}`, user);
+  problem("Nobody was found", "No account here has that username. The other person sees theirs under \"Account\".", `/transfers/new?org=${org}`, user);
 
 const signInAgain = (user) =>
   problem("Sign in again first", "This step needs a sign-in from the last 10 minutes.", "/login?to=transfers", user, 403);

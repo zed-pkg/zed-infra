@@ -117,7 +117,7 @@ test("a zip is read too, and what is not looked at is said", async () => {
   assert.equal((await scan(["a.js", code])).complete, true);
   const broken = zip("pkg/a.js", code);
   broken.set(deflateRawSync("other").subarray(0, 4).fill(0xff), 30 + "pkg/a.js".length);
-  assert.deepEqual(await scanArchive(broken, ROUTE), { problem: null, level: "none", findings: [], complete: false }, "still no reason to refuse it");
+  assert.deepEqual(await scanArchive(broken, ROUTE), { problem: null, dependencies: {}, level: "none", findings: [], complete: false }, "still no reason to refuse it");
   const notAnArchive = await scanArchive(new Uint8Array([1, 2, 3]), ROUTE);
   assert.ok(notAnArchive.problem);
   assert.equal(notAnArchive.complete, false);

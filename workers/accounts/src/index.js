@@ -5,7 +5,7 @@
  * There are no passwords. People sign in with GitHub, GitLab, Google or
  * others, and a verified email address leads to all accounts that have it
  * (sign-in.js). Then a code from an authenticator app lets them in
- * (second-factor.js). To claim a name they show a domain and an account of that name
+ * (second-factor.js). A passkey does both at once (passkeys.js). To claim a name they show a domain and an account of that name
  * (domains.js, providers.js).
  *
  * This Worker cannot write packages. It asks the registry Worker, which
@@ -25,11 +25,14 @@ import {
   packagesOfUser,
   revokeToken,
   sessionUser,
+  WITH_CODE,
 } from "../../shared/registry-db.js";
 import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { isOperator } from "../../shared/org-codes.js";
+import { withOrgLock } from "../../shared/org-lock.js";
+import * as cli from "./cli.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
 import { checkCode, checkRecord, sendCode, showRecord } from "./domains.js";
@@ -47,6 +50,7 @@ import {
   redirect,
   tokensPage,
 } from "./pages.js";
+import { dropPasskey, passkeyLogin, passkeySignIn, savePasskey, startPasskey } from "./passkeys.js";
 import { providersFor } from "./providers.js";
 import { mcpPage } from "./mcp-page.js";
 import { showFiles } from "./package-files.js";
@@ -70,6 +74,8 @@ export default {
     if (url.origin !== env.PUBLIC_URL) return toSite(url, env);
     const route = findRoute(request.method, url.pathname);
     if (!route) return page("Not found", "<p>There is nothing here.</p>", { status: 404 });
+    // A program has no cookies, and these look at none.
+    if (route.program) return answerProgram(route, request, env);
     // Browsers send Origin on every form post, so this stops another site
     // from posting with the visitor's cookie.
     if (request.method === "POST" && request.headers.get("origin") !== env.PUBLIC_URL) {
@@ -89,7 +95,8 @@ export default {
 
   async scheduled(event, env) {
     if (!transfersOn(env)) return holdTransfers(env.DB);
-    console.log(`${await finishTransfers(env.DB)} orgs changed hands`);
+    const locked = (org, work) => withOrgLock(env, org, "exclusive", work);
+    console.log(`${await finishTransfers(env.DB, locked)} orgs changed hands`);
   },
 };
 
@@ -106,6 +113,16 @@ function toSite(url, env) {
   return redirect(`${env.PUBLIC_URL}/`);
 }
 
+async function answerProgram({ handler }, request, env) {
+  try {
+    return await handler({ request, env });
+  } catch (error) {
+    console.error("accounts request failed", error);
+    return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
+  }
+}
+
+const PROGRAMS = { "POST /cli/start": cli.start, "POST /cli/token": cli.token };
 const OPEN = {
   "GET /": home,
   "GET /login": login,
@@ -115,6 +132,9 @@ const OPEN = {
   "POST /choose": withForm(chosen),
   "GET /verify": factor.verify,
   "POST /verify": withForm(factor.verified),
+  "GET /passkey": passkeyLogin,
+  "POST /passkey": withForm(passkeySignIn),
+  "GET /cli": cli.show,
   "GET /callback": callback,
   "POST /logout": logout,
   "GET /packages": browse,
@@ -137,6 +157,11 @@ const SIGNED_IN = {
   "POST /account/emails": withForm(sendEmailCode),
   "POST /account/emails/code": withForm(enterEmailCode),
   "POST /account/emails/primary": withForm(choosePrimary),
+  "POST /cli/allow": withForm(cli.allow),
+  "POST /cli/refuse": withForm(cli.refuse),
+  "POST /account/passkeys": withForm(startPasskey),
+  "POST /account/passkeys/save": withForm(savePasskey),
+  "POST /account/passkeys/remove": withForm(dropPasskey),
   "GET /account/authenticator": withForm(factor.replacement),
   "POST /account/authenticator": withForm(factor.startReplacement),
   "POST /account/authenticator/check": withForm(factor.replaced),
@@ -163,18 +188,20 @@ const TRANSFERS = {
 
 const transferRoute = (handler, params) => ({ signedIn: true, transfers: true, params, handler: withForm(handler) });
 
-/** Gives a handler the posted form, and a way to ask whether the person signed in just now. */
+/** Gives a handler the posted form, and ways to ask whether the person signed in just now, at all or with a code. */
 function withForm(handler) {
   return async (context) =>
     handler({
       ...context,
       form: context.request.method === "POST" ? await readForm(context.request) : null,
       recent: () => signedInWithin(context.env.DB, readCookie(context.request, SESSION_COOKIE), RECENT_SECONDS),
+      recentCode: () => signedInWithin(context.env.DB, readCookie(context.request, SESSION_COOKIE), RECENT_SECONDS, WITH_CODE),
     });
 }
 
 function findRoute(method, pathname) {
   const key = `${method} ${pathname}`;
+  if (Object.hasOwn(PROGRAMS, key)) return { handler: PROGRAMS[key], program: true };
   if (Object.hasOwn(OPEN, key)) return { handler: OPEN[key], signedIn: false };
   if (Object.hasOwn(SIGNED_IN, key)) return { handler: SIGNED_IN[key], signedIn: true };
   if (Object.hasOwn(TRANSFERS, key)) return transferRoute(TRANSFERS[key]);
