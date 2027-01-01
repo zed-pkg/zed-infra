@@ -8,6 +8,7 @@
 import { findOrgs, nearInMeaning, packagesAt } from "../../shared/catalogue-search.js";
 import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
 import { overReadLimit } from "../../shared/read-limit.js";
+import { filesHref } from "./package-files.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { scanSection } from "./scan-section.js";
@@ -22,7 +23,7 @@ const searchForm = (path, label, hint, query) =>
   `<form method="get" action="${path}"><input type="search" name="q" size="32" aria-label="${label}" placeholder="${hint}" maxlength="${MAX_QUERY_LENGTH}" value="${escape(query)}"> <button>Search</button></form>`;
 
 /** Runs `show` unless this address has asked too often. */
-const limited = (show) => async (context) =>
+export const limited = (show) => async (context) =>
   (await overReadLimit(context.request, context.env))
     ? problem("Too many requests", "Try again in a minute.", "/packages", context.user, 429)
     : show(context);
@@ -98,7 +99,7 @@ export const showPackage = limited(async ({ env, user, params: { org, name } }) 
   const found = isPackageCoordinate(org, name) ? await publicPackage(env.DB, org, name) : null;
   if (!found) return notFound(user);
   const rows = found.versions.map(
-    (row) => `<tr><td><code>${escape(row.version)}</code></td><td>${day(row.received_at)}</td><td>${size(row.size)}</td></tr>`,
+    (row) => `<tr><td><code>${escape(row.version)}</code> <a href="${filesHref(org, name, row.version)}">Files</a></td><td>${day(row.received_at)}</td><td>${size(row.size)}</td></tr>`,
   );
   const { version } = found.versions[0];
   return page(
