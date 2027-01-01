@@ -67,8 +67,8 @@ export function signInPage(providers, to) {
   );
   return page(
     "Sign in to zpkg",
-    `<p>An account lets you claim an organization, publish packages and manage them here.
-       Installing public packages needs no account.</p>
+    `<p>You need an account to publish packages, claim an organization and manage them here.
+       Only installing public packages works without one.</p>
      <p class="buttons">${buttons.join(" ")}</p>
      <p class="note">It does not matter which one you choose: the same email address is the same account. We read only your name,
        your id there and your email address. We keep the address only as a hash, to recognize you.</p>`,

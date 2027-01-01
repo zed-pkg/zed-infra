@@ -1010,15 +1010,100 @@ test("a refused version leaves no file behind", async () => {
   assert.equal(await files(), before);
 });
 
-test("one account cannot publish without end", async () => {
+/** As if everything this person has published had happened so much earlier. */
+async function earlier(login, seconds) {
+  const who = `(SELECT id FROM users WHERE login = '${login}')`;
+  await db.prepare(`UPDATE uploads SET at = at - ${seconds} WHERE user_id = ${who}`).run();
+  await db.prepare(`UPDATE packages SET created_at = created_at - ${seconds} WHERE created_by = ${who}`).run();
+}
+const refused = async (promise) => {
+  const response = await promise;
+  const { error, detail } = await response.json();
+  return [response.status, error, detail.split(". ")[0], Number(response.headers.get("retry-after"))];
+};
+const near = (actual, expected) => assert.ok(actual <= expected && actual > expected - 60, `${actual} is not just below ${expected}`);
+
+test("one account publishes 5 versions an hour and 100 a week", async () => {
   const token = await tokenFor(await signIn(14, "kim"));
   await claim(token, "kim-co");
-  assert.equal((await publish(token, "kim-co", "p.a", "1.0.0")).status, 201);
-  const mine = "WHERE org = 'kim-co'";
-  await db.prepare(`UPDATE versions SET size = ${1024 ** 3} ${mine}`).run();
-  assert.deepEqual(await status(publish(token, "kim-co", "p.a", "1.0.1")), [429, "daily_limit"]);
-  await db.prepare(`UPDATE versions SET received_at = received_at - 86401 ${mine}`).run();
-  assert.equal((await publish(token, "kim-co", "p.a", "1.0.1")).status, 201);
+  for (let n = 1; n <= 5; n += 1) assert.equal((await publish(token, "kim-co", "p.a", `1.0.${n}`)).status, 201);
+  const [code, error, detail, wait] = await refused(publish(token, "kim-co", "p.a", "1.0.6"));
+  assert.deepEqual([code, error, detail], [429, "version_limit", "one account may publish 5 versions in 1 hour"]);
+  near(wait, 3600);
+  assert.deepEqual(await status(publish(token, "kim-co", "p.a", "1.0.1")), [409, "version_already_published"], "nothing new, so no limit");
+  assert.deepEqual(await status(publish(token, "kim-co", "p.new")), [429, "version_limit"]);
+  assert.equal(await db.prepare("SELECT 1 FROM packages WHERE name = 'p.new'").first(), null, "a refused upload reserves no name");
+
+  const other = await tokenFor(await signIn(15, "lou"));
+  await claim(other, "lou-co");
+  assert.equal((await publish(other, "lou-co", "p.a")).status, 201, "another account has its own limit");
+
+  await earlier("kim", 3601);
+  assert.equal((await publish(token, "kim-co", "p.a", "1.0.6")).status, 201);
+  await earlier("kim", 3601);
+  await db.prepare(
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 94)
+     INSERT INTO uploads (id, user_id, at, size) SELECT 'kim-' || i, u.id, unixepoch() - 86400, 1 FROM n, users u WHERE u.login = 'kim'`,
+  ).run();
+  const [, , week, days] = await refused(publish(token, "kim-co", "p.a", "1.0.7"));
+  assert.equal(week, "one account may publish 100 versions in 7 days");
+  near(days, 6 * 86400);
+  await earlier("kim", 7 * 86400);
+  assert.equal((await publish(token, "kim-co", "p.a", "1.0.7")).status, 201);
+  const { left } = await db.prepare("SELECT count(*) AS left FROM uploads JOIN users u ON u.id = user_id WHERE u.login = 'kim'").first();
+  assert.equal(left, 1, "what no longer counts is deleted");
+});
+
+test("one account publishes 3 new packages in 20 minutes, 10 a day and 20 a week", async () => {
+  const token = await tokenFor(await signIn(16, "max"));
+  await claim(token, "max-co");
+  let made = 0;
+  const fresh = () => publish(token, "max-co", `p.n${(made += 1)}`);
+  const limit = async (expected, seconds) => {
+    const [code, error, detail, wait] = await refused(fresh());
+    assert.deepEqual([code, error, detail], [429, "package_limit", `one account may publish ${expected}`]);
+    near(wait, seconds);
+  };
+  for (let n = 0; n < 3; n += 1) assert.equal((await fresh()).status, 201);
+  await limit("3 new packages in 20 minutes", 1200);
+  assert.equal((await publish(token, "max-co", "p.n1", "1.1.0")).status, 201, "a package that exists can still get a version");
+
+  for (let n = 3; n < 10; n += 1) {
+    await earlier("max", 3601);
+    assert.equal((await fresh()).status, 201);
+  }
+  await earlier("max", 3601);
+  await limit("10 new packages in 1 day", 86400 - 8 * 3601);
+  for (let n = 10; n < 20; n += 1) {
+    await earlier("max", n === 10 ? 86400 : 3601);
+    assert.equal((await fresh()).status, 201);
+  }
+  await earlier("max", 86400);
+  assert.match((await refused(fresh()))[2], /20 new packages in 7 days/);
+});
+
+test("uploads at the same time cannot pass the limits together", async () => {
+  const token = await tokenFor(await signIn(17, "ned"));
+  await claim(token, "ned-co");
+  const all = async (uploads) => (await Promise.all(uploads)).map((response) => response.status).sort();
+  const packages = await all(Array.from({ length: 8 }, (_, n) => publish(token, "ned-co", `p.n${n}`)));
+  assert.deepEqual(packages, [201, 201, 201, 429, 429, 429, 429, 429]);
+  const { name } = await db.prepare("SELECT name FROM packages WHERE org = 'ned-co' LIMIT 1").first();
+  const versions = await all(Array.from({ length: 8 }, (_, n) => publish(token, "ned-co", name, `2.0.${n}`)));
+  assert.deepEqual(versions, [201, 201, 429, 429, 429, 429, 429, 429]);
+});
+
+test("one account publishes 1 GiB a day, and the operator has no limit", async () => {
+  const token = await tokenFor(await signIn(18, "oda"));
+  await claim(token, "oda-co");
+  assert.equal((await publish(token, "oda-co", "p.a")).status, 201);
+  await db.prepare(`UPDATE uploads SET size = ${1024 ** 3} WHERE user_id = (SELECT id FROM users WHERE login = 'oda')`).run();
+  const [code, error, detail, wait] = await refused(publish(token, "oda-co", "p.a", "1.0.1"));
+  assert.deepEqual([code, error, detail], [429, "daily_limit", "one account may publish 1 GiB in 1 day"]);
+  near(wait, 86400);
+  await earlier("oda", 86401);
+  assert.equal((await publish(token, "oda-co", "p.a", "1.0.1")).status, 201);
+  for (let n = 0; n < 7; n += 1) assert.equal((await publish(OPERATOR, "legacy-co", `many${n}`)).status, 201);
 });
 
 const view = async (path, cookie) => {

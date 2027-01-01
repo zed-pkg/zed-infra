@@ -76,3 +76,27 @@ test("health reports the database and the bucket when the Workers are the backen
   assert.deepEqual(await health(undefined, bucket), [200, true, false, true, true]);
   assert.deepEqual(await health(works, noBucket), [503, false, true, false, true]);
 });
+
+test("one address has a budget for installs, and a broken counter stops nobody", async () => {
+  const keys = [];
+  const env = (limit) => ({ REGISTRY_BACKEND: "edge", DB: {}, ARTIFACTS: { head: async () => null, get: async () => null }, INSTALL_LIMIT: { limit } });
+  const over = env(async ({ key }) => (keys.push(key), { success: false }));
+  const from = (address, method = "GET") => ({ method, headers: address ? { "cf-connecting-ip": address } : {} });
+  const path = "/v1/packages/acme/net.http/versions/1.0.0";
+
+  const refused = await worker.fetch(request(path, from("203.0.113.7")), over);
+  assert.equal(refused.status, 429);
+  assert.equal(refused.headers.get("retry-after"), "60");
+  assert.equal(refused.headers.get("cache-control"), "no-store");
+  assert.equal((await refused.json()).error, "rate_limited");
+  await worker.fetch(request(path, from("2001:db8:1:2:3::4")), over);
+  assert.deepEqual(keys, ["203.0.113.7", "2001:db8:1:2"]);
+
+  assert.equal((await worker.fetch(request("/healthz", from("203.0.113.7")), over)).status, 200, "health is never refused");
+  assert.equal((await worker.fetch(request(path, from(null)), over)).status, 404, "another Worker of ours has no address");
+  assert.equal(keys.length, 2);
+  const broken = env(async () => {
+    throw new Error("no counter");
+  });
+  assert.equal((await worker.fetch(request(path, from("203.0.113.7")), broken)).status, 404);
+});
