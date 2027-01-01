@@ -22,6 +22,8 @@ One D1 database, `zpkg-registry`, shared by `registry-proxy`, `accounts`, `mcp` 
    | Bitbucket | a workspace's settings, OAuth consumers; "private consumer" | Account: Email and Read | `ZPKG_BITBUCKET_CLIENT_SECRET` |
    | Hugging Face (sign-in only, proves no org name) | huggingface.co/settings/applications/new | `openid`, `profile`, `email` | `ZPKG_HUGGINGFACE_CLIENT_SECRET` |
 
+   Atlassian is switched off: its page refuses the sign-in with "This app requires access to a User identity site", although the app is account-level and shared. Nobody has signed in with it. To try again, put the id back into `accounts/wrangler.toml`.
+
 5. Make the key that encrypts the secrets of authenticator apps with `openssl rand -base64 32`, and put it into the repository secret `ZPKG_TOTP_KEY`. Keep a copy in a password manager, because GitHub and Cloudflare never show it again. With another key no code is right any more, and nobody can sign in. The deploy stops if it is missing.
 6. `npx wrangler r2 bucket create zpkg-registry-backups`. Keep it private, and bind no other Worker to it. Then lock new copies for 30 days, so that not even the backup Worker or the deploy token's bucket access can delete them: `npx wrangler r2 bucket lock add zpkg-registry-backups recent d1/ --retention-days 30`.
 
