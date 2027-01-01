@@ -33,9 +33,10 @@ OPERATORS = "github:2148448"
 # new owner. "true" switches on the pages and the schedule below.
 TRANSFERS_ENABLED = "false"
 
-# Who mails the codes that show a domain. Empty hides it. Before setting it, see
-# "Domain codes" in ../registry-db/README.md.
-DOMAIN_MAIL_FROM = ""
+# Who mails our codes: for a domain, for the addresses of an account and for a
+# sign-in. Empty switches all of them off. See "Domain codes" in
+# ../registry-db/README.md.
+DOMAIN_MAIL_FROM = "codes@mail.zpkg.net"
 
 # Completes transfers whose waiting time is over.
 [triggers]
