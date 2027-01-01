@@ -6,7 +6,8 @@ workers_dev = false
 
 # The website app.zpkg.net, which reaches it through `app-proxy`. It has no
 # storage binding: the registry Worker makes every change to a package.
-# Secrets: a <NAME>_CLIENT_SECRET for each client id below.
+# Secrets: a <NAME>_CLIENT_SECRET for each client id below, and TOTP_KEY, which
+# encrypts the secrets of authenticator apps. Nobody can sign in without it.
 
 [vars]
 PUBLIC_URL = "https://app.zpkg.net"
@@ -18,7 +19,7 @@ CALLBACK_URL = "https://auth.zpkg.net/callback"
 GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
 GITLAB_CLIENT_ID = "8d943583c773b62b6bc9c416fc4aa4ad8db8baf8706447ee751922f733a1c5cf"
 GOOGLE_CLIENT_ID = "967871248172-tbh1bp5qdb0ts79e0rb6005mhib4m22j.apps.googleusercontent.com"
-ATLASSIAN_CLIENT_ID = "JUrKjP948TnANmiUMGQjfiR2uuU5WZnR"
+ATLASSIAN_CLIENT_ID = "prN3RjcfmYayWxXOQbcHv9T9msfcC7wZ"
 BITBUCKET_CLIENT_ID = "X8HyT4G8QJbzmjSwyU9C7LWcnvASJKZg"
 HUGGINGFACE_CLIENT_ID = ""
 

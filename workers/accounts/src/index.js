@@ -4,7 +4,8 @@
  *
  * There are no passwords. People sign in with GitHub, GitLab, Google or
  * others, and a verified email address leads to all accounts that have it
- * (sign-in.js). To claim a name they show a domain and an account of that name
+ * (sign-in.js). Then a code from an authenticator app lets them in
+ * (second-factor.js). To claim a name they show a domain and an account of that name
  * (domains.js, providers.js).
  *
  * This Worker cannot write packages. It asks the registry Worker, which
@@ -25,7 +26,7 @@ import {
   revokeToken,
   sessionUser,
 } from "../../shared/registry-db.js";
-import { isLevel, isPackageCoordinate } from "../../shared/package-segment.js";
+import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { isOperator } from "../../shared/org-codes.js";
 import * as codes from "./codes.js";
@@ -50,6 +51,7 @@ import { showFiles } from "./package-files.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
 import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, show, signup, welcome } from "./sign-in.js";
+import * as factor from "./second-factor.js";
 import * as transfers from "./transfers.js";
 
 const MAX_FORM_BYTES = 4096;
@@ -109,6 +111,8 @@ const OPEN = {
   "POST /signup": createAccount,
   "GET /choose": choose,
   "POST /choose": withForm(chosen),
+  "GET /verify": factor.verify,
+  "POST /verify": withForm(factor.verified),
   "GET /callback": callback,
   "POST /logout": logout,
   "GET /packages": browse,
@@ -126,6 +130,10 @@ const SIGNED_IN = {
   "GET /account": account,
   "POST /account/connect": withForm(connect),
   "POST /account/avatar": withForm(pickAvatar),
+  "GET /account/authenticator": withForm(factor.replacement),
+  "POST /account/authenticator": withForm(factor.startReplacement),
+  "POST /account/authenticator/check": withForm(factor.replaced),
+  "POST /account/recovery": withForm(factor.renewRecovery),
   "GET /domains": showRecord,
   "POST /domains": withForm(checkRecord),
   "POST /domains/mail": withForm(sendCode),
@@ -169,7 +177,7 @@ function findRoute(method, pathname) {
     return { handler: open.limited(showFiles), signedIn: false, params: { org, name } };
   }
   if (rest.length > 0) return null;
-  if (area === "orgs" && name === undefined && isLevel(org)) {
+  if (area === "orgs" && name === undefined && isOrg(org)) {
     return { handler: oneOrg, signedIn: false, params: { org } };
   }
   if (area === "transfers" && name === undefined && UUID.test(org)) return transferRoute(transfers.show, { id: org });

@@ -156,21 +156,21 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
   { name: "list_packages", pattern: /^\/v1\/packages$/, methods: ["GET", "HEAD"] },
   {
     name: "get_package",
-    pattern: /^\/v1\/packages\/([a-z0-9_-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))$/,
+    pattern: /^\/v1\/packages\/([a-z0-9._-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))$/,
     methods: ["GET", "HEAD"],
     fallback: true,
   },
   {
     name: "version",
     pattern:
-      /^\/v1\/packages\/([a-z0-9_-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})$/,
+      /^\/v1\/packages\/([a-z0-9._-]+)\/((?:[a-z0-9-]+|(?!z1_)[a-z0-9_-]+\.[a-z0-9_-]+|z1_[A-Za-z0-9_-]{1,1400}))\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})$/,
     methods: ["GET", "HEAD", "PUT"],
     fallback: true,
   },
   {
     name: "yank",
     pattern:
-      /^\/v1\/packages\/([a-z0-9_-]+)\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)?)\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})\/yank$/,
+      /^\/v1\/packages\/([a-z0-9._-]+)\/([a-z0-9_-]+(?:\.[a-z0-9_-]+)?)\/versions\/([0-9A-Za-z][0-9A-Za-z.+-]{0,127})\/yank$/,
     methods: ["POST"],
   },
   {
@@ -222,6 +222,8 @@ const REGISTRY_ROUTE_SPECS = Object.freeze([
   },
 ]);
 
+const PACKAGE_ROUTES = new Set(["get_package", "version", "yank"]);
+
 function normalizePath(pathname) {
   if (typeof pathname !== "string" || pathname.length > 2048) return null;
   // Registry routes have canonical ASCII spellings. Refusing all percent
@@ -251,6 +253,10 @@ function matchRegistryRoute(pathname) {
   for (const spec of REGISTRY_ROUTE_SPECS) {
     const match = path.match(spec.pattern);
     if (!match) continue;
+    // The patterns take any org with dots. Some are nobody's, such as `com.gitlab.acme`.
+    if (PACKAGE_ROUTES.has(spec.name) && !isPackageRoute(match[1], match[2]) && !isPackageCoordinate(match[1], match[2])) {
+      return null;
+    }
     return { path, spec, match };
   }
   return null;
@@ -311,7 +317,7 @@ export function parseRegistryPath(pathname) {
   if (artifact) return { kind: "get_artifact", sha256: artifact[1] };
 
   const version = path.match(
-    /^\/v1\/packages\/([a-z0-9_-]+)\/([^/]+)\/versions\/([^/]+)$/,
+    /^\/v1\/packages\/([a-z0-9._-]+)\/([^/]+)\/versions\/([^/]+)$/,
   );
   if (
     version &&
@@ -326,7 +332,7 @@ export function parseRegistryPath(pathname) {
     };
   }
 
-  const pkg = path.match(/^\/v1\/packages\/([a-z0-9_-]+)\/([^/]+)$/);
+  const pkg = path.match(/^\/v1\/packages\/([a-z0-9._-]+)\/([^/]+)$/);
   if (pkg && isPackageRoute(pkg[1], pkg[2])) {
     return { kind: "get_package", org: pkg[1], name: pkg[2] };
   }
