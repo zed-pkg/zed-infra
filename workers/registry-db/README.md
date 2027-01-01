@@ -53,12 +53,12 @@ Every sign-in with a service takes six digits from an authenticator app, such as
 - **Nothing changes before the code is right:** the sign-in is not added to the account, and no session starts. A session without a code (`sessions.second_factor` is 0) is not accepted.
 - **Each code works once**, within 30 seconds of its time. From the fifth wrong code in a row, each has to wait twice as long as the one before, from one minute up to a day. D1 counts this for the account, because Cloudflare's rate limits are separate in each of its locations.
 - **Recovery codes:** ten, shown once, each works once. They are not held up by somebody else's wrong codes. We keep only their hashes.
-- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes. Another app ends all other sessions.
+- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes that took a code. Another app ends all other sessions.
 - **Access tokens** are not affected. They work in `zed` and CI without a code, and only somebody who is signed in can make one.
 
-- **A passkey** replaces both the service and the code (`shared/passkeys.js`). The device keeps the key and checks a fingerprint, face or PIN before it signs; we insist on that. Adding one takes a code from the app, not a recovery code, and removing one a sign-in from the last 10 minutes. An account can have ten. Each signature is for a challenge that works once, for five minutes and for one purpose. Passkeys belong to the host in `PUBLIC_URL`: if that changes, nobody can use theirs any more.
+- **A passkey** replaces both the service and the code (`shared/passkeys.js`). The device keeps the key and checks a fingerprint, face or PIN before it signs; we insist on that. Adding one takes a code from the app, not a recovery code, and removing one a sign-in from the last 10 minutes. An account can have ten. Whoever signed in with one cannot replace the authenticator app or make recovery codes (`sessions.second_factor` is 2), because that would also open what takes the app, such as the primary email. Each signature is for a challenge that works once, for five minutes and for one purpose. Passkeys belong to the host in `PUBLIC_URL`: if that changes, nobody can use theirs any more.
 
-- **A program** such as `zed` gets a token that its person allows in the browser (`shared/cli-requests.js`, after RFC 8628). `POST /cli/start` names it and what it asks for: permissions, one organization or all, and up to 365 days. The person opens `/cli`, compares the code, and confirms with a passkey or a code from the app, because a session alone would let a stranger's link do it. The program asks `POST /cli/token` until then, and the token is made when it is fetched. A passkey always needs a person, so what runs on its own uses such a token.
+- **A program** such as `zed` gets a token that its person allows in the browser (`shared/cli-requests.js`, after RFC 8628). `POST /cli/start` names it and what it asks for: permissions, one organization or all, and up to 365 days. The person opens `/cli`, compares the code, and confirms with a passkey or a code from the app, because a session alone would let a stranger's link do it. One network can have ten requests open (`cli_requests.network_sha256`). The program asks `POST /cli/token` until then, and the token is made when it is fetched. A passkey always needs a person, so what runs on its own uses such a token.
 
 `authenticators.secret` is encrypted with the Worker secret `TOTP_KEY` (AES-GCM), so the database or a backup alone gives nobody a code.
 
@@ -147,6 +147,8 @@ One address may search, or open the public pages of app.zpkg.net, 60 times a min
 Installing takes no account. One address may make 3,000 requests a minute to the registry and the CDN together (`INSTALL_LIMIT` in both `wrangler.toml` files), which is some 1,000 packages. It is this large because an office, a VPN or a CI service can share one address, and we cannot tell which addresses those are. For IPv6, a /64 counts as one address. Cloudflare counts in each of its locations separately and not exactly. If counting fails, installs go on.
 
 The public pages show an org once it has a version that can be installed: its packages, and whether its name was proved. Before that it looks like a name that does not exist. Members, changes, publishers and the proofs themselves are shown only to members.
+
+"Files" next to a version shows what is inside it, without signing in. It covers packages of up to 1 MB, or 5 MB unpacked, and shows UTF-8 files of up to 256 kB as plain text. Invisible characters and those that turn the direction of text are written out, such as `U+202E`. A withdrawn version shows nothing. The registry Worker reads the archive (`registry-proxy/src/package-files.js`).
 
 Repository and mirror addresses must be `https` with a public host name, or `git@github.com:owner/repo`.
 

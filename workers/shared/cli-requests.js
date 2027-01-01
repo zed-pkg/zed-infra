@@ -10,7 +10,8 @@ import { isOrg } from "./package-segment.js";
 export const REQUEST_SECONDS = 600;
 /** How long a program waits between two questions. */
 export const POLL_SECONDS = 3;
-const MAX_OPEN = 1000;
+/** Open requests: of one network, so that nobody can use up the others, and in all. */
+export const MAX_OPEN = { network: 10, all: 10000 };
 /** No vowels, so that no words come out, and nothing that looks like something else. */
 const LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
 
@@ -29,8 +30,21 @@ export function parseCode(text) {
   return code.length === 8 && [...code].every((letter) => LETTERS.includes(letter)) ? `${code.slice(0, 4)}-${code.slice(4)}` : null;
 }
 
-/** `{ secret, code }`, or `{ error }` in words for the person at the program. */
-export async function askForToken(db, asked, now = unixNow()) {
+/**
+ * What to count an address by. One connection has a whole /64 of IPv6, so that
+ * counts as one.
+ */
+export function networkOf(address) {
+  if (!address.includes(":")) return address;
+  const [front, back] = address.toLowerCase().split("::");
+  const groups = (text) => (text ? text.split(":") : []);
+  const [first, last] = [groups(front), groups(back)];
+  const all = back === undefined ? first : [...first, ...Array(Math.max(0, 8 - first.length - last.length)).fill("0"), ...last];
+  return all.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":");
+}
+
+/** `{ secret, code }`, or `{ error }` in words for the person at the program. `address` is where the program is. */
+export async function askForToken(db, asked, address, now = unixNow()) {
   const { name, org = null, scopes, days } = asked ?? {};
   if (typeof name !== "string" || !/^[^\p{C}]{1,64}$/u.test(name.trim())) return { error: "The name must have 1 to 64 characters." };
   if (org !== null && !isOrg(org)) return { error: "That is not the name of an organization." };
@@ -44,10 +58,11 @@ export async function askForToken(db, asked, now = unixNow()) {
     db.prepare("DELETE FROM cli_requests WHERE expires_at <= ?").bind(now),
     db
       .prepare(
-        `INSERT INTO cli_requests (device_sha256, code, name, org, scopes, days, expires_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-         WHERE (SELECT count(*) FROM cli_requests) < ${MAX_OPEN} ON CONFLICT DO NOTHING`,
+        `INSERT INTO cli_requests (device_sha256, code, name, org, scopes, days, expires_at, network_sha256) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+         WHERE (SELECT count(*) FROM cli_requests WHERE network_sha256 = ?8) < ${MAX_OPEN.network}
+           AND (SELECT count(*) FROM cli_requests) < ${MAX_OPEN.all} ON CONFLICT DO NOTHING`,
       )
-      .bind(await sha256Text(secret), code, name.trim(), org, scopes.join(" "), days, now + REQUEST_SECONDS),
+      .bind(await sha256Text(secret), code, name.trim(), org, scopes.join(" "), days, now + REQUEST_SECONDS, await sha256Text(networkOf(address))),
   ]);
   return added.meta.changes === 1 ? { secret, code } : { error: "Too many programs are asking just now. Try again in some minutes." };
 }

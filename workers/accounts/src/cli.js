@@ -23,24 +23,30 @@ async function bodyOf(request) {
   return request.json().catch(() => null);
 }
 
+const addressOf = (request) => request.headers.get("cf-connecting-ip") ?? "";
+const tooOften = async (env, key) => Boolean(env.READ_LIMIT) && !(await env.READ_LIMIT.limit({ key })).success;
+const slowDown = () => json({ error: "slow_down", detail: "Try again in a minute." }, 429);
+
 /** For a program, without a session. */
 export async function start({ request, env }) {
-  const key = `cli:${request.headers.get("cf-connecting-ip") ?? ""}`;
-  if (env.READ_LIMIT && !(await env.READ_LIMIT.limit({ key })).success) return json({ error: "slow_down", detail: "Try again in a minute." }, 429);
-  const { secret, code, error } = await askForToken(env.DB, await bodyOf(request));
+  const address = addressOf(request);
+  if (await tooOften(env, `cli:${address}`)) return slowDown();
+  const { secret, code, error } = await askForToken(env.DB, await bodyOf(request), address);
   if (error) return json({ error: "invalid_request", detail: error }, 400);
-  const address = `${env.PUBLIC_URL}/cli`;
+  const site = `${env.PUBLIC_URL}/cli`;
   return json({
     device_code: secret,
     user_code: code,
-    verification_uri: address,
-    verification_uri_complete: `${address}?code=${code}`,
+    verification_uri: site,
+    verification_uri_complete: `${site}?code=${code}`,
     expires_in: REQUEST_SECONDS,
     interval: POLL_SECONDS,
   });
 }
 
 export async function token({ request, env }) {
+  // Several programs behind one address just wait a little longer.
+  if (await tooOften(env, `cli-token:${addressOf(request)}`)) return slowDown();
   const result = await fetchToken(env.DB, (await bodyOf(request))?.device_code);
   return json(result, result.error ? 400 : 200);
 }

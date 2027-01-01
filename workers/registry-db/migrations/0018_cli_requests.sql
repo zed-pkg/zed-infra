@@ -13,7 +13,10 @@ CREATE TABLE cli_requests (
   days INTEGER NOT NULL,
   -- Who allowed it, or NULL.
   user_id TEXT REFERENCES users(id),
+  -- A hash of the network address that asked, to count what one has open.
+  network_sha256 TEXT NOT NULL,
   refused INTEGER NOT NULL DEFAULT 0 CHECK (refused IN (0, 1)),
   expires_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX cli_requests_by_expiry ON cli_requests(expires_at);
+CREATE INDEX cli_requests_by_network ON cli_requests(network_sha256);

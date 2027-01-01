@@ -1,6 +1,6 @@
-import { archive } from "./archive.mjs";
+import { archive, tarEntry, tarGz } from "./archive.mjs";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
@@ -370,7 +370,7 @@ const claimOnly = (token, slug) =>
   });
 
 async function publish(token, org, segment, version = "1.0.0", content = `${org}${segment}${version}`, repo, extra = {}) {
-  const bytes = Buffer.from(archive(content));
+  const bytes = Buffer.from(typeof content === "string" ? archive(content) : content);
   if (repo === undefined) {
     // An ordinary publisher has set up the repository once.
     repo = `https://github.com/${org}/x`;
@@ -1623,6 +1623,14 @@ test("every account has a picture, and its holder picks another", async () => {
   assert.match((await view("/account?pictures=x", cookie)).html, /value="5" aria-label="Picture 6" disabled/);
 });
 
+test("the buttons to add and to show a service look like those to sign in", async () => {
+  const cookie = await signIn(584, "button-fan");
+  const logo = '<svg [^>]+aria-hidden="true"><path d="[^"]+"/></svg>';
+  const account = (await view("/account", cookie)).html;
+  assert.match(account, new RegExp(`<ul class="buttons providers"><li><form [^>]+>[^]*?<button class="button">${logo}Add GitHub</button></form></li>`));
+  assert.match((await view("/orgs", cookie)).html, new RegExp(`<ul class="buttons providers"><li><a class="button" href="/show\\?with=github">${logo}Show my GitHub names</a></li>`));
+});
+
 test("a person adds a service with another address, from our page and soon after signing in", async () => {
   const cookie = await signIn(585, "adder", { email: "adder@x.test" });
   claims.atlassian = { account_id: "5f:adder", name: "Adder", email: "work@y.test" };
@@ -1827,6 +1835,21 @@ test("a person adds a passkey with a code from the app, and signs in with it alo
   assert.equal((await passkeySignIn(one, { to: "https://evil.test" })).location, "/");
 });
 
+test("a passkey alone cannot replace the authenticator app", async () => {
+  const cookie = await signIn(7106, "app-keeper");
+  const one = device();
+  await addPasskey("app-keeper", cookie, one);
+  const entered = (await passkeySignIn(one)).cookie;
+  for (const path of ["/account/authenticator", "/account/authenticator/check", "/account/recovery"]) {
+    const answer = await post(path, entered, { code: "000000" });
+    assert.equal(answer.status, 403, path);
+    assert.match(await answer.text(), /A passkey is not enough/);
+  }
+  assert.equal((await view("/account/authenticator", entered)).status, 403);
+  assert.equal((await db.prepare("SELECT new_secret FROM authenticators WHERE user_id = (SELECT id FROM users WHERE login = 'app-keeper')").first()).new_secret, null);
+  assert.equal((await post("/account/authenticator", cookie)).headers.get("location"), "/account/authenticator", "a sign-in with a code can");
+});
+
 test("only a passkey's own fresh signature for this site signs in", async () => {
   const cookie = await signIn(7103, "copied");
   const one = device();
@@ -1880,12 +1903,14 @@ test("the passkey pages run our two scripts and nothing else", async () => {
   const hashes = [...html.matchAll(/<script>([^]*?)<\/script>/g)].map(([, text]) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`);
   assert.equal(hashes.length, 2);
   assert.match(response.headers.get("content-security-policy"), new RegExp(`script-src ${hashes.join(" ").replace(/[+/]/g, "\\$&")};`));
-  assert.match((await view("/login")).html, /href="\/passkey"/);
+  assert.match((await view("/login")).html, /<li><a class="button" href="\/passkey"><svg [^>]+><path [^>]+><\/svg>Sign in with a passkey<\/a><\/li><\/ul>/);
 });
 
-const asks = async (path, body) => {
+let nextAddress = 0;
+/** Each from another network, unless it says which. */
+const asks = async (path, body, from = `2001:db8:${(nextAddress += 1).toString(16)}::1`) => {
   const text = JSON.stringify(body);
-  const response = await call("app", `${SITE}${path}`, { method: "POST", body: text, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) } });
+  const response = await call("app", `${SITE}${path}`, { method: "POST", body: text, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)), "cf-connecting-ip": from } });
   return { status: response.status, ...(await response.json()) };
 };
 const program = (more = {}) => asks("/cli/start", { name: "zed on <box>", scopes: ["upload"], days: 1, ...more });
@@ -1956,6 +1981,18 @@ test("a person without a passkey allows a program with the app, or refuses it", 
   const foreign = await program({ org: "site-acme" });
   const answer = await post("/cli/allow", cookie, { request: foreign.user_code, code: await appCode("cli-bob") });
   assert.equal(answer.status, 403, "not in an organization of others");
+});
+
+test("one network cannot keep the others from asking", async () => {
+  const ask = (from) => asks("/cli/start", { name: "x", scopes: ["upload"], days: 1 }, from);
+  for (let n = 1; n <= 10; n += 1) assert.equal((await ask(`2001:db8:ffff:1::${n}`)).status, 200);
+  assert.match((await ask("2001:db8:ffff:1:a:b:c:d")).detail, /Try again in some minutes/);
+  assert.equal((await ask("2001:db8:ffff:2::1")).status, 200);
+  await db.prepare("UPDATE cli_requests SET expires_at = unixepoch()").run();
+  assert.equal((await ask("2001:db8:ffff:1::1")).status, 200);
+  const answers = [];
+  for (let n = 0; n < 62; n += 1) answers.push((await asks("/cli/token", { device_code: "x" }, "192.0.2.77")).error);
+  assert.deepEqual([answers[0], answers.at(-1)], ["expired_token", "slow_down"]);
 });
 
 test("a program can ask only for what a token can have", async () => {
@@ -2493,13 +2530,67 @@ test("anybody can go from all packages to an org and its packages", async () => 
   assert.match((await view("/orgs/open-org", pat)).html, /<h2>Members/, "a member still sees everything");
 });
 
+test("anybody can look at the files of a small package", async () => {
+  const pia = await signIn(9060, "files-pia");
+  await proveLogin("files-pia", "files-org");
+  await post("/orgs", pia, { org: "files-org" });
+  const token = await tokenFor(pia);
+  const code = '<script>alert(1)</script> "a" & b\n\u202Eflipped\u200B';
+  const many = tarGz(
+    tarEntry("pkg/src/lib.atto", code),
+    tarEntry("pkg/<img src=x>.txt", "x"),
+    tarEntry("pkg/logo.png", Buffer.from([0x89, 0x50, 0, 1])),
+    tarEntry("pkg/latin.txt", Buffer.from([0xe9, 0x41])),
+    tarEntry("pkg/long.txt", "a".repeat(256 * 1024 + 1)),
+  );
+  const versions = {
+    "1.0.0": many,
+    "1.0.1": tarGz(tarEntry("pkg/zeros.txt", "0".repeat(5 * 1024 * 1024 + 1))),
+    "1.0.2": tarGz(tarEntry("pkg/noise.bin", randomBytes(1024 * 1024 + 1))),
+  };
+  for (const [version, bytes] of Object.entries(versions)) assert.equal((await publish(token, "files-org", "net.http", version, bytes)).status, 201, version);
+
+  const base = "/packages/files-org/net.http";
+  const href = `${base}/files?version=1.0.0`;
+  const files = (query) => view(`${base}/files?${new URLSearchParams(query)}`);
+  const file = (path) => files({ version: "1.0.0", path });
+  for (const cookie of [undefined, pia]) assert.ok((await view(base, cookie)).html.includes(`<a href="${href}">Files</a>`), "linked for everybody");
+
+  const list = await files({ version: "1.0.0" });
+  assert.equal(list.status, 200);
+  assert.ok(list.html.includes(`<a href="${href}&#38;path=src%2Flib.atto"><code>src/lib.atto</code></a>`));
+  assert.doesNotMatch(list.html, /<img|pkg\//);
+
+  const shown = await file("src/lib.atto");
+  assert.ok(shown.html.includes("<pre><code>&#60;script&#62;alert(1)&#60;/script&#62; &#34;a&#34; &#38; b\n<mark>U+202E</mark>flipped<mark>U+200B</mark></code></pre>"));
+  assert.match(shown.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.match(shown.headers.get("content-type"), /^text\/html/);
+  for (const path of ["logo.png", "latin.txt", "long.txt"]) assert.match((await file(path)).html, /not text, or it is too long/, path);
+
+  assert.match((await files({ version: "1.0.1" })).html, /cannot be shown here/, "small, and large when unpacked");
+  assert.match((await files({ version: "1.0.2" })).html, /up to 1 MB/);
+  for (const query of [{}, { version: "9.9.9" }, { version: "1.0.0", path: "" }, { version: "1.0.0", path: "../src/lib.atto" }, { version: "1.0.0", path: "src" }, { version: "1".repeat(200) }]) {
+    assert.equal((await files(query)).status, 404, JSON.stringify(query));
+  }
+  for (const path of [`${base}/file`, `${base}/files/x`, "/packages/files-org/net.no/files?version=1.0.0", "/packages/npm/lodash/files?version=1.0.0"]) {
+    assert.equal((await view(path)).status, 404, path);
+  }
+
+  await post("/packages/yank", pia, { org: "files-org", name: "net.http", version: "1.0.0", yanked: "yes" });
+  for (const cookie of [undefined, pia]) assert.equal((await view(href, cookie)).status, 404, "withdrawn");
+  assert.ok(!(await view(base, pia)).html.includes(href));
+  await post("/packages/yank", pia, { org: "files-org", name: "net.http", version: "1.0.0", yanked: "no" });
+  await db.prepare("UPDATE versions SET removed_at = 1 WHERE org = 'files-org' AND version = '1.0.0'").run();
+  assert.equal((await view(href)).status, 404, "taken down");
+});
+
 test("one address cannot open the public pages without end", async () => {
   const open = async (path) =>
     (await call("app", `${SITE}${path}`, { headers: { "cf-connecting-ip": "2001:db8:9:9::1" } })).status;
   const left = 60_000 - (Date.now() % 60_000);
   if (left < 10_000) await new Promise((resolve) => setTimeout(resolve, left + 100));
   for (let count = 1; count <= 60; count += 1) assert.equal(await open("/orgs/no-such-org"), 404);
-  for (const path of ["/packages", "/organizations", "/orgs/open-org", "/packages/open-org/net.http"]) assert.equal(await open(path), 429, path);
+  for (const path of ["/packages", "/organizations", "/orgs/open-org", "/packages/open-org/net.http", "/packages/open-org/net.http/files?version=1.0.0"]) assert.equal(await open(path), 429, path);
 });
 
 test("the older address only leads to the website", async () => {
