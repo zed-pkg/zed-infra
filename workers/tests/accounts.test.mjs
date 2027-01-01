@@ -1139,6 +1139,7 @@ test("the browser remembers who signed in last, and shows them above the buttons
     for (const { classList } of buttons) classList.remove = classList.delete;
     runInNewContext(script, {
       decodeURIComponent,
+      addEventListener() {},
       localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
       document: {
         get cookie() { return [...cookies].map((pair) => pair.join("=")).join("; "); },
@@ -2158,6 +2159,77 @@ test("a passkey belongs to one account, which has ten at most and can remove the
   assert.equal((await passkeySignIn(one)).status, 400);
   const log = (await db.prepare("SELECT action FROM audit_log WHERE subject = ? ORDER BY seq").bind(one.id).all()).results;
   assert.deepEqual(log.map(({ action }) => action), ["user.passkey.add", "user.passkey.remove"]);
+});
+
+test("the mark turns while the next page loads, and only then", async () => {
+  const { html } = await view("/login");
+  const script = html.match(/<script>([^]*?)<\/script>/)[1];
+  const storage = new Map();
+  let now = 1e12;
+  /** A page that runs the script, on the few things it uses. */
+  const open = () => {
+    const [style, listeners] = [{}, {}];
+    const mark = { hidden: true, className: "", style: { setProperty: (name, value) => { style[name] = value; } }, removeAttribute() {} };
+    const page = { mark, style, listeners, later: null };
+    runInNewContext(script, {
+      document: { cookie: "", getElementById: (id) => (id === "loading" ? mark : null) },
+      location: { href: "https://app.zpkg.net/packages?q=a#top" },
+      localStorage: { getItem: () => null },
+      sessionStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
+      addEventListener: (name, run) => { listeners[name] = run; },
+      setTimeout: (run, ms) => { page.later = { run, ms }; },
+      clearTimeout() {},
+      Date: { now: () => now },
+    });
+    return page;
+  };
+  const after = (name, event = {}) => {
+    now += 60_000;
+    const { mark, listeners } = open();
+    assert.ok(mark.hidden);
+    listeners[name]({ defaultPrevented: false, ...event });
+    return !mark.hidden;
+  };
+  const click = (href, { download = false, target = "", ...event } = {}) => {
+    const { protocol, hash, href: full } = new URL(href, "https://app.zpkg.net/packages?q=a");
+    return after("click", { target: { closest: () => ({ protocol, hash, href: full, target, hasAttribute: () => download }) }, ...event });
+  };
+  const submit = (target, event) => after("submit", { target: { getAttribute: () => target }, ...event });
+  for (const href of ["/orgs", "/packages?q=a", "/packages?q=b#top", "https://github.com/x"]) assert.ok(click(href), href);
+  for (const href of ["#top", "mailto:x@x.test"]) assert.ok(!click(href), href);
+  for (const more of [{ download: true }, { target: "_blank" }, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { defaultPrevented: true }]) {
+    assert.ok(!click("/orgs", more), JSON.stringify(more));
+  }
+  assert.ok(!after("click", { target: {} }), "no link");
+  assert.ok(submit(null) && submit("_self") && !submit("_blank") && !submit(null, { defaultPrevented: true }));
+  assert.ok(after("beforeunload"), "a refresh, or a form that a script sends");
+
+  // The next page goes on where this one was, up to the end of the half turn.
+  now += 60_000;
+  const first = open();
+  first.listeners.submit({ target: { getAttribute: () => null } });
+  const { ms } = first.later;
+  first.listeners.beforeunload();
+  assert.equal(first.later.ms, ms, "leaving does not start it again");
+  now += 150 + 1000;
+  const second = open();
+  assert.deepEqual([second.mark.hidden, second.mark.className, second.style], [false, "ends", { "--from": "-1000ms", "--end": "600ms" }]);
+  second.later.run();
+  assert.ok(second.mark.hidden);
+  assert.ok(open().mark.hidden, "only the next page");
+  for (const waited of [100, 60_000]) {
+    open().listeners.beforeunload();
+    now += waited;
+    assert.ok(open().mark.hidden, `after ${waited} ms`);
+  }
+  // Back to a page that the browser kept, and a load that never ends.
+  for (const end of [(page) => page.listeners.pageshow({ persisted: true }), (page) => page.later.run()]) {
+    const page = open();
+    page.listeners.beforeunload();
+    assert.ok(!page.mark.hidden);
+    end(page);
+    assert.ok(page.mark.hidden && storage.size === 0);
+  }
 });
 
 test("the passkey pages run our two scripts and nothing else", async () => {
