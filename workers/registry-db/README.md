@@ -56,14 +56,16 @@ Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avat
 
 ### Second step
 
-Every sign-in takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
+Every sign-in with a service takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
 
 - **A new account** is created by the first right code. **An account from before this** gets its app at its next sign-in, and all sessions from before have ended. Until then, whoever can sign in with one of its addresses can connect theirs.
 - **Nothing changes before the code is right:** the sign-in is not added to the account, and no session starts. A session without a code (`sessions.second_factor` is 0) is not accepted.
 - **Each code works once**, within 30 seconds of its time. From the fifth wrong code in a row, each has to wait twice as long as the one before, from one minute up to a day. D1 counts this for the account, because Cloudflare's rate limits are separate in each of its locations.
 - **Recovery codes:** ten, shown once, each works once. They are not held up by somebody else's wrong codes. We keep only their hashes.
-- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes. Another app ends all other sessions.
+- **"Account"** connects another app or makes new recovery codes, with a sign-in from the last 10 minutes that took a code. Another app ends all other sessions.
 - **Access tokens** are not affected. They work in `zed` and CI without a code, and only somebody who is signed in can make one.
+
+- **A passkey** replaces both the service and the code (`shared/passkeys.js`). The device keeps the key and checks a fingerprint, face or PIN before it signs; we insist on that. Adding one takes a code from the app, not a recovery code, and removing one a sign-in from the last 10 minutes. An account can have ten. Whoever signed in with one cannot replace the authenticator app or make recovery codes (`sessions.second_factor` is 2), because that would also open what takes the app, such as the primary email. Each signature is for a challenge that works once, for five minutes and for one purpose. Passkeys belong to the host in `PUBLIC_URL`: if that changes, nobody can use theirs any more.
 
 `authenticators.secret` is encrypted with the Worker secret `TOTP_KEY` (AES-GCM), so the database or a backup alone gives nobody a code.
 
@@ -73,6 +75,7 @@ Somebody who has lost both the phone and the recovery codes writes to the operat
 npx wrangler d1 execute zpkg-registry --remote --config registry-proxy/wrangler.toml --command "
   DELETE FROM sessions WHERE user_id = '<id>';
   DELETE FROM recovery_codes WHERE user_id = '<id>';
+  DELETE FROM passkeys WHERE user_id = '<id>';
   DELETE FROM authenticators WHERE user_id = '<id>';"
 ```
 

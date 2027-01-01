@@ -11,6 +11,7 @@ import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 import { codeAt, openSecret } from "../shared/second-factor.js";
 import { gift, mistakeIn, questions, refusal } from "../scripts/give-org.mjs";
 import { crawlModules } from "./crawl-modules.mjs";
+import { device } from "./passkey-device.mjs";
 
 // The real Workers in workerd, sharing one real D1 and R2. Only the services they ask are faked.
 
@@ -1904,6 +1905,118 @@ test("another primary address takes a code from the authenticator app", async ()
   assert.equal(await primary(), "first@x.test");
 });
 
+/** What a page asks the browser, from the form that its script reads. */
+const askedIn = (html) => JSON.parse(html.match(/data-options="([^"]+)"/)[1].replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)));
+const answered = async (path, cookie, answer, fields = {}) => {
+  const response = await post(path, cookie, { ...fields, answer: JSON.stringify(answer) });
+  return { status: response.status, location: response.headers.get("location"), html: await response.text(), cookie: cookieFrom(response, "__Host-zpkg_session") };
+};
+const startPasskey = async (login, cookie, name = "laptop") =>
+  (await post("/account/passkeys", cookie, { name, code: await appCode(login) })).text();
+async function addPasskey(login, cookie, one, name = "laptop") {
+  const asked = askedIn(await startPasskey(login, cookie, name));
+  return answered("/account/passkeys/save", cookie, one.make(asked.challenge), { name });
+}
+const passkeySignIn = async (one, { to = "", ...more } = {}) =>
+  answered("/passkey", "", one.use(askedIn((await view("/passkey")).html).challenge, more), { to });
+
+test("a person adds a passkey with a code from the app, and signs in with it alone", async () => {
+  const cookie = await signIn(7901, "keyed");
+  const one = device();
+  assert.match(await (await post("/account/passkeys", cookie, { name: "laptop", code: "" })).text(), /six digits/);
+  assert.match(await (await post("/account/passkeys", cookie, { name: " ", code: await appCode("keyed") })).text(), /Give it a name/);
+  const page = await startPasskey("keyed", cookie);
+  const asked = askedIn(page);
+  assert.deepEqual([asked.rp.id, asked.authenticatorSelection.userVerification, asked.excludeCredentials], ["app.zpkg.net", "required", []]);
+
+  const stranger = await signIn(7902, "not-keyed");
+  assert.equal((await answered("/account/passkeys/save", stranger, one.make(asked.challenge), { name: "x" })).status, 400, "only who asked");
+  assert.equal((await answered("/account/passkeys/save", cookie, one.make("made-up"), { name: "x" })).status, 400);
+  assert.equal((await passkeySignIn(one)).status, 400, "it is not added yet");
+  assert.equal((await answered("/account/passkeys/save", cookie, one.make(asked.challenge), { name: "<laptop>" })).location, "/account#passkeys");
+  assert.equal((await answered("/account/passkeys/save", cookie, device().make(asked.challenge), { name: "x" })).status, 400, "each challenge works once");
+  assert.match((await view("/account", cookie)).html, /&#60;laptop&#62;<\/td><td>[\d-]+<\/td><td>never/);
+  assert.deepEqual(askedIn(await startPasskey("keyed", cookie)).excludeCredentials, [one.id]);
+
+  const entered = await passkeySignIn(one, { to: "account" });
+  assert.deepEqual([entered.status, entered.location], [303, "/account"]);
+  const { html } = await view("/account", entered.cookie);
+  assert.match(html, /Sign out keyed/);
+  assert.doesNotMatch(html, /<td>never/);
+  assert.equal((await passkeySignIn(one, { to: "https://evil.test" })).location, "/");
+});
+
+test("a passkey alone cannot replace the authenticator app", async () => {
+  const cookie = await signIn(7906, "app-keeper");
+  const one = device();
+  await addPasskey("app-keeper", cookie, one);
+  const entered = (await passkeySignIn(one)).cookie;
+  for (const path of ["/account/authenticator", "/account/authenticator/check", "/account/recovery"]) {
+    const answer = await post(path, entered, { code: "000000" });
+    assert.equal(answer.status, 403, path);
+    assert.match(await answer.text(), /A passkey is not enough/);
+  }
+  assert.equal((await view("/account/authenticator", entered)).status, 403);
+  assert.equal((await db.prepare("SELECT new_secret FROM authenticators WHERE user_id = (SELECT id FROM users WHERE login = 'app-keeper')").first()).new_secret, null);
+  assert.equal((await post("/account/authenticator", cookie)).headers.get("location"), "/account/authenticator", "a sign-in with a code can");
+});
+
+test("only a passkey's own fresh signature for this site signs in", async () => {
+  const cookie = await signIn(7903, "copied");
+  const one = device();
+  one.setCounter(5);
+  assert.equal((await addPasskey("copied", cookie, one)).status, 303);
+  const challenge = askedIn((await view("/passkey")).html).challenge;
+  for (const answer of [null, {}, "x", { id: one.id }, device().use(challenge), one.use("made-up")]) {
+    assert.equal((await answered("/passkey", "", answer)).status, 400);
+  }
+  one.setCounter(6);
+  const answer = one.use(askedIn((await view("/passkey")).html).challenge);
+  assert.equal((await answered("/passkey", "", answer)).status, 303);
+  assert.equal((await answered("/passkey", "", answer)).status, 400, "not a second time");
+  assert.equal((await passkeySignIn(one)).status, 400, "a counter that stands still is a copy");
+  one.setCounter(7);
+  assert.equal((await passkeySignIn(one, { flags: 1 })).status, 400, "the device did not check who it is");
+  const old = askedIn((await view("/passkey")).html).challenge;
+  await db.prepare("UPDATE passkey_challenges SET expires_at = unixepoch()").run();
+  assert.equal((await answered("/passkey", "", one.use(old))).status, 400);
+  const adding = askedIn(await startPasskey("copied", cookie)).challenge;
+  assert.equal((await answered("/passkey", "", one.use(adding))).status, 400, "a challenge is for one purpose");
+  assert.equal((await passkeySignIn(one)).status, 303);
+
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'copied'").run();
+  one.setCounter(8);
+  assert.equal((await passkeySignIn(one)).status, 400, "a disabled account stays closed");
+});
+
+test("a passkey belongs to one account, which has ten at most and can remove them", async () => {
+  const [ann, bob] = [await signIn(7904, "key-ann"), await signIn(7905, "key-bob")];
+  const one = device();
+  assert.equal((await addPasskey("key-ann", ann, one)).status, 303);
+  assert.match((await addPasskey("key-bob", bob, one)).html, /here already/);
+  await post("/account/passkeys/remove", bob, { id: one.id });
+  assert.equal((await passkeySignIn(one)).status, 303, "nobody removes another's");
+  await db.batch(Array.from({ length: 9 }, (_, n) =>
+    db.prepare("INSERT INTO passkeys SELECT ?1, user_id, public_key, algorithm, ?1, 0, added_at, NULL FROM passkeys WHERE credential_id = ?2").bind(`more-${n}`, one.id)));
+  assert.match(await startPasskey("key-ann", ann), /You have 10 passkeys already/);
+  await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = (SELECT id FROM users WHERE login = 'key-ann')").run();
+  assert.equal((await post("/account/passkeys/remove", ann, { id: one.id })).status, 403, "a stolen cookie is not enough");
+  const again = (await passkeySignIn(one)).cookie;
+  assert.equal((await post("/account/passkeys/remove", again, { id: one.id })).status, 303);
+  assert.equal((await passkeySignIn(one)).status, 400);
+  const log = (await db.prepare("SELECT action FROM audit_log WHERE subject = ? ORDER BY seq").bind(one.id).all()).results;
+  assert.deepEqual(log.map(({ action }) => action), ["user.passkey.add", "user.passkey.remove"]);
+});
+
+test("the passkey pages run our two scripts and nothing else", async () => {
+  const response = await call("app", `${SITE}/passkey`);
+  const html = await response.text();
+  const hashes = [...html.matchAll(/<script>([^]*?)<\/script>/g)].map(([, text]) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`);
+  assert.equal(hashes.length, 2);
+  assert.match(response.headers.get("content-security-policy"), new RegExp(`script-src ${hashes.join(" ").replace(/[+/]/g, "\\$&")};`));
+  assert.match((await view("/login")).html, /<li><a class="button" href="\/passkey"><svg [^>]+><path [^>]+><\/svg>Sign in with a passkey<\/a><\/li><\/ul>/);
+});
+
 test("without a sender address no code is offered or sent", async () => {
   const { accountPage } = await import("../accounts/src/pages.js");
   const html = await accountPage({ id: "a", login: "a", avatar: 0 }, [], [], { firstAvatar: 0, authenticator: null, primary: null, canMail: false }).text();
@@ -2383,7 +2496,7 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/code", "/account/emails/primary", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/code", "/account/emails/primary", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }

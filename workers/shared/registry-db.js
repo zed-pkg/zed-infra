@@ -390,14 +390,18 @@ export async function setAvatar(db, userId, avatar) {
   await db.prepare("UPDATE users SET avatar = ? WHERE id = ?").bind(avatar, userId).run();
 }
 
-/** Only for somebody who has just given a code (`second-factor.js`). */
-export async function createSession(db, userId, now = unixNow()) {
+/** What `sessions.second_factor` says: how the person showed who they are. */
+export const WITH_CODE = 1;
+export const WITH_PASSKEY = 2;
+
+/** Only for somebody who has just given a code (`second-factor.js`) or used a passkey (`passkeys.js`). */
+export async function createSession(db, userId, factor = WITH_CODE, now = unixNow()) {
   const secret = randomSecret();
   await db.batch([
     db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
     db
-      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at, second_factor) VALUES (?, ?, ?, ?, 1)")
-      .bind(await sha256Text(secret), userId, now, now + SESSION_SECONDS),
+      .prepare("INSERT INTO sessions (token_sha256, user_id, created_at, expires_at, second_factor) VALUES (?, ?, ?, ?, ?)")
+      .bind(await sha256Text(secret), userId, now, now + SESSION_SECONDS, factor),
   ]);
   return secret;
 }
@@ -407,7 +411,7 @@ export async function sessionUser(db, secret, now = unixNow()) {
   return db
     .prepare(
       `SELECT u.id, coalesce(u.username, u.login) AS login, u.username, u.username_changed_at, u.avatar FROM sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.token_sha256 = ? AND s.expires_at > ? AND s.second_factor = 1 AND u.disabled_at IS NULL`,
+       WHERE s.token_sha256 = ? AND s.expires_at > ? AND s.second_factor > 0 AND u.disabled_at IS NULL`,
     )
     .bind(await sha256Text(secret), now)
     .first();

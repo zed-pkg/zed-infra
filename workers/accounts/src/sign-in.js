@@ -14,7 +14,8 @@
  *
  * Every new account gets a username at /signup.
  * The first two end at /verify (second-factor.js). Only a code from the
- * person's authenticator app creates an account or starts a session.
+ * person's authenticator app creates an account or starts a session. The other
+ * way in is a passkey (passkeys.js).
  */
 
 import {
@@ -32,6 +33,7 @@ import {
   SIGNUP_SECONDS,
   verifiedEmails,
 } from "../../shared/registry-db.js";
+import { passkeysOf } from "../../shared/passkeys.js";
 import { authenticatorOf } from "../../shared/second-factor.js";
 import { cleanUsername, nextChange, setUsername, suggestUsername, usernameRefusal } from "../../shared/usernames.js";
 import { primaryEmail } from "../../shared/account-emails.js";
@@ -165,12 +167,13 @@ export async function connect({ env, form, user, recent }) {
 export async function account({ env, url, user }) {
   const from = Number(url.searchParams.get("pictures") ?? 0);
   const first = Number.isInteger(from) && from >= 0 && from < AVATARS ? from : 0;
-  const [identities, authenticator, primary] = await Promise.all([
+  const [identities, authenticator, primary, passkeys] = await Promise.all([
     identitiesOf(env.DB, user.id),
     authenticatorOf(env.DB, user.id),
     primaryEmail(env.DB, user.id),
+    passkeysOf(env.DB, user.id),
   ]);
-  return accountPage(user, identities, providersFor(env, "person"), { firstAvatar: first, authenticator, primary, canMail: canMail(env) });
+  return accountPage(user, identities, providersFor(env, "person"), { firstAvatar: first, authenticator, primary, canMail: canMail(env), passkeys });
 }
 
 export async function pickAvatar({ env, form, user }) {
