@@ -2794,6 +2794,9 @@ test("a person claims an org, and withdraws and restores a version on the websit
   assert.match(org.html, /published <code>net.http@1.0.0<\/code>/);
   assert.match(org.html, /href="\/packages\/site-acme\/net\.http"/, "the org's page lists its packages");
   assert.match((await view("/", ann)).html, /@site-acme\.net\.http/);
+  // With an org and a package, the way to another org stays.
+  for (const path of ["/", "/publish"]) assert.match((await view(path, ann)).html, /<a class="button" href="\/orgs#new">Create new org<\/a>/, path);
+  assert.match((await view("/orgs", ann)).html, /<td>owner<\/td>.*<h2 id="new">Create new org<\/h2>/s);
 
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0" };
   const read = async () =>
@@ -2829,7 +2832,7 @@ test("a person publishes a file on the website", async () => {
   for (const from of ["file", "tag", "url"]) {
     assert.match((await view(`/publish?from=${from}`, ann)).html, new RegExp(`name="from" value="${from}"`));
   }
-  assert.match((await view("/publish", await signIn(9003, "site-new"))).html, /Claim one first/);
+  assert.match((await view("/publish", await signIn(9003, "site-new"))).html, /<a href="\/orgs">Claim an org<\/a>/);
   const send = async (fields) => {
     const form = new FormData();
     for (const [name, value] of Object.entries({ from: "file", org: "site-acme", project: "net", name: "web", version: "1.0.0", tag: "v1.0.0", repository: "https://github.com/site-acme/x", ...fields })) form.set(name, value);

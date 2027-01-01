@@ -261,7 +261,7 @@ export function packagesPage(user, { items, more }, offset, pageSize) {
   return page(
     "Your packages",
     items.length
-      ? packageList({ items, more }, "/", offset, pageSize)
+      ? `<p>${CREATE_ORG}</p>${packageList({ items, more }, "/", offset, pageSize)}`
       : `<p>None yet. <a href="/orgs">Claim an organization</a>, then <a href="/publish">publish your first package here</a>.
          To publish with <code>zed publish</code> instead, <a href="/tokens">create a token</a>.</p>`,
     { user },
@@ -339,7 +339,7 @@ export function orgsPage(user, orgs, proofs, providers, operator = false, tab = 
     ([key, label]) => `<a href="/orgs${key === "yours" ? "" : `?tab=${key}`}"${key === shown ? ' aria-current="page"' : ""}>${label}</a>`,
   );
   const bodies = {
-    yours: () => `${claims(orgs, proofs)}${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : WAYS_TO_CLAIM}`,
+    yours: () => `${claims(orgs, proofs)}${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>You are in no organization yet. Every package belongs to one.</p>"}${WAYS_TO_CLAIM}`,
     domain: () => `<p>If <code>acme.com</code> is yours, you can claim <code>com.acme</code>. The domain is the only proof you need.
        Its packages have names such as <code>com.acme.net.http</code>, without an <code>@</code>.</p>${DOMAIN_FORM}`,
     name: () => shortName(providers),
@@ -352,7 +352,11 @@ export function orgsPage(user, orgs, proofs, providers, operator = false, tab = 
   return page("Your organizations", `<nav class="tabs" aria-label="Your organizations">${tabs.join("")}</nav>${bodies[shown]()}`, { user });
 }
 
-const WAYS_TO_CLAIM = `<p>You are in no organization yet. Every package belongs to one, so claim one first. What do you have?</p>
+/** Leads to the three ways to claim, which are on the first tab. */
+export const CREATE_ORG = '<a class="button" href="/orgs#new">Create new org</a>';
+
+const WAYS_TO_CLAIM = `<h2 id="new">Create new org</h2>
+     <p>What do you have?</p>
      <ul class="ways"><li><a href="/orgs?tab=domain"><strong>A domain</strong></a><br>
        With <code>acme.com</code> you get <code>com.acme</code>.</li>
      <li><a href="/orgs?tab=name"><strong>An account on GitHub, GitLab or Bitbucket</strong></a><br>
