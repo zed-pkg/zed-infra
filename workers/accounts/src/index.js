@@ -28,6 +28,7 @@ import {
   WITH_CODE,
 } from "../../shared/registry-db.js";
 import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
+import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { isOperator } from "../../shared/org-codes.js";
 import * as codes from "./codes.js";
@@ -53,7 +54,7 @@ import { mcpPage } from "./mcp-page.js";
 import { showFiles } from "./package-files.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
-import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, show, signup, welcome } from "./sign-in.js";
+import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, pickUsername, show, signup, username, welcome } from "./sign-in.js";
 import * as factor from "./second-factor.js";
 import * as transfers from "./transfers.js";
 
@@ -111,7 +112,7 @@ const OPEN = {
   "GET /": home,
   "GET /login": login,
   "GET /signup": signup,
-  "POST /signup": createAccount,
+  "POST /signup": withForm(createAccount),
   "GET /choose": choose,
   "POST /choose": withForm(chosen),
   "GET /verify": factor.verify,
@@ -135,6 +136,8 @@ const SIGNED_IN = {
   "GET /account": account,
   "POST /account/connect": withForm(connect),
   "POST /account/avatar": withForm(pickAvatar),
+  "GET /account/username": username,
+  "POST /account/username": withForm(pickUsername),
   "POST /account/emails": withForm(sendEmailCode),
   "POST /account/emails/code": withForm(enterEmailCode),
   "POST /account/emails/primary": withForm(choosePrimary),
@@ -223,7 +226,11 @@ function browseOrgs(context) {
 async function onePackage(context) {
   const { env, user, params } = context;
   const found = user && (await packageOfUser(env.DB, user.id, params.org, params.name));
-  return found ? packagePage(user, found) : open.showPackage(context);
+  if (!found) return open.showPackage(context);
+  const newest = found.versions[0];
+  // Members also see where secrets are.
+  const scan = newest && (await scanOf(env.DB, { ...params, version: newest.version }, { all: true }));
+  return packagePage(user, found, scan);
 }
 
 async function yank({ request, env, user }) {

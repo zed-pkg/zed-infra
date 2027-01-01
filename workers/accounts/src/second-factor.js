@@ -33,6 +33,7 @@ import {
   replaceAuthenticator,
   stepOf,
 } from "../../shared/second-factor.js";
+import { usernameRefusal } from "../../shared/usernames.js";
 import { cookie, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
 import { escape, page, problem, redirect } from "./pages.js";
 import { providerName } from "./providers.js";
@@ -78,16 +79,16 @@ export function refuse({ error, email }, person, cookies = []) {
   return expired();
 }
 
-/** On to the code, for the account `id` of `accounts` or for a "new" one. */
-export async function secondStep(env, { person, secret, to }, accounts, id, cookies = []) {
+/** On to the code, for the account `id` of `accounts` or for a "new" one with this `username`. */
+export async function secondStep(env, { person, secret, to }, accounts, id, username) {
   // One person's accounts often have the same name, and the app shows only a name.
   const at = id === "new" ? accounts.length : accounts.findIndex((account) => account.id === id);
   const limit = await (id === "new" ? accountLimit(env.DB, person) : openLimit(env.DB, person, accounts[at]));
-  if (limit) return refuse(limit, person, cookies);
-  const name = accounts[at]?.login ?? person.login;
-  const label = at > 0 ? `${name.slice(0, 60)} ${at + 1}` : name.slice(0, 60);
-  await keepChoice(env.DB, secret, { account: id, label, secret: await newSecret(env.TOTP_KEY) });
-  return redirect("/verify", [...cookies, cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS)]);
+  if (limit) return refuse(limit, person);
+  const name = accounts[at]?.login ?? "";
+  const label = username ?? accounts[at].username ?? (at > 0 ? `${name.slice(0, 60)} ${at + 1}` : name.slice(0, 60));
+  await keepChoice(env.DB, secret, { account: id, username, label, secret: await newSecret(env.TOTP_KEY) });
+  return redirect("/verify", [cookie(SIGNUP_COOKIE, `${secret}.${to}`, SIGNUP_SECONDS)]);
 }
 
 /** Where this browser is: `{ kept, account, app }`, or `{ answer }` when it has to go elsewhere. `account` is null for a new one. */
@@ -95,13 +96,19 @@ async function progress(request, env) {
   const kept = await keptSignup(request, env);
   if (!kept) return { answer: expired() };
   const id = kept.choice?.account;
-  if (id === "new") return { kept, account: null, app: null };
+  if (id === "new") return kept.choice.username ? { kept, account: null, app: null } : { answer: redirect("/signup") };
   const account = id && (await accountsFor(env.DB, kept.person)).accounts.find((one) => one.id === id);
   if (!account) return { answer: redirect("/choose") };
   // Before the code: whoever cannot open this account must not connect an app to it.
   const limit = await openLimit(env.DB, kept.person, account);
   if (limit) return { answer: refuse(limit, kept.person) };
   return { kept, account, app: await authenticatorOf(env.DB, id) };
+}
+
+/** Where a sign-in ends. Somebody without a username picks one first. */
+function after({ to }, account) {
+  const next = TARGETS[to] ?? "/";
+  return account && !account.username ? `/account/username${to && `?to=${to}`}` : next;
 }
 
 const setup = async (env, { secret, label }, options) => setupPage(await forApp(env.TOTP_KEY, secret, label), options);
@@ -124,14 +131,15 @@ export async function verified({ request, env, form }) {
     const opened = await openAccount(env.DB, kept.person, account.id);
     if (opened.error) return refuse(opened, kept.person);
     // Whoever used a recovery code may need another app, which is under "Account".
-    return redirect(result.recovery ? "/account#authenticator" : (TARGETS[kept.to] ?? "/"), await signedIn(env, account.id));
+    return redirect(result.recovery ? "/account#authenticator" : after(kept, account), await signedIn(env, account.id));
   }
   const { secret, label } = kept.choice;
   const step = await stepOf(env.TOTP_KEY, secret, code);
   if (step === null) return setup(env, kept.choice, { account, message: WRONG });
+  if (!account && (await usernameRefusal(env.DB, null, kept.choice.username))) return redirect("/signup?taken=yes");
   // Nor create a second account.
   if (!(await endSignup(env.DB, kept.secret))) return expired();
-  const { userId, ...failed } = account ? { userId: account.id } : await createAccount(env.DB, kept.person);
+  const { userId, ...failed } = account ? { userId: account.id } : await createAccount(env.DB, kept.person, kept.choice.username);
   if (failed.error) return refuse(failed, kept.person);
   const codes = await addAuthenticator(env.DB, userId, { secret, label, step });
   // Somebody else has just added an app to this account. Theirs counts.
@@ -140,7 +148,7 @@ export async function verified({ request, env, form }) {
     const opened = await openAccount(env.DB, kept.person, userId);
     if (opened.error) return refuse(opened, kept.person);
   }
-  return recoveryPage(codes, { next: TARGETS[kept.to] ?? "/", cookies: await signedIn(env, userId) });
+  return recoveryPage(codes, { next: after(kept, account), cookies: await signedIn(env, userId) });
 }
 
 const signedIn = async (env, userId) => [clearSignup, cookie(SESSION_COOKIE, await createSession(env.DB, userId), SESSION_SECONDS)];
