@@ -157,6 +157,7 @@ before(async () => {
           name: "registry",
           modules: modules("registry-proxy/src/entry.js"),
           r2Buckets: { ARTIFACTS: "artifacts" },
+          serviceBindings: { SEARCH: { name: "mcp", entrypoint: "finder" } },
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: { EDGE_PUBLISH_ENABLED: "true", EDGE_PUBLISH_TOKEN: OPERATOR, REGISTRY_BACKEND: "edge", ORIGIN_URL: "" },
         },
@@ -164,7 +165,7 @@ before(async () => {
           ...shared,
           name: "accounts",
           modules: modules("accounts/src/index.js"),
-          serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" }, EMAIL: { name: "mail", entrypoint: "Mail" } },
+          serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" }, SEARCH: { name: "mcp", entrypoint: "finder" }, EMAIL: { name: "mail", entrypoint: "Mail" } },
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: {
             DOMAIN_MAIL_FROM: "codes@mail.test", TOTP_KEY,
@@ -186,6 +187,19 @@ before(async () => {
           name: "app",
           modules: modules("app-proxy/src/index.js"),
           serviceBindings: { ACCOUNTS: "accounts" },
+        },
+        {
+          // Stands in for the model and the index: a search for "near a/b c/d" is near a/b and c/d.
+          name: "mcp",
+          modules: true,
+          compatibilityDate: "2026-08-28",
+          script: `export default { fetch: () => new Response(null, { status: 404 }) };
+            export const finder = { async fetch(request) {
+              const { query } = await request.json();
+              if (query === "down") return new Response("down", { status: 503 });
+              const names = query.startsWith("near ") ? query.slice(5).split(" ") : [];
+              return Response.json({ packages: names.map((one) => ({ org: one.split("/")[0], name: one.split("/")[1] })) });
+            } };`,
         },
         {
           // Stands in for Cloudflare's email service.
@@ -2218,8 +2232,12 @@ test("one account publishes 1 GiB a day, and the operator has no limit", async (
   for (let n = 0; n < 7; n += 1) assert.equal((await publish(OPERATOR, "legacy-co", `many${n}`)).status, 201);
 });
 
+// Every page view is another reader, so that the limit for one address does not count them together.
+let readers = 0;
 const view = async (path, cookie) => {
-  const response = await call("app", `${SITE}${path}`, { headers: { cookie: cookie ?? "" } });
+  readers += 1;
+  const address = `10.0.${readers >> 8}.${readers & 255}`;
+  const response = await call("app", `${SITE}${path}`, { headers: { cookie: cookie ?? "", "cf-connecting-ip": address } });
   return { status: response.status, headers: response.headers, html: await response.text() };
 };
 
@@ -2414,6 +2432,69 @@ test("anybody can go from all packages to an org and its packages", async () => 
   assert.doesNotMatch((await view("/packages/open-org/net.http")).html, /1\.1\.0/, "a version that was taken down");
   await db.prepare("UPDATE versions SET removed_at = NULL WHERE org = 'open-org'").run();
   assert.match((await view("/orgs/open-org", pat)).html, /<h2>Members/, "a member still sees everything");
+});
+
+test("packages and orgs are found by what they do", async () => {
+  const sam = await signIn(9080, "near-sam");
+  await proveLogin("near-sam", "near-org");
+  await post("/orgs", sam, { org: "near-org" });
+  const token = await tokenFor(sam);
+  for (const segment of ["sql.pool", "sql.gone"]) assert.equal((await publish(token, "near-org", segment)).status, 201);
+  await post("/packages/yank", sam, { org: "near-org", name: "sql.gone", version: "1.0.0", yanked: "yes" });
+  const q = (query) => encodeURIComponent(query);
+  const near = q("near near-org/sql.gone near-org/sql.pool nobody/x.y");
+
+  const packages = await view(`/packages?q=${near}`);
+  assert.match(packages.html, /<h2>Similar to your search<\/h2>[^]*near-org\/sql\.pool/);
+  assert.doesNotMatch(packages.html, /sql\.gone<|packages\/nobody|Nothing matches/);
+  const both = await view(`/packages?q=sql.pool`);
+  assert.doesNotMatch(both.html, /Similar to your search/);
+
+  const orgs = await view(`/organizations?q=${near}`);
+  assert.match(orgs.html, /href="\/orgs\/near-org">[^]*@near-org\.sql\.pool<\/span>/);
+  assert.doesNotMatch(orgs.html, /sql\.gone<|orgs\/nobody|open-org/);
+  assert.match((await view("/organizations?q=near-o")).html, /href="\/orgs\/near-org"/, "by name");
+  assert.match((await view(`/organizations?q=${q("near near-org/sql.gone")}`)).html, /Nothing matches/);
+  for (const path of ["/organizations?q=down", "/packages?q=down"]) {
+    const { status, html } = await view(path);
+    assert.deepEqual([status, /Nothing matches/.test(html)], [200, true], path);
+  }
+
+  const search = async (query) => (await (await call("registry", `${REGISTRY}/v1/search?${query}`)).json()).items.map(({ org, project, name }) => `${org}/${project}.${name}`);
+  assert.deepEqual(await search(`q=${near}`), ["near-org/sql.pool"]);
+  assert.deepEqual(await search(`q=${near}&offset=1`), [], "only on the first page");
+  assert.deepEqual(await search("q=down"), []);
+
+  // D1 refuses long LIKE patterns, and people ask in whole sentences.
+  const sentence = q("about a library that parses dates with time zones and formats them, 50% faster_than others");
+  assert.deepEqual(await search(`q=${sentence}`), []);
+  for (const path of ["/packages", "/organizations"]) assert.equal((await view(`${path}?q=${sentence}`)).status, 200, path);
+  assert.deepEqual(await search(`q=${q("ABOUT SQL.POOL")}`), ["near-org/sql.pool"], "in any case");
+});
+
+test("a version is scanned when it is published, and only members see where a secret is", async () => {
+  const kim = await signIn(9070, "scan-kim");
+  await proveLogin("scan-kim", "scan-org");
+  await post("/orgs", kim, { org: "scan-org" });
+  const token = await tokenFor(kim);
+  const leak = `zpkg_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;
+  const refused = await publish(token, "scan-org", "net.leak", "1.0.0", `key = ${leak}`);
+  const answer = await refused.json();
+  assert.deepEqual([refused.status, answer.error], [422, "secret_in_package"]);
+  assert.match(answer.detail, /^file\.txt, line 1 has a token/);
+  assert.ok(!JSON.stringify(answer).includes(leak));
+  assert.equal((await call("registry", `${REGISTRY}/v1/packages/scan-org/net.leak`)).status, 404, "nothing was stored");
+
+  const key = `-----BEGIN ${"PRIVATE"} KEY-----\n${Buffer.from(crypto.getRandomValues(new Uint8Array(96))).toString("base64")}`;
+  assert.equal((await publish(token, "scan-org", "net.http", "1.0.0", key)).status, 201);
+  const open = await view("/packages/scan-org/net.http");
+  assert.match(open.html, /<h2>Security scan<\/h2>[^]*a private key/);
+  assert.doesNotMatch(open.html, /file\.txt/);
+  assert.match((await view("/packages/scan-org/net.http", kim)).html, /a private key[^]*<code>file\.txt<\/code>, line 1/);
+  assert.equal((await publish(token, "scan-org", "net.http", "1.0.1")).status, 201);
+  assert.match((await view("/packages/scan-org/net.http")).html, /Nothing was found/);
+  await db.prepare("DELETE FROM version_scans WHERE org = 'scan-org'").run();
+  assert.match((await view("/packages/scan-org/net.http")).html, /has not been scanned yet/);
 });
 
 test("anybody can look at the files of a small package", async () => {

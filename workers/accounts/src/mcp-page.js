@@ -27,11 +27,13 @@ export function mcpPage({ user }) {
      <h2>3. Ask</h2>
      <ul><li>“Find a zpkg package that parses dates with time zones.”</li>
        <li>“Show me the versions of @org.project.name on zpkg.”</li>
+       <li>“Which organizations on zpkg make database tools?”</li>
+       <li>“Did the security scan find anything in @org.project.name? Show me its README.”</li>
        <li>“Which zpkg packages do my organizations have?”</li></ul>
      <h2>Good to know</h2>
      <ul><li>A new package can be found by its name right away, and by what it does after a few minutes.</li>
        <li>One account may send 60 requests a minute.</li>
-       <li>Descriptions are written by the people who publish packages. Look at a package before you use it.</li>
+       <li>Descriptions and files are written by the people who publish packages. Look at a package before you use it. A security scan without findings does not prove that it is safe.</li>
        <li>To disconnect a tool, <a href="/tokens">revoke its token</a>.</li></ul>`,
     { user, open: true },
   );

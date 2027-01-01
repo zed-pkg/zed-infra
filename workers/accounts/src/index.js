@@ -27,6 +27,7 @@ import {
   sessionUser,
 } from "../../shared/registry-db.js";
 import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
+import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { isOperator } from "../../shared/org-codes.js";
 import * as codes from "./codes.js";
@@ -217,7 +218,11 @@ function browseOrgs(context) {
 async function onePackage(context) {
   const { env, user, params } = context;
   const found = user && (await packageOfUser(env.DB, user.id, params.org, params.name));
-  return found ? packagePage(user, found) : open.showPackage(context);
+  if (!found) return open.showPackage(context);
+  const newest = found.versions[0];
+  // Members also see where secrets are.
+  const scan = newest && (await scanOf(env.DB, { ...params, version: newest.version }, { all: true }));
+  return packagePage(user, found, scan);
 }
 
 async function yank({ request, env, user }) {
