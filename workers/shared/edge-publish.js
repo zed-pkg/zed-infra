@@ -31,6 +31,9 @@
  * - The Atto manifest in the archive must have the name it is published by,
  *   because the compilers read the name there.
  *
+ * - Every archive is scanned (`package-scan.js`). One with a live token in it is
+ *   refused; everything else that is found is kept and shown.
+ *
  * Everything written lands under the same R2 keys the CDN Worker already
  * serves, so a package published this way is readable by the existing public
  * path with no further deployment.
@@ -40,10 +43,12 @@ import { manifestProblem, readManifest } from "./artifact-manifest.js";
 import { findCircles, MAX_DEPENDENCIES, MAX_FOLLOWED, ownDependencies } from "./circular.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
+import { refusalOf, scanArchive } from "./package-scan.js";
 import { isPackageCoordinate, packageName, splitPackageSegment } from "./package-segment.js";
 import { stillMayPublish } from "./org-transfers.js";
 import { countUpload, hasMembers, installableVersions, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
+import { saveScan } from "./version-scans.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
 export const PUBLISH_META_FIELD = "meta";
@@ -743,9 +748,11 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     };
   }
 
-  const manifest = await readManifest(bytes, packageName(route.org, route.name), route.version);
-  if (manifest.problem) return { status: 422, body: { error: "invalid_artifact", detail: manifest.problem } };
-  const dependencies = ownDependencies(manifest.dependencies);
+  const scan = await scanArchive(bytes, route);
+  if (scan.problem) return { status: 422, body: { error: "invalid_artifact", detail: scan.problem } };
+  const leak = refusalOf(scan);
+  if (leak) return { status: 422, body: { error: "secret_in_package", detail: leak } };
+  const dependencies = ownDependencies(scan.dependencies);
   if (Object.keys(dependencies).length > MAX_DEPENDENCIES) {
     return { status: 422, body: { error: "too_many_dependencies", detail: `a package may have at most ${MAX_DEPENDENCIES} dependencies` } };
   }
@@ -841,7 +848,11 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
   });
   if (claimed === null) return alreadyPublished(env, route, versionKey, digest);
 
-  if (env.DB) await recordVersion(env.DB, route, versionMetadata, record);
+  if (env.DB) {
+    await recordVersion(env.DB, route, versionMetadata, record);
+    // The version exists now. Without this row the scanner Worker scans it.
+    await saveScan(env.DB, route, scan).catch((error) => console.error("could not save a scan", error));
+  }
 
   // GitHub Packages is a second home for the same bytes, so the package
   // survives losing the bucket. It runs only inside this already-authenticated
