@@ -262,7 +262,8 @@ test("a transfer held by the switch gets a new week", async () => {
 });
 
 test("a transfer names one account here, also when the person has several", async () => {
-  const person = { provider: "github", subject: String(count * 100 + 1), login: `bo-${count}` };
+  const subject = String(count * 100 + 1);
+  const person = { provider: "github", subject, login: `bo-${count}`, email: `${subject}@x.test`, emailVerified: true };
   const { userId: second } = await createAccount(db, person, `bo-two-${count}`, T0);
   const to = { provider: "zpkg", subject: second, login: `bo-two-${count}` };
   assert.equal((await startTransfer(db, second, org, to, T0)).error, "not_an_owner");
