@@ -112,8 +112,7 @@ export function signUpPage(providers, to) {
        use already, and enter a code from an authenticator app such as Authy on your phone.</p>
      ${serviceButtons(providers, "/signup", "Sign up", to)}
      <p>Do you have an account? <a href="/login${to && `?to=${escape(to)}`}">Sign in</a>.</p>
-     <p class="note">A new account needs an email address that the service has verified. Atlassian may not tell us that, so
-       sign up with another service first and add Atlassian afterwards. ${WHAT_WE_READ}</p>`,
+     <p class="note">A new account needs an email address that the service has verified. You can add more services later. ${WHAT_WE_READ}</p>`,
     { open: true },
   );
 }
