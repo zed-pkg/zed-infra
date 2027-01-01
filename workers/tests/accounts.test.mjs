@@ -2106,6 +2106,16 @@ test("one network cannot keep the others from asking", async () => {
   assert.deepEqual([answers[0], answers.at(-1)], ["expired_token", "slow_down"]);
 });
 
+test("requests that are over go away every hour, also when nobody asks again", async () => {
+  const [old, open] = [await asks("/cli/start", { name: "old", scopes: ["upload"], days: 1 }), await asks("/cli/start", { name: "open", scopes: ["upload"], days: 1 })];
+  await db.prepare("UPDATE cli_requests SET expires_at = unixepoch() WHERE code = ?").bind(old.user_code).run();
+  for (const worker of ["accounts", "accounts-as-deployed"]) {
+    assert.equal((await (await mf.getWorker(worker)).scheduled({ scheduledTime: new Date(), cron: "41 * * * *" })).outcome, "ok");
+    const { results } = await db.prepare("SELECT code FROM cli_requests WHERE code IN (?, ?)").bind(old.user_code, open.user_code).all();
+    assert.deepEqual(results, [{ code: open.user_code }], worker);
+  }
+});
+
 test("a program can ask only for what a token can have", async () => {
   for (const more of [{ name: "" }, { name: "a\nb" }, { days: 0 }, { days: 366 }, { days: "1" }, { scopes: [] }, { scopes: ["root"] }, { scopes: ["upload", "upload"] }, { scopes: "upload" }, { org: "A B" }, { org: "acme", scopes: ["claim"] }]) {
     const answer = await program(more);

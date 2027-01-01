@@ -31,6 +31,7 @@ import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { isOperator } from "../../shared/org-codes.js";
+import { forgetExpired } from "../../shared/cli-requests.js";
 import * as cli from "./cli.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
@@ -93,6 +94,7 @@ export default {
   },
 
   async scheduled(event, env) {
+    await forgetExpired(env.DB).run();
     if (!transfersOn(env)) return holdTransfers(env.DB);
     console.log(`${await finishTransfers(env.DB)} orgs changed hands`);
   },
