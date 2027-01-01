@@ -150,7 +150,7 @@ export function choosePage({ login }, service, accounts, canCreate) {
 /** Each address once, the main one of the oldest sign-in first, with the services that know it. */
 function addressesOf(identities) {
   const found = new Map();
-  const all = identities.flatMap(({ provider, emails }) => (emails ?? []).map((email) => ({ ...email, provider })));
+  const all = identities.flatMap(({ provider, emails }) => emails.map((email) => ({ ...email, provider })));
   for (const { email, provider } of [...all.filter(({ main }) => main), ...all.filter(({ main }) => !main)]) {
     found.set(email, (found.get(email) ?? new Set()).add(providerName(provider)));
   }
@@ -159,7 +159,7 @@ function addressesOf(identities) {
 
 export function accountPage(user, identities, providers, firstAvatar) {
   const [primary, ...others] = addressesOf(identities);
-  const unseen = identities.filter(({ emails }) => emails === null).map(({ provider }) => providerName(provider));
+  const unseen = identities.filter(({ emails }) => emails.length === 0).map(({ provider }) => providerName(provider));
   const rows = identities.map(
     (row) => `<tr><td>${escape(providerName(row.provider))}</td><td>${escape(row.login)}</td>
       <td>${row.added_at === null ? "" : day(row.added_at)}</td></tr>`,
@@ -171,7 +171,7 @@ export function accountPage(user, identities, providers, firstAvatar) {
     `<div class="person">${avatar(user, 72)}<div><p><strong>${escape(user.login)}</strong></p>
        <p>Primary email: ${primary ?? "not known"}</p>
        ${others.length ? `<p>Other emails:</p><ul>${others.map((one) => `<li>${one}</li>`).join("")}</ul>` : ""}</div></div>
-     ${unseen.length ? `<p class="notice">We do not know your address at ${escape([...new Set(unseen)].join(", "))} yet. It appears here after your next sign-in there.</p>` : ""}
+     ${unseen.length ? `<p class="notice">We have no verified email address from ${escape([...new Set(unseen)].join(", "))}. If you have one there, it appears here after your next sign-in with that service.</p>` : ""}
      <p><a href="/login?to=account">Switch to another account</a> or <a href="/signup?other=yes">create another one</a>.</p>
      <h2 id="picture">Your picture</h2><form method="post" action="/account/avatar" class="buttons avatars">${choices
        .map((n) => `<button name="avatar" value="${n}" aria-label="Picture ${n + 1}"${n === user.avatar ? " disabled" : ""}>${avatar({ id: user.id, avatar: n }, 48)}</button>`)

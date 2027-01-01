@@ -274,20 +274,20 @@ async function refresh(db, userId, person, now) {
 }
 
 /**
- * How this person can sign in, each with its addresses. `emails` is null when
- * the address is known only as a hash, until the next sign-in with it.
+ * How this person can sign in, each with its addresses. `emails` is empty when
+ * the service has verified none, and for an old sign-in until the next one.
  */
 export async function identitiesOf(db, userId) {
   const { results } = await db
     .prepare(
-      `SELECT provider, login, added_at, email_sha256 IS NOT NULL AS hashed,
+      `SELECT provider, login, added_at,
          (SELECT json_group_array(json_object('email', email, 'main', is_main) ORDER BY is_main DESC, email) FROM identity_emails e
           WHERE e.provider = i.provider AND e.subject = i.subject) AS emails
        FROM identities i WHERE user_id = ? ORDER BY added_at, rowid`,
     )
     .bind(userId)
     .all();
-  return results.map(({ hashed, emails, ...row }) => ({ ...row, emails: hashed ? null : JSON.parse(emails) }));
+  return results.map(({ emails, ...row }) => ({ ...row, emails: JSON.parse(emails) }));
 }
 
 /** What belongs to each of these accounts, to tell them apart. */
