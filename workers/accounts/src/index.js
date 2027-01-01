@@ -30,7 +30,7 @@ import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../.
 import { isOperator } from "../../shared/org-codes.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
-import { checkRecord, showRecord } from "./domains.js";
+import { checkCode, checkRecord, sendCode, showRecord } from "./domains.js";
 import {
   newTokenPage,
   notClaimedPage,
@@ -124,6 +124,8 @@ const SIGNED_IN = {
   "POST /account/connect": withForm(connect),
   "GET /domains": showRecord,
   "POST /domains": withForm(checkRecord),
+  "POST /domains/mail": withForm(sendCode),
+  "POST /domains/code": withForm(checkCode),
   "GET /codes": codes.list,
   "POST /codes": withForm(codes.issue),
   "POST /codes/cancel": withForm(codes.cancel),

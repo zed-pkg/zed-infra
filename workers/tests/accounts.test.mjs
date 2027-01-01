@@ -161,9 +161,10 @@ before(async () => {
           ...shared,
           name: "accounts",
           modules: modules("accounts/src/index.js"),
-          serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" } },
+          serviceBindings: { REGISTRY: { name: "registry", entrypoint: "site" }, EMAIL: { name: "mail", entrypoint: "Mail" } },
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } },
           bindings: {
+            DOMAIN_MAIL_FROM: "codes@mail.test",
             PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true", OPERATORS: "github:999999 github:4600",
             ...Object.fromEntries(
               ["GITHUB", "GITLAB", "GOOGLE", "ATLASSIAN", "BITBUCKET", "HUGGINGFACE"].flatMap((one) => [[`${one}_CLIENT_ID`, "id"], [`${one}_CLIENT_SECRET`, "secret"]]),
@@ -182,6 +183,22 @@ before(async () => {
           name: "app",
           modules: modules("app-proxy/src/index.js"),
           serviceBindings: { ACCOUNTS: "accounts" },
+        },
+        {
+          // Stands in for Cloudflare's email service.
+          name: "mail",
+          modules: true,
+          compatibilityDate: "2026-08-28",
+          script: `import { WorkerEntrypoint } from "cloudflare:workers";
+            const sent = [];
+            export class Mail extends WorkerEntrypoint {
+              async send(message) {
+                if (message.to.startsWith("hostmaster@")) throw Object.assign(new Error("no"), { code: "E_RECIPIENT_SUPPRESSED" });
+                sent.push(message);
+                return { messageId: "1" };
+              }
+            }
+            export default { fetch: () => Response.json(sent.splice(0)) };`,
         },
         {
           name: "asks-registry",
@@ -737,6 +754,60 @@ test("a domain is proved by a TXT record that is made for this person", async ()
   await proveDomain("else", "dora-co");
   const { n } = await db.prepare("SELECT count(*) AS n FROM account_proofs WHERE account = 'dora-co'").first();
   assert.equal(n, 2);
+});
+
+test("a domain is proved by a code that is mailed to its administrator", async () => {
+  const cookie = await signIn(545, "mia <b>");
+  const mails = async () => (await call("mail", "https://mail.test/")).json();
+  const send = async (mailbox, domain = "mia-co.org", who = cookie) => (await post("/domains/mail", who, { domain, mailbox })).text();
+  const use = async (code, domain = "mia-co.org", who = cookie) => post("/domains/code", who, { domain, code });
+  const proofs = async () => (await db.prepare("SELECT subject, account FROM account_proofs WHERE subject LIKE 'mia-%'").all()).results;
+
+  assert.match((await view("/domains?domain=mia-co.org", cookie)).html, /<option value="admin">admin@mia-co\.org/);
+  for (const mailbox of ["mia", "", "admin@evil.test,admin", "Admin"]) assert.match(await send(mailbox), /Choose one of the addresses/);
+  assert.equal((await post("/domains/mail", cookie, { domain: "mia.github.io", mailbox: "admin" })).status, 400);
+  assert.match(await send("hostmaster"), /could not send a message to hostmaster@mia-co\.org/);
+  assert.deepEqual(await mails(), []);
+
+  const html = await send("admin", "https://www.Mia-Co.org/");
+  assert.match(html, /We sent a code to admin@mia-co\.org/);
+  const [mail, ...more] = await mails();
+  assert.equal(more.length, 0);
+  assert.deepEqual([mail.to, mail.from.email], ["admin@mia-co.org", "codes@mail.test"]);
+  assert.ok(!mail.text.includes("mia <b>"), "a name that somebody chose is not in the message");
+  const code = mail.text.match(/zpkg-domain-[0-9a-f]{40}/)[0];
+  assert.ok(!html.includes(code));
+  assert.ok(!JSON.stringify((await db.prepare("SELECT * FROM domain_codes").all()).results).includes(code.slice(12)));
+
+  const other = await signIn(546, "mallory");
+  for (const [text, domain, who] of [["", undefined, cookie], [`${code}0`, undefined, cookie], [code, "mia-co.com", cookie], [code, undefined, other]]) {
+    assert.match(await (await use(text, domain, who)).text(), /This code does not work/);
+  }
+  await db.prepare("UPDATE domain_codes SET expires_at = expires_at - 86400").run();
+  assert.match(await (await use(code)).text(), /This code does not work/);
+  assert.deepEqual(await proofs(), []);
+  await db.prepare("UPDATE domain_codes SET expires_at = expires_at + 86400").run();
+  assert.equal((await use(` ${code.toUpperCase()} `)).headers.get("location"), "/orgs");
+  assert.deepEqual(await proofs(), [{ subject: "mia-co.org", account: "mia-co" }]);
+
+  // Two went to this domain already, one of which failed. A third is the last, whoever asks.
+  assert.match(await send("postmaster", "mia-co.org", other), /We sent a code/);
+  assert.match(await send("admin"), /Enough messages were sent today/);
+  for (const ending of ["com", "net", "dev"]) assert.match(await send("admin", `mia-co.${ending}`), /We sent a code/);
+  assert.match(await send("admin", "mia-co.app"), /Enough messages were sent today/, "five a day for one person");
+  assert.equal((await mails()).length, 4);
+  await db.prepare("UPDATE domain_codes SET expires_at = unixepoch() - 1").run();
+  assert.match(await send("admin"), /We sent a code/);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM domain_codes").first()).n, 1, "old rows are deleted");
+  await mails();
+});
+
+test("without a sender address no mail is offered or sent", async () => {
+  const cookie = await signIn(547, "nomail");
+  const page = await call("accounts-as-deployed", `${SITE}/domains?domain=nomail.org`, { headers: { cookie } });
+  const html = await page.text();
+  assert.match(html, /_zpkg\.nomail\.org/);
+  assert.doesNotMatch(html, /domains\/mail/);
 });
 
 test("an owner of a GitHub organization can claim its name, and a member cannot", async () => {
@@ -1484,7 +1555,7 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/domains", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }
