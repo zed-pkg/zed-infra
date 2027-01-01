@@ -3,9 +3,10 @@
  *
  * A row is read before the rows it refers to. Nothing here is ever deleted
  * while something refers to it, so a copy taken during writes still has every
- * parent. `sessions` is left out: people can sign in again.
+ * parent. `sessions` and
+ * `account_proofs` are left out: people can sign in again.
  */
-export const TABLES = ["versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identities", "users"];
+export const TABLES = ["org_transfers", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "identities", "users"];
 
 const FORMAT = 1;
 const PAGE = 500;

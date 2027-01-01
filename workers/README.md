@@ -13,7 +13,7 @@ cannot: GitHub and *public* native registries as a read-only backup when
 | `web-proxy` | `web.zpkg.net` | Redirects to `app.zpkg.net`. |
 | `app-proxy` | `app.zpkg.net` | Holds the address of the website, and hands every request to `accounts`. |
 | `user-proxy` | `user.zpkg.net` | Redirects to `app.zpkg.net`. |
-| `accounts` | `auth.zpkg.net` | The website `app.zpkg.net`: sign in with GitHub, packages, organizations and tokens. It reads the `zpkg-registry` D1 database and has no access to R2. To claim an organization or withdraw a version it asks `registry-proxy` through the entry point `site`, which has no address. `auth.zpkg.net` only leads to the website, and is where GitHub returns to. |
+| `accounts` | `auth.zpkg.net` | The website `app.zpkg.net`: sign in with GitHub, GitLab, Google or Atlassian, packages, organizations and tokens. Anybody can look at `/packages`, `/orgs/<org>` and `/packages/<org>/<name>` without signing in. It reads the `zpkg-registry` D1 database and has no access to R2. To claim an organization, publish or withdraw a version it asks `registry-proxy` through the entry point `site`, which has no address. `auth.zpkg.net` only leads to the website, and is where the providers return to. |
 | `org-proxy` | `org.zpkg.net` | Originless Custom Domain for organization login. `/zed-pkg`, `/orgs/zed-pkg`, and `/login?org=zed-pkg` redirect only to `https://app.zpkg.net/orgs`. Unknown paths and untrusted redirect input fail before I/O. |
 
 `cdn.zpkg.net` uses its existing proxied DNS record plus the exact

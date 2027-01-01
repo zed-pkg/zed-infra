@@ -1,18 +1,24 @@
 /**
  * Whether the publisher controls the repository a manifest names.
  *
- * The same rule and the same file as `zed-api-server.rs`: a line with the
- * org's own id, in the repository or in its owner's `.github` repository.
+ * The proof is a line with the org's own id, in the repository or, on GitHub,
+ * in its owner's `.github` repository. `zed-api-server.rs` has the same rule
+ * for GitHub.
  *
- * Names on GitHub can change hands, and an old name may lead to somebody
- * else's repository. So a redirected name is refused, and the `.github`
- * repository counts only if the same account, by its permanent id, owns both.
+ * Names on GitHub and GitLab can change hands, and an old name may lead to
+ * somebody else's repository. So a redirected name is refused, and the
+ * `.github` repository counts only if the same account, by its permanent id,
+ * owns both.
  */
 
 export const CONTROL_FILE = ".well-known/zpkg-verify.txt";
 const MAX_CONTROL_FILE_BYTES = 64 * 1024;
 const API = "https://api.github.com";
 const GITHUB = /^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
+
+const GITLAB_API = "https://gitlab.com/api/v4";
+/** A project can be in groups within groups. A part of its own, `-`, leads to GitLab's other pages. */
+const GITLAB = /^https:\/\/gitlab\.com\/((?:\w[\w.-]*\/)+\w[\w.-]*?)(?:\.git)?\/?$/;
 
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/;
 const MAX_URL_LENGTH = 2048;
@@ -36,11 +42,12 @@ export const controlLine = (orgId) => `zpkg-verify=${orgId}`;
 
 /**
  * `{ check, repoId }`. `check` is "proven", "unproven", "unreadable", or
- * "unchecked_host" for a host we cannot check. `repoId` is GitHub's permanent
- * id of a proven repository, otherwise null.
+ * "unchecked_host" for a host we cannot check. `repoId` is the host's
+ * permanent id of a proven repository, otherwise null.
  */
 export async function repoControl(repoUrl, orgId, { credentials = null, get = fetch } = {}) {
   if (!isPublicUrl(repoUrl)) return { check: "unreadable", repoId: null };
+  if (namesGitlab(repoUrl)) return gitlabControl(repoUrl, orgId, get);
   const match = GITHUB.exec(repoUrl);
   if (!match || /^\.+$/.test(match[1]) || /^\.+$/.test(match[2])) {
     return { check: namesGithub(repoUrl) ? "unreadable" : "unchecked_host", repoId: null };
@@ -58,6 +65,53 @@ export async function repoControl(repoUrl, orgId, { credentials = null, get = fe
   const shared = await repository(owner, ".github", read);
   if (shared.ownerId !== found.ownerId) return refused("unproven");
   return (await namesOrg(owner, ".github", orgId, read)) ? proven : refused("unproven");
+}
+
+async function gitlabControl(repoUrl, orgId, get) {
+  const refused = (check) => ({ check, repoId: null });
+  const path = GITLAB.exec(repoUrl)?.[1];
+  if (!path) return refused("unreadable");
+  const project = `/projects/${encodeURIComponent(path)}`;
+  const found = await ask(get, `${GITLAB_API}${project}`);
+  if (found.status !== 200) {
+    await found.body?.cancel();
+    return refused(found.status === 404 ? "unproven" : "unreadable");
+  }
+  const { id, path_with_namespace: name } = await found.json();
+  if (!Number.isSafeInteger(id)) throw new Error("GitLab answered without a project id");
+  if (name?.toLowerCase() !== path.toLowerCase()) return refused("unreadable");
+  const file = await ask(get, `${GITLAB_API}/projects/${id}/repository/files/${encodeURIComponent(CONTROL_FILE)}/raw?ref=HEAD`);
+  return (await hasLine(file, orgId)) ? { check: "proven", repoId: id } : refused("unproven");
+}
+
+const namesGitlab = (repoUrl) => /^https:\/\/(?:www\.)?gitlab\.com(?:\/|$)/i.test(repoUrl);
+
+/**
+ * The commit that a tag of a public repository names now, and where its code
+ * can be fetched: `{ commit, archive }`. Null when there is no such tag, and
+ * undefined for a host where we cannot look.
+ */
+export async function resolveTag(repoUrl, tag, { credentials = null, get = fetch } = {}) {
+  if (!isPublicUrl(repoUrl)) return undefined;
+  const gitlab = GITLAB.exec(repoUrl)?.[1];
+  const [, owner, repo] = GITHUB.exec(repoUrl) ?? [];
+  if (!gitlab && !owner) return undefined;
+  if (!/^[\w.+@/-]{1,255}$/.test(tag) || tag.split("/").some((part) => /^\.*$/.test(part))) return null;
+  const response = gitlab
+    ? await ask(get, `${GITLAB_API}/projects/${encodeURIComponent(gitlab)}/repository/tags/${encodeURIComponent(tag)}`)
+    : await githubGet(`/repos/${owner}/${repo}/commits/tags/${encodeURIComponent(tag)}`, "application/vnd.github.sha", credentials, get);
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    return null;
+  }
+  const commit = gitlab ? (await response.json()).commit?.id : (await response.text()).trim();
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commit)) throw new Error("no commit in the answer about a tag");
+  return {
+    commit,
+    archive: gitlab
+      ? `https://gitlab.com/${gitlab}/-/archive/${commit}/${gitlab.split("/").at(-1)}-${commit}.tar.gz`
+      : `https://codeload.github.com/${owner}/${repo}/tar.gz/${commit}`,
+  };
 }
 
 /** An address written so that it could mean GitHub without looking like it. */
@@ -81,7 +135,10 @@ async function repository(owner, repo, read) {
 }
 
 async function namesOrg(owner, repo, orgId, read) {
-  const response = await read(`/repos/${owner}/${repo}/contents/${CONTROL_FILE}`, "application/vnd.github.raw+json");
+  return hasLine(await read(`/repos/${owner}/${repo}/contents/${CONTROL_FILE}`, "application/vnd.github.raw+json"), orgId);
+}
+
+async function hasLine(response, orgId) {
   if (response.status !== 200) {
     await response.body?.cancel();
     return false;
@@ -98,10 +155,15 @@ async function namesOrg(owner, repo, orgId, read) {
 async function githubGet(path, accept, credentials, get) {
   const headers = { accept, "user-agent": "zpkg-registry" };
   if (credentials) headers.authorization = `Basic ${btoa(`${credentials.id}:${credentials.secret}`)}`;
-  const response = await get(`${API}${path}`, { headers, redirect: "manual", signal: AbortSignal.timeout(5000) });
+  return ask(get, `${API}${path}`, headers);
+}
+
+/** A used-up quota or a failure is an error, so that it never counts as an answer. */
+async function ask(get, url, headers = { "user-agent": "zpkg-registry" }) {
+  const response = await get(url, { headers, redirect: "manual", signal: AbortSignal.timeout(5000) });
   if ([401, 403, 429].includes(response.status) || response.status >= 500) {
     await response.body?.cancel();
-    throw new Error(`GitHub answered ${response.status}`);
+    throw new Error(`${new URL(url).hostname} answered ${response.status}`);
   }
   return response;
 }

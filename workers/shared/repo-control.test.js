@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { controlLine, isPublicUrl, repoControl } from "./repo-control.js";
+import { controlLine, isPublicUrl, repoControl, resolveTag } from "./repo-control.js";
 
 const ORG = "6b1f7a52-6f0a-4e0e-9a63-0c2f6f3c9a10";
 const LINE = controlLine(ORG);
@@ -63,7 +63,7 @@ test("an unusual spelling of a GitHub address is refused without a request", asy
     assert.equal((await repoControl(url, ORG, { get })).check, "unreadable", url);
     assert.deepEqual(seen, []);
   }
-  assert.equal((await answer({}, "https://gitlab.com/acme/tool")).check, "unchecked_host");
+  assert.equal((await answer({}, "https://codeberg.org/acme/tool")).check, "unchecked_host");
 });
 
 test("only a public https address or GitHub's ssh form is kept", async () => {
@@ -89,4 +89,51 @@ test("GitHub is asked as the OAuth app when it is configured", async () => {
   const { get, seen } = github({});
   await repoControl(TOOL, ORG, { get, credentials: { id: "id", secret: "secret" } });
   assert.equal(seen[0].authorization, `Basic ${btoa("id:secret")}`);
+});
+
+/** `answers` maps the end of an API address to a status, a text or an object. */
+const gitlab = (answers) => async (url, { redirect }) => {
+  assert.equal(redirect, "manual");
+  const answer = answers[url.replace("https://gitlab.com/api/v4/projects/", "")] ?? 404;
+  if (typeof answer === "number") return new Response(null, { status: answer });
+  return typeof answer === "string" ? new Response(answer) : Response.json(answer);
+};
+const FILE = "7/repository/files/.well-known%2Fzpkg-verify.txt/raw?ref=HEAD";
+
+test("a GitLab project is proven by the same line", async () => {
+  const check = (answers, url = "https://gitlab.com/Acme/net/tool.git") => repoControl(url, ORG, { get: gitlab(answers) });
+  const project = { id: 7, path_with_namespace: "acme/net/tool" };
+  assert.deepEqual(await check({ "Acme%2Fnet%2Ftool": project, [FILE]: `${LINE}\n` }), { check: "proven", repoId: 7 });
+  assert.deepEqual(await check({ "Acme%2Fnet%2Ftool": project, [FILE]: "zpkg-verify=another" }), UNPROVEN);
+  assert.deepEqual(await check({ "Acme%2Fnet%2Ftool": project }), UNPROVEN);
+  assert.deepEqual(await check({}), UNPROVEN);
+  assert.equal((await check({ "Acme%2Fnet%2Ftool": 301 })).check, "unreadable", "renamed");
+  assert.equal((await check({ "Acme%2Fnet%2Ftool": { ...project, path_with_namespace: "new/tool" } })).check, "unreadable");
+  await assert.rejects(check({ "Acme%2Fnet%2Ftool": 429 }));
+  for (const url of ["https://gitlab.com/acme", "https://gitlab.com/acme/tool/-/tree/main", "https://GitLab.com/acme/tool", "https://www.gitlab.com/acme/tool", "https://gitlab.com/acme/../tool"]) {
+    assert.equal((await repoControl(url, ORG, { get: () => assert.fail("asked GitLab") })).check, "unreadable", url);
+  }
+});
+
+test("a tag leads to its commit and to the code of that commit", async () => {
+  const commit = "a".repeat(40);
+  const seen = [];
+  const get = (answer) => async (url) => {
+    seen.push(url);
+    return typeof answer === "number" ? new Response(null, { status: answer }) : new Response(answer);
+  };
+  assert.deepEqual(await resolveTag(TOOL, "cli/v1.0", { get: get(commit) }), {
+    commit, archive: `https://codeload.github.com/acme/tool/tar.gz/${commit}`,
+  });
+  assert.deepEqual(seen, ["https://api.github.com/repos/acme/tool/commits/tags/cli%2Fv1.0"]);
+  assert.deepEqual(await resolveTag("https://gitlab.com/acme/net/tool", "v1", { get: get(JSON.stringify({ commit: { id: commit } })) }), {
+    commit, archive: `https://gitlab.com/acme/net/tool/-/archive/${commit}/tool-${commit}.tar.gz`,
+  });
+  assert.equal(await resolveTag(TOOL, "v2", { get: get(422) }), null);
+  for (const tag of ["../../other", "a/../b", "v 1", "", "x?y"]) {
+    assert.equal(await resolveTag(TOOL, tag, { get: () => assert.fail("asked GitHub") }), null, tag);
+  }
+  assert.equal(await resolveTag("https://codeberg.org/acme/tool", "v1", { get: () => assert.fail("asked") }), undefined);
+  await assert.rejects(resolveTag(TOOL, "v1", { get: get(403) }));
+  await assert.rejects(resolveTag(TOOL, "v1", { get: get("not a commit") }));
 });

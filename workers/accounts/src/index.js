@@ -1,32 +1,34 @@
 /**
- * app.zpkg.net: sign in with GitHub, then manage packages, organizations and
- * tokens. auth.zpkg.net is the older address and only leads here.
+ * app.zpkg.net: sign in, then manage packages, organizations and tokens.
+ * auth.zpkg.net is the older address and only leads here.
  *
- * There are no passwords. GitHub is asked for no permissions at all: only the
- * public profile's permanent id is used, and its access token is dropped as
- * soon as that id is read.
+ * There are no passwords. People sign in with GitHub, GitLab, Google or
+ * Atlassian, and the same verified email address is the same account
+ * (sign-in.js). To claim a name they show a domain and an account of that name
+ * (domains.js, providers.js).
  *
  * This Worker cannot write packages. It asks the registry Worker, which
  * decides for itself whether the person may.
+ *
+ * Anybody can look at published packages and their orgs (public-pages.js).
  */
 
 import {
   accountOverview,
-  createSession,
   createToken,
-  endSession,
+  freshProofs,
+  memberRole,
   orgOfUser,
   packageOfUser,
   PACKAGES_PER_PAGE,
   packagesOfUser,
-  randomSecret,
   revokeToken,
-  SESSION_SECONDS,
   sessionUser,
-  sha256Text,
-  signIn,
 } from "../../shared/registry-db.js";
 import { isLevel, isPackageCoordinate } from "../../shared/package-segment.js";
+import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
+import { readCookie, SESSION_COOKIE } from "./cookies.js";
+import { checkRecord, showRecord } from "./domains.js";
 import {
   newTokenPage,
   orgPage,
@@ -37,14 +39,21 @@ import {
   page,
   problem,
   redirect,
-  signInPage,
   tokensPage,
 } from "./pages.js";
+import { providersFor } from "./providers.js";
+import * as open from "./public-pages.js";
+import { publishForm, sendToRegistry } from "./publish.js";
+import { account, callback, connect, login, logout, show, welcome } from "./sign-in.js";
+import * as transfers from "./transfers.js";
 
-const SESSION_COOKIE = "__Host-zpkg_session";
-const LOGIN_COOKIE = "__Host-zpkg_login";
-const LOGIN_SECONDS = 600;
 const MAX_FORM_BYTES = 4096;
+/** How long ago somebody may have signed in to hand over an org or to add a way to sign in. */
+const RECENT_SECONDS = 600;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** Handing over orgs is off unless this says so. Off also holds transfers that are under way. */
+const transfersOn = (env) => env.TRANSFERS_ENABLED === "true";
 
 export default {
   async fetch(request, env) {
@@ -60,28 +69,35 @@ export default {
     try {
       const user = await sessionUser(env.DB, readCookie(request, SESSION_COOKIE));
       if (route.signedIn && !user) return redirect("/");
+      if (route.transfers && !transfersOn(env)) return notYours(user);
+      if (user && transfersOn(env)) user.notices = await noticesFor(env.DB, user.id);
       return await route.handler({ request, env, url, user, params: route.params });
     } catch (error) {
       console.error("accounts request failed", error);
       return page("Try again shortly", "<p>Something went wrong on our side.</p>", { status: 503 });
     }
   },
+
+  async scheduled(event, env) {
+    if (!transfersOn(env)) return holdTransfers(env.DB);
+    console.log(`${await finishTransfers(env.DB)} orgs changed hands`);
+  },
 };
 
 /**
- * GitHub returns to the address registered with it, which is on the older
- * host. Only its two values go along: `code` is useless without the cookie
+ * The providers return to the address registered with them, which is on the
+ * older host. Only two values go along: `code` is useless without the cookie
  * that app.zpkg.net set when the sign-in began.
  */
 function toSite(url, env) {
-  const values = ["code", "state"].map((name) => url.searchParams.get(name) ?? "");
-  if (url.pathname === "/callback" && values.every((value) => /^[\w-]{1,256}$/.test(value))) {
-    return redirect(`${env.PUBLIC_URL}/callback?code=${values[0]}&state=${values[1]}`);
+  const [code, state] = ["code", "state"].map((name) => url.searchParams.get(name) ?? "");
+  if (url.pathname === "/callback" && /^[\x21-\x7e]{1,4096}$/.test(code) && /^[\w-]{1,256}$/.test(state)) {
+    return redirect(`${env.PUBLIC_URL}/callback?${new URLSearchParams({ code, state })}`);
   }
   return redirect(`${env.PUBLIC_URL}/`);
 }
 
-const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout };
+const OPEN = { "GET /": home, "GET /login": login, "GET /callback": callback, "POST /logout": logout, "GET /packages": browse };
 const SIGNED_IN = {
   "GET /orgs": orgs,
   "POST /orgs": claimOrg,
@@ -89,34 +105,74 @@ const SIGNED_IN = {
   "POST /tokens": newToken,
   "POST /tokens/revoke": dropToken,
   "POST /packages/yank": yank,
+  "GET /show": show,
+  "GET /account": account,
+  "POST /account/connect": withForm(connect),
+  "GET /domains": showRecord,
+  "POST /domains": withForm(checkRecord),
+  "GET /publish": publishForm,
+  "POST /publish": sendToRegistry,
 };
+const TRANSFERS = {
+  "GET /transfers": transfers.list,
+  "GET /transfers/new": transfers.name,
+  "POST /transfers/check": transfers.confirm,
+  "POST /transfers": transfers.start,
+  "POST /transfers/approve": transfers.approve,
+  "POST /transfers/end": transfers.end,
+};
+
+const transferRoute = (handler, params) => ({ signedIn: true, transfers: true, params, handler: withForm(handler) });
+
+/** Gives a handler the posted form, and a way to ask whether the person signed in just now. */
+function withForm(handler) {
+  return async (context) =>
+    handler({
+      ...context,
+      form: context.request.method === "POST" ? await readForm(context.request) : null,
+      recent: () => signedInWithin(context.env.DB, readCookie(context.request, SESSION_COOKIE), RECENT_SECONDS),
+    });
+}
 
 function findRoute(method, pathname) {
   const key = `${method} ${pathname}`;
   if (Object.hasOwn(OPEN, key)) return { handler: OPEN[key], signedIn: false };
   if (Object.hasOwn(SIGNED_IN, key)) return { handler: SIGNED_IN[key], signedIn: true };
+  if (Object.hasOwn(TRANSFERS, key)) return transferRoute(TRANSFERS[key]);
   if (method !== "GET") return null;
   const [, area, org, name, ...rest] = pathname.split("/");
   if (rest.length > 0) return null;
   if (area === "orgs" && name === undefined && isLevel(org)) {
-    return { handler: oneOrg, signedIn: true, params: { org } };
+    return { handler: oneOrg, signedIn: false, params: { org } };
   }
+  if (area === "transfers" && name === undefined && UUID.test(org)) return transferRoute(transfers.show, { id: org });
   if (area === "packages" && isPackageCoordinate(org, name)) {
-    return { handler: onePackage, signedIn: true, params: { org, name } };
+    return { handler: onePackage, signedIn: false, params: { org, name } };
   }
   return null;
 }
 
 async function home({ env, url, user }) {
-  if (!user) return signInPage();
-  const after = Number(url.searchParams.get("after"));
-  const offset = Number.isInteger(after) && after > 0 && after <= 100000 ? after : 0;
+  if (!user) return welcome(env);
+  const offset = offsetOf(url);
   return packagesPage(user, await packagesOfUser(env.DB, user.id, offset), offset, PACKAGES_PER_PAGE);
 }
 
-async function onePackage({ env, user, params }) {
-  const found = await packageOfUser(env.DB, user.id, params.org, params.name);
-  return found ? packagePage(user, found) : notYours(user);
+/** The place in a long list: `?after=50`. */
+function offsetOf(url) {
+  const after = Number(url.searchParams.get("after"));
+  return Number.isInteger(after) && after > 0 && after <= 100000 ? after : 0;
+}
+
+function browse(context) {
+  return open.browse({ ...context, offset: offsetOf(context.url) });
+}
+
+/** Members can change what they see here. Everybody else gets the public page. */
+async function onePackage(context) {
+  const { env, user, params } = context;
+  const found = user && (await packageOfUser(env.DB, user.id, params.org, params.name));
+  return found ? packagePage(user, found) : open.showPackage(context);
 }
 
 async function yank({ request, env, user }) {
@@ -130,12 +186,20 @@ async function yank({ request, env, user }) {
 }
 
 async function orgs({ env, user }) {
-  return orgsPage(user, (await accountOverview(env.DB, user.id)).orgs);
+  const [{ orgs: held }, proofs] = await Promise.all([
+    accountOverview(env.DB, user.id),
+    freshProofs(env.DB, user.id),
+  ]);
+  return orgsPage(user, held, proofs, providersFor(env, "owned"));
 }
 
-async function oneOrg({ env, user, params }) {
-  const found = await orgOfUser(env.DB, user.id, params.org);
-  return found ? orgPage(user, found) : notYours(user);
+async function oneOrg(context) {
+  const { env, url, user, params } = context;
+  const offset = offsetOf(url);
+  const found = user && (await orgOfUser(env.DB, user.id, params.org, offset));
+  if (!found) return open.showOrg({ ...context, offset });
+  const canTransfer = transfersOn(env) && (await memberRole(env.DB, user.id, params.org)) === "owner";
+  return orgPage(user, found, { canTransfer, offset, pageSize: PACKAGES_PER_PAGE });
 }
 
 async function claimOrg({ request, env, user }) {
@@ -156,78 +220,6 @@ async function askRegistry(env, path, question) {
 /** The same answer for what is missing and for what belongs to someone else. */
 function notYours(user) {
   return problem("Not found", "It does not exist, or it belongs to an organization that you are not in.", "/", user, 404);
-}
-
-async function login({ env }) {
-  if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
-    return page("Sign-in is not set up yet", "<p>Installing packages works without an account.</p>", { status: 503 });
-  }
-  const state = randomSecret();
-  const verifier = randomSecret();
-  const target = new URL("https://github.com/login/oauth/authorize");
-  target.search = new URLSearchParams({
-    client_id: env.GITHUB_CLIENT_ID,
-    redirect_uri: env.CALLBACK_URL,
-    state,
-    code_challenge: hexToBase64Url(await sha256Text(verifier)),
-    code_challenge_method: "S256",
-  }).toString();
-  return redirect(target.href, [cookie(LOGIN_COOKIE, `${state}.${verifier}`, LOGIN_SECONDS)]);
-}
-
-async function callback({ request, env, url }) {
-  const [state, verifier] = (readCookie(request, LOGIN_COOKIE) ?? "").split(".");
-  const code = url.searchParams.get("code");
-  const clear = cookie(LOGIN_COOKIE, "", 0);
-  if (!state || !verifier || !code || url.searchParams.get("state") !== state) {
-    return page("Sign-in did not finish", '<p>It expired or was cancelled. <a href="/login">Start again</a>.</p>', { status: 400, cookies: [clear] });
-  }
-  const profile = await githubProfile(env, code, verifier);
-  if (!profile) {
-    return page("GitHub did not confirm the sign-in", '<p><a href="/login">Start again</a>.</p>', { status: 502, cookies: [clear] });
-  }
-  const userId = await signIn(env.DB, { provider: "github", subject: String(profile.id), login: profile.login });
-  if (!userId) return page("This account is disabled", "<p>Contact the registry operator.</p>", { status: 403, cookies: [clear] });
-  const session = await createSession(env.DB, userId);
-  return redirect("/", [clear, cookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
-}
-
-async function githubProfile(env, code, verifier) {
-  const exchanged = await githubJson("https://github.com/login/oauth/access_token", {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify({
-      client_id: env.GITHUB_CLIENT_ID,
-      client_secret: env.GITHUB_CLIENT_SECRET,
-      code,
-      code_verifier: verifier,
-      redirect_uri: env.CALLBACK_URL,
-    }),
-  });
-  if (typeof exchanged?.access_token !== "string") return null;
-  const profile = await githubJson("https://api.github.com/user", {
-    headers: {
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${exchanged.access_token}`,
-      "user-agent": "zpkg-accounts",
-    },
-  });
-  return Number.isSafeInteger(profile?.id) && typeof profile.login === "string" ? profile : null;
-}
-
-async function githubJson(url, init) {
-  try {
-    const response = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(8000) });
-    return response.ok ? await response.json() : null;
-  } catch {
-    return null;
-  }
-}
-
-async function logout({ request, env }) {
-  const session = readCookie(request, SESSION_COOKIE);
-  if (session) await endSession(env.DB, session);
-  return redirect("/", [cookie(SESSION_COOKIE, "", 0)]);
 }
 
 async function tokens({ env, user }) {
@@ -268,21 +260,4 @@ async function readForm(request) {
   const form = await request.formData().catch(() => null);
   // No form of ours sends a file.
   return form && [...form.values()].every((value) => typeof value === "string") ? form : null;
-}
-
-function readCookie(request, name) {
-  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const at = part.indexOf("=");
-    if (part.slice(0, at).trim() === name) return part.slice(at + 1).trim() || null;
-  }
-  return null;
-}
-
-function cookie(name, value, maxAge) {
-  return `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
-}
-
-function hexToBase64Url(hex) {
-  const bytes = hex.match(/../g).map((pair) => Number.parseInt(pair, 16));
-  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }

@@ -42,7 +42,7 @@ before(async () => {
   await migrate(db);
   const run = (sql, ...values) => db.prepare(sql).bind(...values).run();
   await run("INSERT INTO users VALUES ('u1', 'o''brien', 1, NULL)");
-  await run("INSERT INTO identities VALUES ('github', '7', 'u1', 'o''brien')");
+  await run("INSERT INTO identities VALUES ('github', '7', 'u1', 'o''brien', 'address-hash', 1)");
   await run("INSERT INTO sessions VALUES ('session-hash', 'u1', 1, 2)");
   await run("INSERT INTO orgs VALUES ('acme', 'org-1', 'acme', 'u1', 1, NULL)");
   await run("INSERT INTO org_members VALUES ('acme', 'u1', 'owner')");
@@ -50,6 +50,10 @@ before(async () => {
   await run("INSERT INTO tokens VALUES ('t2', 'u1', 'other-hash', 'old', NULL, 'upload', 1, 2, 9)");
   await run("INSERT INTO packages VALUES ('acme', 'net.http', 'net.http', ?, NULL, 1, 1)", "it's; new\nline -- “x”");
   await run("INSERT INTO audit_log VALUES (41, 1, 'u1', 'claim', 'acme', 'acme')");
+  await run(
+    `INSERT INTO org_transfers (id, org, org_id, started_by, to_provider, to_subject, to_login, started_at, expires_at)
+     VALUES ('x1', 'acme', 'org-1', 'u1', 'github', '8', 'bo', 1, 2)`,
+  );
   const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0, NULL)");
   await db.batch(Array.from({ length: VERSIONS }, (_, patch) => insert.bind(`1.0.${patch}`)));
 });
@@ -62,11 +66,11 @@ async function runSchedule(time) {
   assert.equal(outcome, "ok");
 }
 
-test("every table is copied, apart from sessions", async () => {
+test("every table is copied, apart from sessions and proofs", async () => {
   const { results } = await db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf_%' ESCAPE '\\'")
     .all();
-  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "sessions"].sort());
+  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "sessions"].sort());
 });
 
 test("a backup restores into an empty database", async () => {

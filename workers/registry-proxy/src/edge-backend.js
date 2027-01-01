@@ -7,10 +7,11 @@ import { authenticate, handleEdgePublish, handleEdgeYank, refuseScope } from "..
 import { jsonResponse, parseRegistryPath } from "../../shared/github-fallback.js";
 import { publicNativeHostFromOrg } from "../../shared/native-public.js";
 import { collisionKey } from "../../shared/package-segment.js";
+import { overReadLimit } from "../../shared/read-limit.js";
 import { claimOrg, listChanges, searchPackages } from "../../shared/registry-db.js";
 
 const MAX_ORG_PAGES = 20;
-const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_has_packages: 409, org_taken: 409, too_many_orgs: 429 };
+const CLAIM_STATUS = { invalid_org: 422, org_reserved: 409, org_has_packages: 409, org_taken: 409, org_unproven: 403, too_many_orgs: 429 };
 const CLAIM_DETAIL = {
   invalid_org: "an org is 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit",
   org_reserved:
@@ -20,6 +21,9 @@ const CLAIM_DETAIL = {
     "this org has packages from before accounts existed, so nobody can claim it. " +
     "If they are yours, ask for it at https://github.com/zed-pkg/zed-infra/issues",
   org_taken: "this org exists already. Ask one of its owners, or choose another name",
+  org_unproven:
+    "a name takes two proofs: a domain of that name with any ending, and an account or organization of that name on GitHub, GitLab or Bitbucket. " +
+    "Show both at https://app.zpkg.net/orgs, then claim within an hour",
   too_many_orgs: "this account has claimed as many orgs as it may",
 };
 
@@ -130,17 +134,6 @@ async function changes(request, env, url) {
   const limit = boundedInteger(url.searchParams.get("limit"), 500, 1, 1000);
   const response = answer(200, await listChanges(env.DB, after, limit));
   return request.method === "HEAD" ? new Response(null, response) : response;
-}
-
-/**
- * These requests need no token and read the database, so each address gets a
- * budget. One household holds a whole /64 of IPv6 addresses.
- */
-async function overReadLimit(request, env) {
-  if (!env.READ_LIMIT) return false;
-  const address = request.headers.get("cf-connecting-ip") ?? "";
-  const key = address.includes(":") ? address.split("::")[0].split(":").slice(0, 4).join(":") : address;
-  return !(await env.READ_LIMIT.limit({ key })).success;
 }
 
 function tooManyReads() {

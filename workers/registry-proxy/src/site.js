@@ -3,6 +3,7 @@ import { jsonResponse } from "../../shared/github-fallback.js";
 import { isPackageCoordinate } from "../../shared/package-segment.js";
 import { isActiveUser } from "../../shared/registry-db.js";
 import { claimFor, edgeIsBackend } from "./edge-backend.js";
+import { webPublish } from "./web-publish.js";
 
 /**
  * What app.zpkg.net may ask of the registry for a signed-in person.
@@ -17,11 +18,18 @@ export const site = {
     if (!edgePublishEnabled(env) || !edgeIsBackend(env)) {
       return jsonResponse({ error: "registry_unavailable", detail: "changes are switched off" }, 503);
     }
-    const { userId, org, name, version, yanked } = await request.json();
+    const { pathname } = new URL(request.url);
+    // An upload is a form with a file, as it came from the browser.
+    const question = pathname === "/publish" ? { userId: request.headers.get("x-zpkg-user") } : await request.json();
+    const { userId, org, name, version, yanked } = question;
     if (typeof userId !== "string" || !(await isActiveUser(env.DB, userId))) {
       return jsonResponse({ error: "unauthorized" }, 401);
     }
-    switch (new URL(request.url).pathname) {
+    switch (pathname) {
+      case "/publish": {
+        const result = await webPublish(request, env, userId);
+        return jsonResponse(result.body, result.status);
+      }
       case "/claim":
         return claimFor(userId, org, env);
       case "/yank": {

@@ -1,5 +1,5 @@
 /** Small package archives for the tests. */
-import { deflateRawSync, gzipSync } from "node:zlib";
+import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 
 /** One tar entry. `change` may edit the header before its checksum is made. */
 export function tarEntry(path, content = "", { type = "0", change = () => {} } = {}) {
@@ -39,7 +39,9 @@ export function zip(path, text, { extra = 0, method = 8, comment = "", copies = 
   const central = Buffer.alloc(46);
   central.writeUInt32LE(0x02014b50, 0);
   central.writeUInt16LE(method, 10);
+  central.writeUInt32LE(crc32(text), 16);
   central.writeUInt32LE(data.length, 20);
+  central.writeUInt32LE(Buffer.byteLength(text), 24);
   central.writeUInt16LE(name.length, 28);
   central.writeUInt16LE(extra, 30);
   const start = 30 + name.length + data.length;
