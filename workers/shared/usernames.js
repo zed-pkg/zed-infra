@@ -60,6 +60,10 @@ export async function suggestUsername(db, userId, login) {
   return "";
 }
 
+/** The account that has this username now, or null. */
+export const accountNamed = (db, username) =>
+  db.prepare("SELECT id, username, avatar, created_at FROM users WHERE username = ? AND disabled_at IS NULL").bind(username).first();
+
 /** When this account may change its username again, or null for now. */
 export const nextChange = ({ username_changed_at: changed }, now = unixNow()) =>
   changed !== null && changed + CHANGE_SECONDS > now ? changed + CHANGE_SECONDS : null;

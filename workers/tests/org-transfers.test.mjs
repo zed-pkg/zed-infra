@@ -77,6 +77,8 @@ beforeEach(async () => {
   assert.equal((await claim(ana, org)).created, true);
 });
 
+/** The lock has its own tests. */
+const unlocked = (_org, work) => work();
 const toBo = () => ({ provider: "github", subject: String(count * 100 + 1), login: `bo-${count}` });
 const start = (now = T0) => startTransfer(db, ana, org, toBo(), now);
 
@@ -92,7 +94,7 @@ test("both approve, a week passes, and everything moves at once", async () => {
   const { id } = await start();
   await prove(bo, org, T0 + 10);
   assert.deepEqual(await approveTransfer(db, bo, id, T0 + 10), { id, finishAt: T0 + 10 + WAIT_SECONDS });
-  assert.equal(await finishTransfers(db, T0 + 9 + WAIT_SECONDS), 0);
+  assert.equal(await finishTransfers(db, unlocked, T0 + 9 + WAIT_SECONDS), 0);
   assert.equal(await memberRole(db, ana, org), "owner", "nothing changes before the last step");
   assert.equal(await stillMayPublish(db, anaAll, org, before, T0), true);
 
@@ -101,8 +103,8 @@ test("both approve, a week passes, and everything moves at once", async () => {
   assert.equal(await stillMayPublish(db, anaAll, org, before, T0), false, "a disabled account");
   await run("UPDATE users SET disabled_at = NULL WHERE id = ?", ana);
 
-  assert.equal(await finishTransfers(db, T0 + 10 + WAIT_SECONDS), 1);
-  assert.equal(await finishTransfers(db, T0 + 10 + WAIT_SECONDS), 0, "a repeated run does nothing");
+  assert.equal(await finishTransfers(db, unlocked, T0 + 10 + WAIT_SECONDS), 1);
+  assert.equal(await finishTransfers(db, unlocked, T0 + 10 + WAIT_SECONDS), 0, "a repeated run does nothing");
   const { results: members } = await db.prepare("SELECT user_id, role FROM org_members WHERE org = ?").bind(org).all();
   assert.deepEqual(members, [{ user_id: bo, role: "owner" }]);
   const now = await first("SELECT * FROM orgs WHERE slug = ?", org);
@@ -170,7 +172,7 @@ test("either side can end it, before and after approval", async () => {
     await approveTransfer(db, bo, id, T0);
     assert.equal(await endTransfer(db, person, id, T0 + 60), true);
     assert.equal(await outcome(id), "stopped");
-    assert.equal(await finishTransfers(db, T0 + WAIT_SECONDS), 0);
+    assert.equal(await finishTransfers(db, unlocked, T0 + WAIT_SECONDS), 0);
   }
   assert.equal(await endTransfer(db, ana, id, T0 + 60), false);
   assert.equal(await memberRole(db, ana, org), "owner");
@@ -198,13 +200,13 @@ test("a transfer that stopped being possible changes nothing", async () => {
   let id = await approve();
   await run("UPDATE org_members SET role = 'publisher' WHERE org = ?", org);
   assert.equal((await transferFor(db, bo, id, T0)).offered, false);
-  assert.equal(await finishTransfers(db, T0 + WAIT_SECONDS), 0);
+  assert.equal(await finishTransfers(db, unlocked, T0 + WAIT_SECONDS), 0);
   assert.equal(await outcome(id), "void");
   await run("UPDATE org_members SET role = 'owner' WHERE org = ?", org);
 
   id = await approve();
   await run("UPDATE users SET disabled_at = 1 WHERE id = ?", bo);
-  assert.equal(await finishTransfers(db, T0 + WAIT_SECONDS), 0);
+  assert.equal(await finishTransfers(db, unlocked, T0 + WAIT_SECONDS), 0);
   assert.equal(await outcome(id), "void");
   assert.equal(await memberRole(db, ana, org), "owner");
   assert.equal(await memberRole(db, bo, org), null);
@@ -253,8 +255,36 @@ test("a transfer held by the switch gets a new week", async () => {
   await approveTransfer(db, bo, id, T0);
   const back = T0 + WAIT_SECONDS + 5000;
   await holdTransfers(db, back);
-  await finishTransfers(db, back + WAIT_SECONDS - 1);
+  await finishTransfers(db, unlocked, back + WAIT_SECONDS - 1);
   assert.equal(await outcome(id), null);
-  await finishTransfers(db, back + WAIT_SECONDS);
+  await finishTransfers(db, unlocked, back + WAIT_SECONDS);
   assert.equal(await outcome(id), "done");
+});
+
+test("a transfer names one account here, also when the person has several", async () => {
+  const subject = String(count * 100 + 1);
+  const person = { provider: "github", subject, login: `bo-${count}`, email: `${subject}@x.test`, emailVerified: true };
+  const { userId: second } = await createAccount(db, person, `bo-two-${count}`, T0);
+  const to = { provider: "zpkg", subject: second, login: `bo-two-${count}` };
+  assert.equal((await startTransfer(db, second, org, to, T0)).error, "not_an_owner");
+  assert.equal((await startTransfer(db, ana, org, { provider: "zpkg", subject: ana, login: org }, T0)).error, "already_yours");
+  const { id } = await startTransfer(db, ana, org, to, T0);
+  assert.equal(await transferFor(db, bo, id, T0), null, "not the person's other account");
+  assert.equal((await transferFor(db, second, id, T0)).receiving, true);
+  await prove(bo, org, T0);
+  assert.equal((await approveTransfer(db, bo, id, T0)).error, "no_such_transfer");
+  await prove(second, org, T0);
+  assert.deepEqual(await approveTransfer(db, second, id, T0), { id, finishAt: T0 });
+  assert.equal(await memberRole(db, second, org), "owner");
+  assert.equal(await memberRole(db, ana, org), null);
+});
+
+test("a handover that cannot get the lock waits for the next run", async () => {
+  await publishOne(org);
+  const { id } = await start();
+  await prove(bo, org, T0);
+  await approveTransfer(db, bo, id, T0);
+  assert.equal(await finishTransfers(db, async () => Symbol("busy"), T0 + WAIT_SECONDS), 0);
+  assert.equal(await memberRole(db, ana, org), "owner");
+  assert.equal(await finishTransfers(db, unlocked, T0 + WAIT_SECONDS), 1);
 });
