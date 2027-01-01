@@ -360,42 +360,25 @@ export async function identitiesOf(db, userId) {
 }
 
 /**
- * What belongs to each of these accounts, to tell them apart. `person` is who
- * may open them. Of an old sign-in we keep only the hash of its address, and we
- * can show that address if it is one of this person's. Otherwise `emails` is empty.
+ * Add to each of these accounts, as `emails`, which of this person's addresses
+ * it has. Nobody has given a code yet, so this is all they learn about it:
+ * whoever controls one address of an account must not see its others, nor its
+ * organizations and packages.
  */
 export async function describeAccounts(db, accounts, person) {
   const mine = verifiedEmails(person);
-  const byHash = new Map(await Promise.all(mine.map(async (email) => [await sha256Text(email), email])));
-  const emailsOf = ({ provider, subject, email_sha256: hash, emails }) => {
-    // What the provider said just now is newer than what we keep.
-    if (provider === person.provider && subject === person.subject) return mine.map((email, n) => ({ email, main: n === 0 }));
-    if (hash !== null) return byHash.has(hash) ? [{ email: byHash.get(hash), main: true }] : [];
-    return JSON.parse(emails);
-  };
-  const found = await db.batch(
-    accounts.flatMap(({ id }) => [
-      db.prepare("SELECT org, role FROM org_members WHERE user_id = ? ORDER BY org").bind(id),
-      db
-        .prepare(
-          `SELECT p.org, p.name, count(*) OVER () AS total FROM org_members m JOIN packages p ON p.org = m.org
-           WHERE m.user_id = ? ORDER BY p.updated_at DESC, p.org, p.name LIMIT 5`,
-        )
-        .bind(id),
-      db
-        .prepare(
-          `SELECT provider, subject, email_sha256,
-             (SELECT json_group_array(json_object('email', email, 'main', is_main) ORDER BY is_main DESC, email) FROM identity_emails e
-              WHERE e.provider = i.provider AND e.subject = i.subject) AS emails
-           FROM identities i WHERE user_id = ? ORDER BY added_at, rowid`,
-        )
-        .bind(id),
-    ]),
-  );
-  return accounts.map((account, n) => {
-    const [orgs, packages, identities] = found.slice(3 * n, 3 * n + 3).map(({ results }) => results);
-    return { ...account, orgs, packages, identities: identities.map((row) => ({ provider: row.provider, emails: emailsOf(row) })) };
-  });
+  const hashed = await Promise.all(mine.map(async (email) => ({ email, hash: await sha256Text(email) })));
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT i.user_id, m.value ->> 'email' AS email FROM identities i JOIN json_each(?1) m
+       WHERE i.user_id IN (SELECT value FROM json_each(?2)) AND (i.email_sha256 = m.value ->> 'hash'
+         OR EXISTS (SELECT 1 FROM identity_emails e WHERE e.provider = i.provider AND e.subject = i.subject AND e.email = m.value ->> 'email'))`,
+    )
+    .bind(JSON.stringify(hashed), JSON.stringify(accounts.map(({ id }) => id)))
+    .all();
+  const has = (id, email) => results.some((row) => row.user_id === id && row.email === email);
+  // An account that this sign-in has opened before has all of its addresses.
+  return accounts.map((account) => ({ ...account, emails: mine.filter((email) => account.own || has(account.id, email)) }));
 }
 
 export async function setAvatar(db, userId, avatar) {

@@ -131,34 +131,24 @@ export function continuePage(user, name, href, cookies) {
   );
 }
 
-/** Which account to sign in to. `emails` are those of the sign-in, `accounts` are from `describeAccounts`, and `limit` is HTML that says why there cannot be another one. */
+/** Which account to sign in to. This comes before the code, so it shows no more than `describeAccounts` allows. `emails` are those of the sign-in, `accounts` are from `describeAccounts`, and `limit` is HTML that says why there cannot be another one. */
 export function choosePage({ login }, emails, service, accounts, limit) {
-  const several = (items, total, one) =>
-    items.length ? `${items.map(one).join(", ")}${total > items.length ? ` and ${total - items.length} more` : ""}` : "none";
+  const list = (items) => `<ul>${items.map((email) => `<li><strong>${escape(email)}</strong></li>`).join("")}</ul>`;
   const cards = accounts.map(
     (account) => `<div class="card person">${avatar(account, 56)}<div><strong>${escape(account.login)}</strong>
-      <p>Emails:</p><ul>${emailItems(account.identities)}</ul>
-      <p>Organizations: ${several(account.orgs, account.orgs.length, ({ org, role }) => `${escape(orgName(org))} (${escape(role)})`)}</p>
-      <p>Packages: ${several(account.packages, account.packages[0]?.total ?? 0, ({ org, name }) => escape(packageName(org, name)))}</p>
-      <p class="note">Since ${day(account.created_at)}</p>
+      ${account.emails.length ? list(account.emails) : ""}
       <form method="post" action="/choose">${hidden({ account: account.id })}<button>Use this account</button></form></div></div>`,
   );
   return page(
     "Choose an account",
     `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>${
-       emails.length ? `, with these verified email addresses:</p><ul>${emails.map((email) => `<li><strong>${escape(email)}</strong></li>`).join("")}</ul>` : ", without a verified email address.</p>"
+       emails.length ? `, with these verified email addresses:</p>${list(emails)}` : ", without a verified email address.</p>"
      }
      <p>${accounts.length === 1 ? "You have an account here already." : "These accounts here are yours."} Next we ask for a code from your authenticator app.</p>
      ${cards.join("")}
      ${limit ? `<p class="note">${limit}</p>` : `<form method="post" action="/choose">${hidden({ account: "new" })}<button>Create another account</button></form>`}
      <p>Not the one you are looking for? <a href="/login">Use another service</a>.</p>`,
   );
-}
-
-/** The addresses of an account, and the services that gave us none. */
-function emailItems(identities) {
-  const silent = new Set(identities.filter(({ emails }) => emails.length === 0).map(({ provider }) => providerName(provider)));
-  return [...addressesOf(identities), ...[...silent].map((name) => `<span class="note">none known from ${escape(name)}</span>`)].map((one) => `<li>${one}</li>`).join("");
 }
 
 /** Each address once, the main one of the oldest sign-in first, with the services that know it. */

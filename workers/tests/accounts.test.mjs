@@ -1208,7 +1208,7 @@ async function offered(path) {
 }
 const userIdOf = async (login) => (await db.prepare("SELECT id FROM users WHERE login = ?").bind(login).first()).id;
 
-test("somebody with several accounts chooses one, and sees what belongs to each", async () => {
+test("somebody with several accounts chooses one, and sees which address belongs to each", async () => {
   // GitHub knows two addresses, and each has an account here already.
   claims.google = { sub: "g-580", name: "Home", email: "home@x.test", email_verified: true };
   const home = await signInWith("google");
@@ -1227,8 +1227,9 @@ test("somebody with several accounts chooses one, and sees what belongs to each"
   const [homeId, workId] = [await userIdOf("Home (Google)"), await userIdOf("work (GitLab)")];
   assert.deepEqual(ids.toSorted(), [homeId, workId, "new"].toSorted());
   assert.match(html, /GitHub as <strong>both<\/strong>, with these verified email addresses:<\/p><ul><li><strong>home@x\.test<\/strong><\/li><li><strong>work@y\.test<\/strong><\/li><\/ul>/);
-  assert.match(html, /Home \(Google\)<\/strong>\s*<p>Emails:<\/p><ul><li><strong>home@x\.test<\/strong> <span class="note">Google<\/span><\/li><\/ul>\s*<p>Organizations: @home-org \(owner\)<\/p>\s*<p>Packages: @home-org\.net\.http<\/p>/);
-  assert.match(html, /work \(GitLab\)<\/strong>\s*<p>Emails:<\/p><ul><li><strong>work@y\.test<\/strong> <span class="note">GitLab<\/span><\/li><\/ul>\s*<p>Organizations: none<\/p>\s*<p>Packages: none<\/p>/);
+  assert.match(html, /<strong>Home \(Google\)<\/strong>\s*<ul><li><strong>home@x\.test<\/strong><\/li><\/ul>\s*<form/);
+  assert.match(html, /<strong>work \(GitLab\)<\/strong>\s*<ul><li><strong>work@y\.test<\/strong><\/li><\/ul>\s*<form/);
+  assert.doesNotMatch(html, /home-org|net\.http|Organizations|Packages/, "not before the code");
   assert.equal(html.match(/<svg class="avatar"/g).length, 2);
 
   // Only what was offered, only from our page, and only once.
@@ -1329,11 +1330,12 @@ test("nothing opens an account without its code, and no code works twice", async
   const { signup: thief, html: choice } = await offered("/login?with=google");
   assert.match(choice, /Google as <strong>Thief \(Google\)<\/strong>, with these verified email addresses:<\/p><ul><li><strong>guarded@x\.test<\/strong><\/li><\/ul>/);
   assert.match(choice, /<svg class="avatar"[^]*<strong>guarded<\/strong>/);
+  assert.doesNotMatch(choice, /other-7010@|GitHub/, "the other address, and how the owner signs in");
   assert.equal((await view("/verify", thief)).headers.get("location"), "/choose", "no account is chosen yet");
   await post("/choose", thief, { account: await userIdOf("guarded") });
   const asked = (await view("/verify", thief)).html;
   assert.match(asked, /Enter your code[^]*<svg class="avatar"[^]*<strong>guarded</);
-  assert.doesNotMatch(asked, /otpauth|class="qr"/, "an app that exists is not shown again");
+  assert.doesNotMatch(asked, /other-7010@|otpauth|class="qr"/, "an app that exists is not shown again");
   const code = await codeFor(thief);
   for (const typed of [wrongFor(code), "", "abc", "aaaa-aaaa-aaaa-aaaa"]) assert.deepEqual([(await enters(thief, typed)).status, (await enters(thief, typed)).cookie], [400, undefined], typed);
   assert.equal((await view("/account", thief)).headers.get("location"), "/");
@@ -1588,7 +1590,7 @@ test("the choice shows the addresses of old sign-ins too, but none that this per
       db.prepare("DELETE FROM identity_emails WHERE subject = ?").bind(subject),
       db.prepare("UPDATE identities SET email_sha256 = ? WHERE subject = ?").bind(email && createHash("sha256").update(email).digest("hex"), subject),
     ]);
-  const card = (html, name) => html.match(new RegExp(`<strong>${name}</strong>\\s*<p>Emails:</p><ul>(.*?)</ul>`))[1].split("</li>").slice(0, -1).map((item) => item.replace(/<[^>]+>/g, ""));
+  const card = (html, name) => html.match(new RegExp(`<strong>${name}</strong>\\s*<ul>(.*?)</ul>`))[1].split("</li>").slice(0, -1).map((item) => item.replace(/<[^>]+>/g, ""));
   // One account from before any address was kept, and one from when we kept a hash.
   await signIn(601, "oldest", { email: "oldest@x.test", more: [] });
   await old("601", null);
@@ -1601,8 +1603,8 @@ test("the choice shows the addresses of old sign-ins too, but none that this per
 
   profile = { id: 601, login: "oldest", email: "oldest@x.test", more: ["older@y.test"] };
   const { html } = await offered("/login?with=github");
-  assert.deepEqual(card(html, "oldest"), ["oldest@x.test GitHub", "older@y.test GitHub"]);
-  assert.deepEqual(card(html, "Older \\(Google\\)"), ["older@y.test Google", "none known from GitLab"]);
+  assert.deepEqual(card(html, "oldest"), ["oldest@x.test", "older@y.test"]);
+  assert.deepEqual(card(html, "Older \\(Google\\)"), ["older@y.test"]);
   assert.doesNotMatch(html, /secret@/);
 });
 
