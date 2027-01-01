@@ -7,7 +7,7 @@
  */
 
 import { isOtherRegistryName } from "./native-registry-catalog.js";
-import { collisionKey, isLevel, splitPackageSegment } from "./package-segment.js";
+import { collisionKey, isDomainOrg, isOrg, reversed, splitPackageSegment } from "./package-segment.js";
 import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
@@ -274,20 +274,20 @@ async function refresh(db, userId, person, now) {
 }
 
 /**
- * How this person can sign in, each with its addresses. `emails` is null when
- * the address is known only as a hash, until the next sign-in with it.
+ * How this person can sign in, each with its addresses. `emails` is empty when
+ * the service has verified none, and for an old sign-in until the next one.
  */
 export async function identitiesOf(db, userId) {
   const { results } = await db
     .prepare(
-      `SELECT provider, login, added_at, email_sha256 IS NOT NULL AS hashed,
+      `SELECT provider, login, added_at,
          (SELECT json_group_array(json_object('email', email, 'main', is_main) ORDER BY is_main DESC, email) FROM identity_emails e
           WHERE e.provider = i.provider AND e.subject = i.subject) AS emails
        FROM identities i WHERE user_id = ? ORDER BY added_at, rowid`,
     )
     .bind(userId)
     .all();
-  return results.map(({ hashed, emails, ...row }) => ({ ...row, emails: hashed ? null : JSON.parse(emails) }));
+  return results.map(({ emails, ...row }) => ({ ...row, emails: JSON.parse(emails) }));
 }
 
 /**
@@ -461,11 +461,18 @@ export async function saveProofs(db, userId, provider, accounts, now = unixNow()
   ]);
 }
 
-/** Remember that this person controls a domain. Others may hold the same name under another ending. */
+/**
+ * Remember that this person controls a domain: acme.com counts as one of two
+ * proofs for `acme`, where others may hold the same name under another ending,
+ * and alone for `com.acme`.
+ */
 export async function saveDomainProof(db, userId, { domain, name }, now = unixNow()) {
   await db
-    .prepare("INSERT OR REPLACE INTO account_proofs (user_id, provider, subject, account, expires_at) VALUES (?, 'dns', ?, ?, ?)")
-    .bind(userId, domain, name, now + PROOF_SECONDS)
+    .prepare(
+      `INSERT OR REPLACE INTO account_proofs (user_id, provider, subject, account, expires_at)
+       VALUES (?1, 'dns', ?2, ?3, ?5), (?1, 'domain', ?2, ?4, ?5)`,
+    )
+    .bind(userId, domain, name, reversed(domain), now + PROOF_SECONDS)
     .run();
 }
 
@@ -479,19 +486,26 @@ export async function freshProofs(db, userId, now = unixNow()) {
 }
 
 /**
- * SQL for the two fresh proofs that an org name belongs to `user`, as `proof`
- * in the form of `orgs.verified_by`, such as `github:123 dns:acme.org` or
- * `github:123 gitlab:456`. No row means no proof. A domain is preferred, and
- * two domains do not count: foo.com and foo.xyz say nothing about `foo`. The arguments are SQL; `key` is the org's collision key.
+ * SQL for the fresh proof that an org name belongs to `user`, as `proof` in the
+ * form of `orgs.verified_by`. No row means no proof. The arguments are SQL;
+ * `key` is the org's collision key.
+ *
+ * `com.acme` takes its domain, `dns:acme.com`, and nothing else: accounts on
+ * some hosts can have a dot in their name, and say nothing about a domain.
+ * `acme` takes two, such as `github:123 dns:acme.org` or `github:123 gitlab:456`.
+ * A domain is preferred, and two domains do not count: foo.com and foo.xyz say
+ * nothing about `foo`.
  * Claims and transfers both decide by this.
  */
 export const provenBy = (user, key, now) =>
-  `SELECT a.provider || ':' || a.subject || ' ' || b.provider || ':' || b.subject AS proof
+  `SELECT 'dns:' || d.subject AS proof FROM account_proofs d
+   WHERE d.user_id = ${user} AND d.provider = 'domain' AND d.account = ${key} AND d.expires_at > ${now}
+   UNION ALL SELECT proof FROM (SELECT a.provider || ':' || a.subject || ' ' || b.provider || ':' || b.subject AS proof
    FROM account_proofs a JOIN account_proofs b ON b.user_id = a.user_id AND b.account = a.account AND b.provider <> a.provider
-   WHERE a.user_id = ${user} AND a.account = ${key}
+   WHERE a.user_id = ${user} AND a.account = ${key} AND instr(a.account, '.') = 0
      AND a.provider IN ('github', 'gitlab', 'bitbucket') AND a.expires_at > ${now}
      AND b.provider IN ('dns', 'github', 'gitlab', 'bitbucket') AND b.expires_at > ${now}
-   ORDER BY b.provider <> 'dns', a.provider <> 'github', a.provider, b.provider, b.subject LIMIT 1`;
+   ORDER BY b.provider <> 'dns', a.provider <> 'github', a.provider, b.provider, b.subject LIMIT 1)`;
 
 /**
  * Claim an org. `foo` takes two fresh proofs: an account `foo` on GitHub,
@@ -504,13 +518,20 @@ export const provenBy = (user, key, now) =>
  * must not get the packages. `verified_by` keeps the accounts' permanent ids
  * and the domain.
  *
+ * `com.foo` takes the domain foo.com alone, because the name says exactly that.
+ * So `foo` being reserved or taken does not matter for it. But if somebody had
+ * `foo` before `.foo` became a domain ending, nobody gets `foo.shop`:
+ * `@foo.shop.http` is a package of theirs, and `foo.shop.net.http` would pass
+ * for another one.
+ *
  * `hasPackages(org)` reports packages that predate accounts. Such an org has a
  * real owner whom D1 does not know, so a stranger must not be able to take it.
  */
 export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
-  if (!isLevel(org)) return { error: "invalid_org" };
+  if (!isOrg(org)) return { error: "invalid_org" };
   const key = collisionKey(org);
-  if (isReservedOrg(key)) return { error: "org_reserved" };
+  const domain = isDomainOrg(org);
+  if (!domain && isReservedOrg(key)) return { error: "org_reserved" };
   const existing = await db
     .prepare("SELECT slug FROM orgs WHERE collision_key = ?")
     .bind(key)
@@ -521,13 +542,17 @@ export async function claimOrg(db, userId, org, hasPackages, now = unixNow()) {
     }
     return { error: "org_taken", slug: existing.slug };
   }
+  if (domain) {
+    const ending = await db.prepare("SELECT slug FROM orgs WHERE collision_key = ?").bind(org.split(".")[0]).first();
+    if (ending) return { error: "ending_taken", slug: ending.slug };
+  }
   // The table has names without `-`, so `red-hat` is as reserved as `redhat`.
   const reserved = db.prepare("SELECT 1 FROM reserved_orgs WHERE name = ?").bind(key.replaceAll("-", ""));
   if (await reserved.first()) return { error: "org_reserved" };
   if (await hasPackages(org)) return { error: "org_has_packages" };
   // Checked again by the insert, which has the last word.
   const proven = await db.prepare(provenBy("?1", "?2", "?3")).bind(userId, key, now).first();
-  if (!proven) return { error: "org_unproven" };
+  if (!proven) return { error: domain ? "domain_unproven" : "org_unproven" };
   const [inserted] = await db.batch([
     db
       .prepare(
@@ -734,9 +759,9 @@ export async function listChanges(db, after, limit) {
 
 /** Packages with at least one version, newest first, optionally matching `query`. */
 export async function searchPackages(db, query, limit, offset = 0) {
-  const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
+  const pattern = `%${query.replace(/^@/, "").replace(/[\\%_]/g, "\\$&")}%`;
   const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0)
-    AND (p.org || '/' || p.name LIKE ?1 ESCAPE '\\' OR p.description LIKE ?1 ESCAPE '\\')`;
+    AND (p.org || '/' || p.name LIKE ?1 ESCAPE '\\' OR p.org || '.' || p.name LIKE ?1 ESCAPE '\\' OR p.description LIKE ?1 ESCAPE '\\')`;
   const [items, total] = await db.batch([
     db
       .prepare(

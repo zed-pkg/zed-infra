@@ -25,7 +25,7 @@ import {
   revokeToken,
   sessionUser,
 } from "../../shared/registry-db.js";
-import { isLevel, isPackageCoordinate } from "../../shared/package-segment.js";
+import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
 import { isOperator } from "../../shared/org-codes.js";
 import * as codes from "./codes.js";
@@ -165,7 +165,7 @@ function findRoute(method, pathname) {
   if (method !== "GET") return null;
   const [, area, org, name, ...rest] = pathname.split("/");
   if (rest.length > 0) return null;
-  if (area === "orgs" && name === undefined && isLevel(org)) {
+  if (area === "orgs" && name === undefined && isOrg(org)) {
     return { handler: oneOrg, signedIn: false, params: { org } };
   }
   if (area === "transfers" && name === undefined && UUID.test(org)) return transferRoute(transfers.show, { id: org });

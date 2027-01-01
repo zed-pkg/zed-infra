@@ -1,6 +1,7 @@
 /** The form for publishing without the command line. */
 
 import { NEW_PACKAGE_LIMITS, VERSION_LIMITS } from "../../shared/registry-db.js";
+import { orgName } from "../../shared/package-segment.js";
 import { CONTROL_FILE } from "../../shared/repo-control.js";
 import { escape, hidden, page } from "./pages.js";
 
@@ -50,7 +51,7 @@ export function publishPage(user, orgs, from, chosen) {
        <h2>Package</h2>
        <p class="note">Leave empty what the archive's <code>.zpkg.toml</code> says already.</p>
        <label>Organization <select name="org">${orgs
-         .map((one) => `<option value="${escape(one.org)}"${one.org === org ? " selected" : ""}>@${escape(one.org)}</option>`)
+         .map((one) => `<option value="${escape(one.org)}"${one.org === org ? " selected" : ""}>${escape(orgName(one.org))}</option>`)
          .join("")}</select></label>
        ${field("Project", "project", 'placeholder="net" maxlength="64"')}
        ${field("Name", "name", 'placeholder="http" maxlength="64"')}
@@ -59,7 +60,7 @@ export function publishPage(user, orgs, from, chosen) {
        <button>Publish</button></form>
      <h2>What we check</h2>
      <ul><li>The code is yours to publish: the repository has the file <code>${escape(CONTROL_FILE)}</code> with the line
-         shown on the page of <a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a>.</li>
+         shown on the page of <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a>.</li>
        <li>We compute the SHA-256 of what we publish, and every installation checks it. You need not do anything for this.</li>
        <li>A signature needs your private key, which must never go into a website. To sign, use <code>zed publish</code>.</li>
        <li>If everything in the archive is in one folder, we take the contents of that folder.</li></ul>

@@ -5,10 +5,10 @@
  * only for members.
  */
 
-import { isPackageCoordinate } from "../../shared/package-segment.js";
+import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
 import { overReadLimit } from "../../shared/read-limit.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
-import { day, escape, packageHref, packageList, packageName, page, problem, repositoryLink, size, table } from "./pages.js";
+import { day, escape, packageHref, packageList, page, problem, repositoryLink, size, table } from "./pages.js";
 
 const MAX_QUERY_LENGTH = 200;
 
@@ -27,7 +27,7 @@ export const browse = limited(async ({ env, url, user, offset }) => {
   const rows = items.map(({ org, project, name, description, latest }) => {
     const segment = project ? `${project}.${name}` : name;
     return `<tr><td><a href="${packageHref(org, segment)}"><code>${escape(packageName(org, segment))}</code></a>${note(description)}</td>
-      <td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td><code>${escape(latest)}</code></td></tr>`;
+      <td><a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></td><td><code>${escape(latest)}</code></td></tr>`;
   });
   const href = (after) => `/packages?${escape(new URLSearchParams({ ...(query && { q: query }), after }))}`;
   const pages = [
@@ -46,7 +46,7 @@ export const browseOrgs = limited(async ({ env, user, offset }) => {
   const { items, more } = await publicOrgs(env.DB, offset);
   const rows = items.map(
     ({ slug, verified, packages, updated_at: updated }) =>
-      `<tr><td><a href="/orgs/${escape(slug)}"><code>@${escape(slug)}</code></a>${verified ? note("Verified name") : ""}</td>
+      `<tr><td><a href="/orgs/${escape(slug)}"><code>${escape(orgName(slug))}</code></a>${verified ? note("Verified name") : ""}</td>
       <td>${packages}</td><td>${day(updated)}</td></tr>`,
   );
   const pages = [
@@ -65,7 +65,7 @@ export const showOrg = limited(async ({ env, user, params, offset }) => {
   const org = await publicOrg(env.DB, params.org, offset);
   if (!org) return notFound(user);
   return page(
-    `@${org.slug}`,
+    orgName(org.slug),
     `${org.verified ? "<p>This name is verified.</p>" : ""}
      <h2>Packages</h2>${packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE)}`,
     { user, open: true },
@@ -81,7 +81,7 @@ export const showPackage = limited(async ({ env, user, params: { org, name } }) 
   return page(
     packageName(org, name),
     `${found.description ? `<p>${escape(found.description)}</p>` : ""}${repositoryLink(found.repo_url)}
-     <p>Organization <a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></p>
+     <p>Organization <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></p>
      ${table(["Version", "Published", "Size"], rows)}`,
     { user, open: true },
   );
