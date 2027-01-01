@@ -1112,8 +1112,8 @@ test("Bitbucket and Hugging Face are ways to sign in too", async () => {
   assert.equal(await userOf("bb-4611"), await userOf("4610"));
   claims.bitbucketUser = { uuid: "{bb-4612}", display_name: "Mallory" };
   claims.bitbucketEmails = { values: [{ email: "bea@x.test", is_primary: true, is_confirmed: false }] };
-  assert.equal((await signInWith("bitbucket")).status, 303);
-  assert.notEqual(await userOf("bb-4612"), await userOf("4610"), "an unconfirmed address joins nothing");
+  assert.match((await signInWith("bitbucket")).html, /Bitbucket did not confirm an email address/);
+  assert.equal(await userOf("bb-4612"), undefined, "an unconfirmed address joins nothing");
 
   givenBack.length = 0;
   claims.huggingface = { sub: "hf-4613", preferred_username: "bea-hf", email: "bea@x.test", email_verified: true };
@@ -1211,11 +1211,46 @@ test("an address that the service has not verified joins no account", async () =
   assert.equal(own.status, 303);
   assert.doesNotMatch((await view("/account", own.cookie)).html, /victim/);
 
-  // With a new address Atlassian gets an account of its own, and keeps it.
+});
+
+test("a new account needs a verified address, and an old one without stays", async () => {
+  const users = async () => (await db.prepare("SELECT count(*) AS n FROM users").first()).n;
+  const before = await users();
   claims.atlassian = { account_id: "5f:new", name: "New\u0000 <i>", email: "new-atl@x.test" };
+  claims.gitlab = { sub: "573", nickname: "none" };
+  for (const [provider, name] of [["atlassian", "Atlassian"], ["gitlab", "GitLab"]]) {
+    for (const way of ["login", "signup"]) {
+      const refused = await visit(await call("app", `${SITE}/${way}?with=${provider}`));
+      assert.equal(refused.status, 409, `${way} with ${name}`);
+      assert.ok(!signupCookie(refused)?.split("=")[1], "nothing to go on with");
+      assert.match(await refused.text(), new RegExp(`${name} did not confirm an email address`));
+    }
+  }
+  assert.equal(await users(), before);
+
+  // Somebody who was on the sign-up page already when this rule came.
+  const secret = "s".repeat(43);
+  await db.prepare("INSERT INTO signups (token_sha256, person, expires_at) VALUES (?, ?, unixepoch() + 600)")
+    .bind(createHash("sha256").update(secret).digest("hex"), JSON.stringify({ provider: "atlassian", subject: "5f:new", login: "New", email: null, emailVerified: false })).run();
+  assert.equal((await post("/signup", `__Host-zpkg_signup=${secret}.`)).status, 409);
+  assert.equal(await users(), before);
+
+  // An account from before opens, and makes no second one.
+  await db.batch([
+    db.prepare("INSERT INTO users (id, login, created_at) VALUES ('old-atl', 'Old', 1)"),
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('atlassian', '5f:new', 'old-atl', 'Old', 1)"),
+  ]);
+  const { signup, html, ids } = await offered("/login?with=atlassian");
+  assert.deepEqual(ids, ["old-atl"]);
+  assert.match(html, /A new account needs a verified email address, and Atlassian did not confirm one/);
+  assert.equal((await post("/choose", signup, { account: "new" })).status, 409);
+  const { cookie } = await enter((await offered("/login?with=atlassian")).signup, "old-atl");
+  assert.match((await view("/account", cookie)).html, /New &#60;i&#62; \(Atlassian\)/);
+  assert.equal(await users(), before + 1);
+
+  // When Atlassian does say so, it is as good as any other.
+  claims.atlassian = { account_id: "5f:sure", name: "Sure", email: "sure@x.test", email_verified: true };
   assert.equal((await signInWith("atlassian")).status, 303);
-  const again = await signInWith("atlassian");
-  assert.match((await view("/account", again.cookie)).html, /New &#60;i&#62; \(Atlassian\)/);
 });
 
 test("an account that is switched off stays off with every service", async () => {
@@ -1764,7 +1799,7 @@ test("a person adds a service with another address, from our page and soon after
   const second = await signIn(586, "other-adder");
   assert.equal((await connect(second)).location, "/account");
   assert.match((await view("/account", second)).html, /Adder \(Atlassian\)/);
-  assert.equal((await offered("/login?with=atlassian")).ids.length, 3);
+  assert.equal((await offered("/login?with=atlassian")).ids.length, 2, "both, and no new one");
 
   await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'adder'").run();
   const third = await signIn(587, "third-adder");

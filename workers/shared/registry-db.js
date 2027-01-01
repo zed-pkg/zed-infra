@@ -144,12 +144,16 @@ const roomFor = async (person, userId, emails = verifiedEmails(person)) => {
   return [person.provider, person.subject, JSON.stringify(hashed), userId];
 };
 
+/** A new account needs an address that the service has verified. Accounts from before this rule stay as they are. */
+const lacksEmail = (person) => verifiedEmails(person).length === 0;
+
 /**
  * Why this sign-in cannot join one more account (`userId`, or a new one):
- * "service_full", "email_full" with that `email`, or null when it can. `emails`
- * are those to count.
+ * "service_full", "email_full" with that `email`, "no_verified_email" for a new
+ * one, or null when it can. `emails` are those to count.
  */
 export async function accountLimit(db, person, userId = null, emails = undefined) {
+  if (userId === null && lacksEmail(person)) return { error: "no_verified_email" };
   const row = await db
     .prepare(`SELECT ${SERVICE_IS_FULL} AS service, (${FULL_EMAILS} LIMIT 1) AS email`)
     .bind(...(await roomFor(person, userId, emails)))
@@ -170,14 +174,16 @@ async function isKnownEmail(db, { email, emailVerified }) {
  * permanent id, `login` the name to show, `account` the name it gives them
  * there if that can prove an org name, and `email` and `moreEmails` are
  * addresses. Returns `{ accounts }`, which is empty for somebody new, or
- * `{ error }`: "disabled" or "known_email". This alone signs nobody in: a code
+ * `{ error }`: "disabled", "known_email", or "no_verified_email" for somebody
+ * new who cannot have an account. This alone signs nobody in: a code
  * from their authenticator app is still to come.
  */
 export async function findPerson(db, person) {
   const { accounts, disabled } = await accountsFor(db, person);
   if (accounts.length > 0) return { accounts };
   if (disabled) return { error: "disabled" };
-  return (await isKnownEmail(db, person)) ? { error: "known_email" } : { accounts };
+  if (await isKnownEmail(db, person)) return { error: "known_email" };
+  return lacksEmail(person) ? { error: "no_verified_email" } : { accounts };
 }
 
 /**
@@ -202,6 +208,7 @@ export async function createAccount(db, person, username = null, now = unixNow()
   const { provider, subject, login } = person;
   const { accounts, disabled } = await accountsFor(db, person);
   if (disabled) return { error: "disabled" };
+  if (lacksEmail(person)) return { error: "no_verified_email" };
   const id = crypto.randomUUID();
   const key = username && usernameKey(username);
   const [created] = await db.batch([
