@@ -50,7 +50,7 @@ before(async () => {
   await run("INSERT INTO authenticators VALUES ('u1', 'iv.sealed', 'o''brien', 9, 0, 0, 1, NULL)");
   await run("INSERT INTO recovery_codes VALUES ('u1', 'recovery-hash')");
   await run("INSERT INTO passkeys VALUES ('credential', 'u1', 'public-key', -7, 'laptop', 0, 1, NULL)");
-  await run("INSERT INTO orgs VALUES ('acme', 'org-1', 'acme', 'u1', 1, NULL)");
+  await run("INSERT INTO orgs (slug, id, collision_key, created_by, created_at, contact_email, contact_links, show_email) VALUES ('acme', 'org-1', 'acme', 'u1', 1, 'o''brien@x.test', '[\"https://discord.gg/a\"]', 0)");
   await run("INSERT INTO org_members VALUES ('acme', 'u1', 'owner')");
   await run("INSERT INTO tokens VALUES ('t1', 'u1', 'token-hash', 'ci', 'acme', 'upload', 1, 2, NULL)");
   await run("INSERT INTO tokens VALUES ('t2', 'u1', 'other-hash', 'old', NULL, 'upload', 1, 2, 9)");
@@ -68,6 +68,8 @@ before(async () => {
   await run("INSERT INTO org_codes VALUES ('code-hash', 'acme', 'u1', 1, 2, NULL, NULL)");
   const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0, NULL)");
   await db.batch(Array.from({ length: VERSIONS }, (_, patch) => insert.bind(`1.0.${patch}`)));
+  await run("INSERT INTO release_comments VALUES (3, 'c1', 'acme', 'net.http', '1.0.0', NULL, 0, 'u1', 1, 'does it''s; work?', 1, NULL, NULL)");
+  await run("INSERT INTO release_comments VALUES (4, 'c2', 'acme', 'net.http', '1.0.0', 3, 1, 'u1', 0, '', 2, 3, 'u1')");
 });
 
 after(() => mf?.dispose());
@@ -115,7 +117,7 @@ test("a cut-off backup is refused", async () => {
   const text = gunzipSync(Buffer.from(await (await bucket.get(object.key)).arrayBuffer())).toString();
   const rows = text.trimEnd().split("\n");
   assert.throws(() => restoreStatements(gzipSync(rows.slice(0, -1).join("\n"))), /incomplete/);
-  assert.throws(() => restoreStatements(gzipSync(rows.toSpliced(5, 1).join("\n"))), /incomplete: versions/);
+  assert.throws(() => restoreStatements(gzipSync(rows.toSpliced(rows.findIndex((row) => row.includes('"table":"versions"')), 1).join("\n"))), /incomplete: versions/);
 });
 
 test("copies older than 90 days go away, and nothing else does", async () => {

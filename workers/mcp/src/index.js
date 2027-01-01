@@ -58,7 +58,7 @@ const guarded = (run) => async (input) => {
 const text = z.string();
 const LEVEL = z.enum(["none", "low", "medium", "high", "not_scanned"]).describe("The most serious finding of the security scan of the latest version");
 const PACKAGE = z.object({ name: text, description: text.optional(), latest: text, security: LEVEL, page: text });
-const ORG = z.object({ name: text, name_verified: z.boolean(), packages: z.number(), matching_packages: z.array(text).optional(), page: text });
+const ORG = z.object({ name: text, name_verified: z.boolean(), packages: z.number().optional(), matching_packages: z.array(text).optional(), page: text });
 const NOTE = { note: text.optional() };
 const TEXT_ONLY = { note: "Search by meaning is down. These match the text only." };
 

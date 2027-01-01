@@ -135,7 +135,7 @@ There is an older way without a code, for a person who has signed in with GitHub
 | Publish packages, withdraw and restore versions | yes | yes | yes |
 | Invite and remove members | | yes | yes |
 | Invite and remove admins, change roles | | | yes |
-| Move packages, change signing keys, hand the org on | | | yes |
+| Move packages, change signing keys, change the contact and the privacy, hand the org on | | | yes |
 
 - **Whoever claims an org is its owner.** There is always one whose account works: the last one cannot leave or take another role.
 - **Everybody else is invited by email,** as a member unless the inviter chooses admin. To be an owner takes a second step, when it is known which account it is. Somebody who owns as many orgs as one person may (`MAX_ORGS_PER_USER`) cannot be made an owner of another.
@@ -145,9 +145,42 @@ There is an older way without a code, for a person who has signed in with GitHub
 
 An owner can make somebody else an owner and leave. That hands the org on without the waiting time, the proofs and the new org id of a transfer, so installers do not notice. `audit_log` records it.
 
+### Contact and privacy
+
+`shared/org-privacy.js` has the rules, and owners change them at `/settings?org=<org>` on app.zpkg.net, with a sign-in from the last 10 minutes.
+
+**Contact.** An org has a primary contact email and up to five `https:` links, such as Discord or Slack. The email is an address of the owner's own account, so it is proved and nobody can name a stranger's. Claiming on the website asks for one. An org from before this, one claimed with a token or a code, and one that changed hands have none until an owner chooses it; the website reminds them. We never publish the address of an account by ourselves. The contact is shown only while somebody in the org has that address.
+
+**Privacy.** Each thing that people outside the org can see is a box of its own, and a level is only a name for some of them (`LEVELS`):
+
+| | Org in search and lists | Packages in search, lists and the feed | Packages on the org's page | Email | Links | Comments |
+| --- | --- | --- | --- | --- | --- | --- |
+| Public | yes | yes | yes | yes | yes | yes |
+| Unlisted | | | yes | yes | yes | yes |
+| Semi-private | yes | | | yes | yes | |
+| Private | yes | yes | yes | | | |
+| Super private | | | | | | |
+
+One more box shows the contact only to people who are signed in. With nothing ticked, the page of the org looks like a name that does not exist. An org that hides its packages is found only by its name, because finding it by meaning would tell what they do.
+
+This counts on the website, in `/v1/search` and `/v1/packages` at the registry, and in the MCP server. It hides and does not lock: whoever knows the full name of a package can open its page and install it, and `/v1/changes` names every version for those who keep copies.
+
+### Releases and comments
+
+`/releases` on app.zpkg.net lists new versions, the newest first, and goes on when people scroll. Each version has a page at `/releases/<org>/<name>/<version>`, where people ask questions and comment (`shared/release-comments.js`).
+
+- **Anybody can read, and whoever has an account with a username can write.** The username is shown next to it. Somebody in the org can choose, each time, to show that they belong to it; otherwise nothing tells.
+- **Two levels of nesting:** a comment takes replies, and those take replies (`MAX_DEPTH`).
+- **Plain text** of up to 2,000 characters, without links or pictures. An account can write 10 an hour and 50 a day, and a release holds 500.
+- **Removing:** the author, an owner or admin of the org, or an operator (`OPERATORS`). The text is deleted, also from D1, and stays only in backups until they expire. An empty place is left while there are answers. `audit_log` records it when it was somebody else's.
+- **Switching off:** an owner unticks the box under "Contact and privacy". The comments come back when it is ticked again.
+- Members see the last comments of others on the page of their org. We send no mail about them.
+
+A release that is withdrawn has no page, and its comments come back when it is restored.
+
 ### Transfers
 
-`shared/org-transfers.js` hands an org to somebody else. An owner names an account by its username, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
+`shared/org-transfers.js` hands an org to somebody else. An owner names an account by its username, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. It also removes the contact, which was the old holder's. Names given by the operator cannot be transferred this way.
 
 **Nothing happens halfway.** Each step is one D1 transaction that checks everything again. A version is also a file in R2, which no transaction covers, so there is a lock for each org too: the Durable Object `OrgLock` in the registry Worker (`shared/org-lock.js`). Publishing and withdrawing share it, and a handover takes it alone. A handover that cannot get it runs an hour later, and a publish gets 503 `org_busy`. The lock is renewed for as long as the work takes. If a Worker crashes, its lock ends after 30 seconds. If a publish loses its lock without noticing, D1 refuses to record the version, and the publish removes it from R2. Withdrawing or restoring a version is undone in the same way.
 
@@ -208,7 +241,7 @@ One address may search at the registry, or open the public pages of app.zpkg.net
 
 Installing takes no account. One address may make 3,000 requests a minute to the registry and the CDN together (`INSTALL_LIMIT` in both `wrangler.toml` files), which is some 1,000 packages. It is this large because an office, a VPN or a CI service can share one address, and we cannot tell which addresses those are. For IPv6, a /64 counts as one address. Cloudflare counts in each of its locations separately and not exactly. If counting fails, installs go on.
 
-The public pages show an org once it has a version that can be installed: its packages, and whether its name was proved. Before that it looks like a name that does not exist. Members, changes, publishers and the proofs themselves are shown only to members.
+The public pages show an org once it has a version that can be installed: its packages, its contact, and whether its name was proved, as far as its privacy allows ("Contact and privacy" above). Before that it looks like a name that does not exist. Members, changes, publishers and the proofs themselves are shown only to members.
 
 "Files" next to a version shows what is inside it, without signing in. It covers packages of up to 1 MB, or 5 MB unpacked, and shows UTF-8 files of up to 256 kB as plain text. Invisible characters and those that turn the direction of text are written out, such as `U+202E`. A withdrawn version shows nothing. The registry Worker reads the archive (`registry-proxy/src/package-files.js`).
 
@@ -273,7 +306,7 @@ To see what needs a look: `SELECT org, name, version, findings FROM version_scan
 
 The website, `/v1/search` at the registry and the MCP server find packages and orgs by what they do. Only `mcp` has the model and the index. The other two ask it through the entry point `finder`, which has no address. They get names back and look each up in D1, so a withdrawn version never appears. All of them together may ask 600 times a minute (`PUBLIC_LIMIT`). Above that, after 2.5 seconds, or when `mcp` is down, they show what matches the text.
 
-On the website the results follow what people type (`accounts/src/live-search.js`), and the meaning counts from three letters on. The script asks twice, with `by=text` for what matches the text, which is there in a moment, and then for everything. A search shows its best 100: a package with exactly this name, then names with the text in them, then descriptions, then what is similar. Without a search the list goes on when people scroll. Without the script, the form and a "More" link do the same.
+On the website the results follow what people type (`accounts/src/live-search.js`), and the meaning counts from three letters on. The script asks twice, with `by=text` for what matches the text, which is there in a moment, and then for everything. A search shows its best 100: a package with exactly this name, then names with the text in them, then descriptions, then what is similar. Both lists go on when people scroll, 50 at a time, and a search ends after those 100. Without the script, the form and a "More" link do the same.
 
 - **Packages:** `/packages` on the website and `/v1/search` list first what matches the text, in the order as before, and then what is near in meaning. In `/v1/search` those are only on the first page, and only as many as `limit` leaves room for.
 - **Orgs:** an org has no description of its own, so it is as near as its nearest package (`findOrgs` in `shared/catalogue-search.js`). There are no vectors of orgs. The website and the MCP server say which packages were the reason.

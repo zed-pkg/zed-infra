@@ -7,6 +7,7 @@
  */
 
 import { isOtherRegistryName } from "./native-registry-catalog.js";
+import { contactEmail, hasPage, packagesFindable, publicContact, SEEN } from "./org-privacy.js";
 import { collisionKey, isDomainOrg, isOrg, reversed, splitPackageSegment, usernameKey } from "./package-segment.js";
 import { chosenScopes, scopesOf } from "./token-scopes.js";
 import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
@@ -921,13 +922,13 @@ export async function listChanges(db, after, limit) {
   };
 }
 
-/** Packages with at least one version, optionally matching `query`: first by their whole name, then by a part of it, then by their description. The newest come first in each. */
+/** Packages with at least one version whose org lets them be found, optionally matching `query`: first by their whole name, then by a part of it, then by their description. The newest come first in each. */
 export async function searchPackages(db, query, limit, offset = 0) {
   // Not LIKE: D1 refuses a pattern of more than 50 bytes, and a question is often longer.
   const wanted = query.replace(/^@/, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   const named = "(instr(p.org || '/' || p.name, ?1) > 0 OR instr(p.org || '.' || p.name, ?1) > 0)";
   const where = `EXISTS (SELECT 1 FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL)
-    AND (${named} OR instr(lower(p.description), ?1) > 0)`;
+    AND ${packagesFindable("p.org")} AND (${named} OR instr(lower(p.description), ?1) > 0)`;
   const [items, total] = await db.batch([
     db
       .prepare(
@@ -955,7 +956,7 @@ export async function accountOverview(db, userId, now = unixNow()) {
   const [orgs, tokens] = await db.batch([
     db
       .prepare(
-        `SELECT m.org, m.role, o.verified_by FROM org_members m JOIN orgs o ON o.slug = m.org
+        `SELECT m.org, m.role, o.verified_by, ${contactEmail()} AS contact_email FROM org_members m JOIN orgs o ON o.slug = m.org
          WHERE m.user_id = ? ORDER BY m.org`,
       )
       .bind(userId),
@@ -990,25 +991,28 @@ export async function packagesOfUser(db, userId, offset) {
 /** SQL for the versions of package `p` that can be newly installed. */
 const AVAILABLE = "FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL";
 
-/** The orgs that have a package to install, by name. */
-export async function publicOrgs(db, offset = 0) {
+/** SQL for a list of orgs with a package to install, for somebody who is signed in or not. How many packages there are is as hidden as their names. */
+export const orgsSeen = (signedIn) => `SELECT o.slug, o.verified_by IS NOT NULL AS verified, iif(o.show_packages = 1, count(*), NULL) AS packages,
+    iif(o.show_packages = 1, max(p.updated_at), NULL) AS updated_at, ${publicContact(signedIn)}
+  FROM packages p JOIN orgs o ON o.slug = p.org WHERE o.find_org = 1 AND EXISTS (SELECT 1 ${AVAILABLE})`;
+
+/** The orgs that have a package to install and can be found, by name. */
+export async function publicOrgs(db, offset = 0, signedIn = false) {
   const { results } = await db
-    .prepare(
-      `SELECT o.slug, o.verified_by IS NOT NULL AS verified, count(*) AS packages, max(p.updated_at) AS updated_at
-       FROM packages p JOIN orgs o ON o.slug = p.org
-       WHERE EXISTS (SELECT 1 ${AVAILABLE}) GROUP BY o.slug ORDER BY o.slug LIMIT ? OFFSET ?`,
-    )
+    .prepare(`${orgsSeen(signedIn)} GROUP BY o.slug ORDER BY o.slug LIMIT ? OFFSET ?`)
     .bind(PACKAGES_PER_PAGE + 1, offset)
     .all();
   const { items, more } = onePage(results);
   return { items: items.filter(({ slug }) => !isOtherRegistryName(slug)), more };
 }
 
-/** What anybody may see of an org, or null while it has no package to install. */
-export async function publicOrg(db, org, offset = 0) {
+/** What anybody may see of an org, or null while it has no package to install or shows nothing. `packages` is null when it does not list them. */
+export async function publicOrg(db, org, offset = 0, signedIn = false) {
   if (isOtherRegistryName(org)) return null;
   const [found, packages] = await db.batch([
-    db.prepare("SELECT slug, verified_by IS NOT NULL AS verified FROM orgs WHERE slug = ?").bind(org),
+    db
+      .prepare(`SELECT o.slug, o.verified_by IS NOT NULL AS verified, o.show_packages, ${publicContact(signedIn)} FROM orgs o WHERE o.slug = ? AND ${hasPage()}`)
+      .bind(org),
     db
       .prepare(
         `SELECT p.org, p.name, p.description, p.updated_at, (SELECT count(*) ${AVAILABLE}) AS versions FROM packages p
@@ -1017,7 +1021,8 @@ export async function publicOrg(db, org, offset = 0) {
       .bind(org, PACKAGES_PER_PAGE + 1, offset),
   ]);
   if (found.results.length !== 1 || packages.results.length === 0) return null;
-  return { ...found.results[0], packages: onePage(packages.results) };
+  const { show_packages: listed, ...row } = found.results[0];
+  return { ...row, packages: listed === 1 ? onePage(packages.results) : null };
 }
 
 /** SQL: 1 when package `p` has moved and a version can be installed under its new name. */
@@ -1028,7 +1033,7 @@ export const MOVE_READY = `EXISTS (SELECT 1 FROM versions v
 export async function publicPackage(db, org, name) {
   if (isOtherRegistryName(org)) return null;
   const [found, versions] = await db.batch([
-    db.prepare(`SELECT p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready FROM packages p WHERE p.org = ? AND p.name = ?`).bind(org, name),
+    db.prepare(`SELECT p.description, p.repo_url, p.moved_to_org, p.moved_to_name, ${MOVE_READY} AS move_ready, ${hasPage()} AS org_page FROM packages p JOIN orgs o ON o.slug = p.org WHERE p.org = ? AND p.name = ?`).bind(org, name),
     db
       .prepare(
         `SELECT v.version, v.size, v.received_at FROM packages p JOIN versions v ON v.org = p.org AND v.name = p.name
@@ -1076,7 +1081,7 @@ export async function packageOfUser(db, userId, org, name) {
 export async function orgOfUser(db, userId, org, offset = 0) {
   const belongs = "EXISTS (SELECT 1 FROM org_members WHERE org = ?1 AND user_id = ?2)";
   const [found, activity, packages] = await db.batch([
-    db.prepare(`SELECT slug, id, verified_by FROM orgs WHERE slug = ?1 AND ${belongs}`).bind(org, userId),
+    db.prepare(`SELECT o.slug, o.id, o.verified_by, ${contactEmail()} AS contact_email, o.contact_links, ${SEEN.map((one) => `o.${one}`).join(", ")} FROM orgs o WHERE o.slug = ?1 AND ${belongs}`).bind(org, userId),
     db
       .prepare(
         `SELECT a.at, a.action, a.subject, coalesce(u.username, u.login, a.actor) AS actor

@@ -10,8 +10,8 @@
  * matches of the text until the whole answer is there. The whole answer starts
  * with the same rows, so nothing moves while people read.
  *
- * Only the two pages with a search have it, and only
- * they may connect to this site.
+ * Only the lists have it, and only they may connect to this site. The feed of
+ * releases has no search.
  */
 
 import { createHash } from "node:crypto";
@@ -23,13 +23,13 @@ export const MIN_MEANING_LENGTH = 3;
 const KEPT_MS = 60_000;
 
 const TEXT = `(() => {
-  const form = document.getElementById("search"), box = form.elements.q, status = document.getElementById("search-status");
+  const form = document.getElementById("search"), box = form?.elements.q, status = document.getElementById("search-status");
   const kept = new Map();
-  let results = document.getElementById("results"), shown = box.defaultValue.trim();
+  let results = document.getElementById("results"), shown = box?.defaultValue.trim() ?? "";
   let running = new AbortController(), timer, loading;
 
   const addressOf = (query) => form.getAttribute("action") + (query && "?" + new URLSearchParams({ q: query }));
-  const failure = (error) => error.message === "429" ? "Too many searches. Try again in a minute." : "That did not work. Try again.";
+  const failure = (error) => error.message === "429" ? "Too many requests. Try again in a minute." : "That did not work. Try again.";
 
   const load = async (address, signal) => {
     let html = kept.get(address);
@@ -52,6 +52,9 @@ const TEXT = `(() => {
     results = found;
     if (at) [...results.querySelectorAll("a")].find((link) => link.getAttribute("href") === at)?.focus({ preventScroll: true });
   };
+
+  /** How many a search has found so far. */
+  const count = () => shown && results.querySelectorAll("tbody tr").length + (results.querySelector("#more") ? "+" : "") + " found";
 
   const settle = (text) => {
     status.textContent = text;
@@ -84,7 +87,7 @@ const TEXT = `(() => {
       show(found);
       shown = query;
       history.replaceState(null, "", address);
-      settle(query && results.querySelectorAll("tbody tr").length + " found");
+      settle(count());
     } catch (error) {
       if (signal.aborted) return;
       running.done = true;
@@ -101,10 +104,11 @@ const TEXT = `(() => {
       if (signal.aborted) return;
       const hrefOf = (row) => row.querySelector("a").getAttribute("href");
       const known = new Set([...results.querySelectorAll("tbody tr")].map(hrefOf));
-      results.querySelector("tbody").append(...[...next.querySelectorAll("tbody tr")].filter((row) => !known.has(hrefOf(row))));
-      const rest = next.querySelector("#more"), here = results.querySelector("#more");
+      results.querySelector("tbody").append(...[...next.querySelectorAll("tbody tr")].filter((row) => !row.closest("#end") && !known.has(hrefOf(row))));
+      const rest = next.querySelector("#more"), here = results.querySelector("#more"), end = next.querySelector("#end");
       if (rest) here.replaceWith(rest); else here.remove();
-      settle("");
+      if (end) results.append(end);
+      settle(count());
     } catch (error) {
       if (!signal.aborted) status.textContent = failure(error);
     } finally {
@@ -119,13 +123,14 @@ const TEXT = `(() => {
     if (end) observer.observe(end);
   };
 
+  watch();
+  if (!form) return;
   box.addEventListener("input", () => {
     clearTimeout(timer);
     if (box.value.trim() === "") search(); else timer = setTimeout(search, ${PAUSE_MS});
   });
   form.addEventListener("submit", (event) => { event.preventDefault(); search(); });
   addEventListener("pageshow", () => { if (box.value.trim() !== shown) search(); });
-  watch();
 })();`;
 
 export const SEARCH_SCRIPT = { text: TEXT, hash: `'sha256-${createHash("sha256").update(TEXT).digest("base64")}'`, connects: true };
