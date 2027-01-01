@@ -2701,6 +2701,8 @@ test("packages and orgs are found by what they do", async () => {
   const packages = await view(`/packages?q=${near}`);
   assert.match(packages.html, /<h2>Similar to your search<\/h2>[^]*near-org\/sql\.pool/);
   assert.doesNotMatch(packages.html, /sql\.gone<|packages\/nobody|Nothing matches/);
+  assert.match((await view(`/packages?by=text&q=${near}`)).html, /Nothing matches/, "without the model");
+  assert.match((await view(`/organizations?by=text&q=${near}`)).html, /Nothing matches/);
   const both = await view(`/packages?q=sql.pool`);
   assert.doesNotMatch(both.html, /Similar to your search/);
 
@@ -2761,7 +2763,7 @@ test("the list follows what people type, and comes back when they clear it", asy
 
   const on = {};
   const listen = (name, run) => { on[name] = run; };
-  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, querySelector: () => null, querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
+  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => (what === "tbody tr" && !address.includes("none") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
   const box = { value: "xyz", defaultValue: "xyz", addEventListener: listen };
   const byId = { "search-status": {}, results: list("/packages?q=xyz"), search: { elements: { q: box }, getAttribute: () => "/packages", addEventListener: listen } };
   const asked = [];
@@ -2787,15 +2789,29 @@ test("the list follows what people type, and comes back when they clear it", asy
   await soon();
   assert.deepEqual([shown, bar], ["/packages", "/packages"]);
 
+  const answer = async (address) => {
+    asked.find((one) => one.address === address).answer();
+    await soon();
+  };
   await type("old");
   await type("new");
-  asked[2].answer();
-  await soon();
-  asked[1].answer();
-  await soon();
+  await answer("/packages?q=new&by=text");
+  assert.deepEqual([shown, bar], ["/packages?q=new&by=text", "/packages"], "what matches the text comes first");
+  await answer("/packages?q=new");
+  await answer("/packages?q=old&by=text");
+  await answer("/packages?q=old");
   assert.deepEqual([shown, bar], ["/packages?q=new", "/packages?q=new"], "a late answer changes nothing");
+
+  await type("none");
+  await answer("/packages?q=none&by=text");
+  assert.equal(shown, "/packages?q=new", "something similar may still come, so not \"Nothing matches\"");
+  await type("half");
+  await answer("/packages?q=half&by=text");
   await type("");
-  assert.deepEqual([shown, asked.length], ["/packages", 3], "the whole list is still there");
+  assert.deepEqual([shown, asked.length], ["/packages", 9], "the whole list is still there");
+  await type("ab");
+  assert.equal(asked.at(-1).address, "/packages?q=ab", "two letters have no meaning yet, so one question");
+  assert.equal(asked.length, 10);
 });
 
 test("a version is scanned when it is published, and only members see where a secret is", async () => {
