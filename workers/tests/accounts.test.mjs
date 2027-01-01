@@ -272,6 +272,7 @@ async function visit(started, cookie = "") {
   return call("app", back, { headers: { cookie: `${cookieFrom(started, "__Host-zpkg_login")}; ${cookie}` } });
 }
 
+let count = 0;
 const present = () => Math.floor(Date.now() / 30000);
 const signupCookie = (response) => cookieFrom(response, "__Host-zpkg_signup");
 
@@ -291,9 +292,21 @@ async function enterCode(signup) {
   return { status: next ? 303 : entered.status, location: next ?? entered.headers.get("location"), cookie: cookieFrom(entered, "__Host-zpkg_session"), html };
 }
 
+/** Agrees to a new account with the username on offer, or with this one. */
+async function agree(signup, username) {
+  const { html } = await view("/signup", signup);
+  const another = html.includes('name="another"') && { another: "yes" };
+  username ??= html.match(/name="username" required value="([^"]*)"/)[1] || `user-${count += 1}`;
+  return post("/signup", signup, { ...another, username });
+}
+
 /** Confirms an account on the page to choose one, and enters its code. */
 async function enter(signup, account) {
-  const chosen = await post("/choose", signup, { account });
+  let chosen = await post("/choose", signup, { account });
+  if (account === "new") {
+    assert.equal(chosen.headers.get("location"), "/signup");
+    chosen = await agree(signup);
+  }
   assert.equal(chosen.headers.get("location"), "/verify");
   assert.equal(cookieFrom(chosen, "__Host-zpkg_session"), undefined, "nobody is signed in yet");
   return enterCode(signup);
@@ -308,7 +321,7 @@ async function signInWith(provider, to = "") {
   }
   if (finished.headers.get("location") !== "/signup") return { status: finished.status, html: await finished.text() };
   // Somebody new agrees to an account.
-  assert.equal((await post("/signup", signup)).headers.get("location"), "/verify");
+  assert.equal((await agree(signup)).headers.get("location"), "/verify");
   return enterCode(signup);
 }
 
@@ -1016,7 +1029,7 @@ test("the same verified address is one account, whichever service comes first", 
   assert.equal(await userIds("g-560", "561", "562"), 1);
   const { html } = await view("/account", second.cookie);
   for (const name of ["Mia \\(Google\\)", "mia \\(GitLab\\)", "mia-gh"]) assert.match(html, new RegExp(name));
-  assert.match(html, /Sign out Mia \(Google\)/, "the account keeps its first name");
+  assert.match(html, /Sign out mia</, "the account has its username, whichever service it is");
   assert.match(html, /Primary email: <strong>mia@x\.test<\/strong> <span class="note">Google, GitLab, GitHub</);
   assert.match(html, /Other emails:<\/p><ul><li><strong>other-562@x\.test<\/strong> <span class="note">GitHub</);
   assert.doesNotMatch(html, /noreply|typed@/);
@@ -1048,7 +1061,7 @@ test("a sign-in without an account leads to the sign-up, and creates nothing bef
   assert.equal((await post("/signup", first.signup, {}, "https://evil.example")).status, 403);
   assert.equal((await post("/signup", "__Host-zpkg_signup=wrong.")).status, 400);
   assert.equal(await users(), before);
-  assert.equal((await post("/signup", first.signup)).headers.get("location"), "/verify");
+  assert.equal((await agree(first.signup)).headers.get("location"), "/verify");
   assert.equal(await users(), before, "nor before they have an authenticator app");
   const made = await enterCode(first.signup);
   assert.deepEqual([made.status, made.location], [303, "/orgs"], "it goes on to where the sign-in led");
@@ -1064,13 +1077,15 @@ test("a sign-in without an account leads to the sign-up, and creates nothing bef
   assert.equal(await users(), before + 1);
 });
 
-test("signing up with a service asks only for an authenticator app, and an old sign-up has expired", async () => {
+test("signing up with a service asks for a username and an authenticator app, and an old sign-up has expired", async () => {
   const page = (await view("/signup")).html;
   for (const name of ["GitHub", "GitLab", "Google", "Atlassian"]) assert.match(page, new RegExp(`Sign up with ${name}`));
   assert.match((await view("/")).html, /Sign in with Google[^]*href="\/signup"/);
   claims.google = { sub: "g-901", name: "Ola", email: "ola@x.test", email_verified: true };
   const arrived = await visit(await call("app", `${SITE}/signup?with=google`));
-  assert.equal(arrived.headers.get("location"), "/verify");
+  assert.equal(arrived.headers.get("location"), "/signup");
+  assert.match((await view("/signup", signupCookie(arrived))).html, /name="username" required value="ola"/);
+  await agree(signupCookie(arrived));
   const made = await enterCode(signupCookie(arrived));
   assert.equal(made.location, "/");
   assert.match((await view("/account", made.cookie)).html, /Ola \(Google\)/);
@@ -1151,7 +1166,7 @@ test("the browser remembers who signed in last, and shows them above the buttons
   const signup = cookieFrom(finished, "__Host-zpkg_signup");
   open(await view("/signup", signup));
   assert.equal(cookies.size, 0, "the cookie goes at once");
-  const agreed = await post("/signup", signup);
+  const agreed = await post("/signup", signup, { username: "evil-lou" });
   assert.equal(cookieFrom(agreed, "__Host-zpkg-who"), undefined, "this step has no address, and must not replace the one in the browser");
   assert.ok((await enterCode(signup)).cookie);
   const back = await visit(await call("app", `${SITE}/login?with=github`));
@@ -1241,8 +1256,8 @@ test("somebody with several accounts chooses one, and sees which address belongs
   const [homeId, workId] = [await userIdOf("Home (Google)"), await userIdOf("work (GitLab)")];
   assert.deepEqual(ids.toSorted(), [homeId, workId, "new"].toSorted());
   assert.match(html, /GitHub as <strong>both<\/strong>, with these verified email addresses:<\/p><ul><li><strong>home@x\.test<\/strong><\/li><li><strong>work@y\.test<\/strong><\/li><\/ul>/);
-  assert.match(html, /<strong>Home \(Google\)<\/strong>\s*<ul><li><strong>home@x\.test<\/strong><\/li><\/ul>\s*<form/);
-  assert.match(html, /<strong>work \(GitLab\)<\/strong>\s*<ul><li><strong>work@y\.test<\/strong><\/li><\/ul>\s*<form/);
+  assert.match(html, /<strong>home<\/strong>\s*<ul><li><strong>home@x\.test<\/strong><\/li><\/ul>\s*<form/);
+  assert.match(html, /<strong>work<\/strong>\s*<ul><li><strong>work@y\.test<\/strong><\/li><\/ul>\s*<form/);
   assert.doesNotMatch(html, /home-org|net\.http|Organizations|Packages/, "not before the code");
   assert.equal(html.match(/<svg class="avatar"/g).length, 2);
 
@@ -1256,7 +1271,7 @@ test("somebody with several accounts chooses one, and sees which address belongs
   const entered = await enter(signup, workId);
   assert.equal(entered.location, "/account", "it goes on to where the sign-in led");
   const mine = (await view("/account", entered.cookie)).html;
-  assert.match(mine, /Sign out work \(GitLab\)/);
+  assert.match(mine, /Sign out work</);
   assert.match(mine, /Primary email: <strong>work@y\.test</);
   assert.match(mine, /<li><strong>home@x\.test</);
   assert.equal((await post("/choose", signup, { account: homeId })).status, 400);
@@ -1274,7 +1289,10 @@ test("a person creates more accounts with one sign-in, up to a limit", async () 
   const count = async () => (await db.prepare("SELECT count(*) AS n FROM identities WHERE subject = '590'").first()).n;
   const { signup, html } = await offered("/signup?with=github");
   assert.match(html, /You have an account here already/);
-  assert.equal((await post("/choose", signup, { account: "new" })).headers.get("location"), "/verify");
+  assert.equal((await post("/choose", signup, { account: "new" })).headers.get("location"), "/signup");
+  assert.equal((await post("/signup", signup, { username: "many-2" })).headers.get("location"), "/choose", "only on the page that says it is another one");
+  assert.match((await view("/signup", signup)).html, /Create another account[^]*value="many-2"/);
+  assert.equal((await agree(signup)).headers.get("location"), "/verify");
   const code = await codeFor(signup);
   const made = await Promise.all([1, 2].map(() => post("/verify", signup, { code })));
   assert.equal(made.filter((one) => cookieFrom(one, "__Host-zpkg_session")).length, 1);
@@ -1316,6 +1334,7 @@ const wrongFor = (code) => String((Number(code) + 1) % 1e6).padStart(6, "0");
 test("a new account needs an authenticator app, which is shown as a picture and as text", async () => {
   profile = { id: 7000, login: "app-user" };
   const signup = signupCookie(await visit(await call("app", `${SITE}/signup?with=github`)));
+  await agree(signup);
   const { html } = await view("/verify", signup);
   assert.match(html, /<div class="qr"[^>]*><svg [^>]*viewBox/);
   const key = html.match(/type this key into the app: <code>([A-Z2-7 ]+)</)[1].replaceAll(" ", "");
@@ -1466,7 +1485,7 @@ test("one address has five accounts at most, whichever service it comes from", a
   // Two services at the same time, and there is room for one account. This needs the
   // address in the same transaction as the account.
   const signups = [(await offered("/login?with=github")).signup, (await offered("/login?with=gitlab")).signup];
-  for (const signup of signups) assert.equal((await post("/choose", signup, { account: "new" })).headers.get("location"), "/verify");
+  for (const signup of signups) assert.equal((await agree(signup)).headers.get("location"), "/verify");
   const made = await Promise.all(signups.map(enterCode));
   assert.deepEqual(made.map(({ status }) => status).toSorted(), [303, 409]);
   assert.equal(await accountsOf("full@x.test"), 5);
@@ -1560,6 +1579,84 @@ test("adding a service keeps to both limits", async () => {
   assert.equal(links.n, 1, "a refusal is not recorded as a new way to sign in");
 });
 
+/** A sign-up that has reached the page with the username. */
+async function arriving(id, login) {
+  profile = { id, login };
+  return signupCookie(await visit(await call("app", `${SITE}/signup?with=github`)));
+}
+const usernameOf = async (login) => (await db.prepare("SELECT username FROM users WHERE login = ?").bind(login).first()).username;
+
+test("everybody picks a username at the sign-up, and nobody gets one that others could take for somebody else", async () => {
+  await signIn(7100, "Jo-Doe");
+  assert.equal(await usernameOf("Jo-Doe"), "jo-doe");
+  await db.prepare("INSERT INTO orgs (slug, collision_key, created_at, id) VALUES ('some_shop', 'some-shop', 1, 'org-some-shop')").run();
+  const signup = await arriving(7101, "jo-doe");
+  assert.match((await view("/signup", signup)).html, /name="username" required value="jo-doe-2"/, "a free one is on offer");
+  for (const [typed, why] of [
+    ["jo-doe", /Somebody has that username already/], ["JO-DOE", /Somebody has/], ["jod-oe", /Somebody has/], ["jodoe", /Somebody has/],
+    ["zpkg", /people could take it for zpkg/], ["ad-min", /people could take it/], ["micro-soft", /people could take it/],
+    ["someshop", /There is an organization with that name/],
+    ["", /A username has 3 to 30/], ["ab", /A username has/], ["a--b", /A username has/], ["-abc", /A username has/], ["a_bc", /A username has/],
+    ["123", /A username has/], ["j\u00f6rg", /A username has/], ["<b>x</b>", /value="&#60;b&#62;x&#60;\/b&#62;"/], ["x".repeat(31), /A username has/],
+  ]) {
+    const refused = await post("/signup", signup, { username: typed });
+    assert.equal(refused.status, 400, typed);
+    assert.match(await refused.text(), why, typed);
+  }
+  assert.equal(await db.prepare("SELECT 1 FROM identities WHERE subject = '7101'").first(), null);
+  assert.equal((await post("/signup", signup, { username: " @Jo-Work " })).headers.get("location"), "/verify");
+  assert.match((await view("/verify", signup)).html, /otpauth:\/\/totp\/zpkg:jo-work\?/, "the app shows the username");
+
+  // Somebody else is faster with the same one.
+  const other = await arriving(7102, "faster");
+  await post("/signup", other, { username: "jo-work" });
+  assert.ok((await enterCode(other)).cookie);
+  const late = await post("/verify", signup, { code: await codeFor(signup) });
+  assert.equal(late.headers.get("location"), "/signup?taken=yes");
+  assert.match((await view("/signup?taken=yes", signup)).html, /Somebody has that username already/);
+  await agree(signup, "jo-work-2");
+  assert.ok((await enterCode(signup)).cookie, "the sign-up goes on with another one");
+
+  // At the same moment, only one of them gets it.
+  const pair = [await arriving(7103, "twin-a"), await arriving(7104, "twin-b")];
+  for (const one of pair) await agree(one, "the-twin");
+  const codes = [await codeFor(pair[0]), await codeFor(pair[1])];
+  await Promise.all(pair.map((one, n) => post("/verify", one, { code: codes[n] })));
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM users WHERE username = 'the-twin'").first()).n, 1);
+});
+
+test("an account from before picks a username after its next sign-in, and can change it once in 30 days", async () => {
+  await signIn(7110, "from-before");
+  const id = await userIdOf("from-before");
+  await db.batch([db.prepare("DELETE FROM usernames WHERE user_id = ?").bind(id), db.prepare("UPDATE users SET username = NULL WHERE id = ?").bind(id)]);
+  const { signup, ids } = await offered("/login?with=github&to=orgs");
+  const { location, cookie } = await enter(signup, ids[0]);
+  assert.equal(location, "/account/username?to=orgs");
+  const { html } = await view(location, cookie);
+  assert.match(html, /Pick a username[^]*value="from-before"[^]*<a href="\/orgs">Not now</);
+  assert.match((await view("/orgs", cookie)).html, /Sign out from-before/, "it works without one");
+
+  const pick = async (username) => post("/account/username", cookie, { username, to: "orgs" });
+  assert.equal((await pick("zpkg")).status, 400);
+  assert.equal((await pick("typo-nmae")).headers.get("location"), "/orgs");
+  assert.match((await view("/account", cookie)).html, /Sign out typo-nmae/);
+  assert.equal((await pick("typo-name")).status, 303, "the first choice can be put right at once");
+  const soon = await pick("third-name");
+  assert.equal(soon.status, 400);
+  assert.match(await soon.text(), /You can change your username again on \d{4}-/);
+  assert.equal(await usernameOf("from-before"), "typo-name");
+
+  // Nobody else gets the old one, and its holder can go back to it.
+  const other = await signIn(7111, "imitator");
+  assert.match(await (await post("/account/username", other, { username: "typo-nmae" })).text(), /or had it before/);
+  await db.prepare("UPDATE users SET username_changed_at = username_changed_at - 30 * 86400 WHERE id = ?").bind(id).run();
+  assert.equal((await pick("typo-nmae")).status, 303);
+  assert.equal(await usernameOf("from-before"), "typo-nmae");
+  const log = await db.prepare("SELECT subject FROM audit_log WHERE actor = ? AND action = 'user.username' ORDER BY seq").bind(id).all();
+  assert.deepEqual(log.results.map(({ subject }) => subject), ["typo-nmae", "typo-name", "typo-nmae"]);
+  assert.equal((await post("/account/username", cookie, { username: "x-y-z" }, "https://evil.example")).status, 403);
+});
+
 test("the publishing limits count all accounts of one person together", async () => {
   await signIn(595, "flooder", { email: "flooder@x.test" });
   const first = await userIdOf("flooder");
@@ -1618,7 +1715,7 @@ test("the choice shows the addresses of old sign-ins too, but none that this per
   profile = { id: 601, login: "oldest", email: "oldest@x.test", more: ["older@y.test"] };
   const { html } = await offered("/login?with=github");
   assert.deepEqual(card(html, "oldest"), ["oldest@x.test", "older@y.test"]);
-  assert.deepEqual(card(html, "Older \\(Google\\)"), ["older@y.test"]);
+  assert.deepEqual(card(html, "older"), ["older@y.test"]);
   assert.doesNotMatch(html, /secret@/);
 });
 

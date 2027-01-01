@@ -228,7 +228,7 @@ export async function signedInWithin(db, secret, seconds, now = unixNow()) {
 }
 
 const DETAILS = `t.id, t.org, t.to_provider, t.to_login, t.started_at, t.expires_at, t.approved_at, t.finish_at, t.ended_at, t.outcome,
-  (SELECT login FROM users WHERE id = t.started_by) AS from_login, ${isReceiver("?1")} AS receiving,
+  (SELECT coalesce(username, login) FROM users WHERE id = t.started_by) AS from_login, ${isReceiver("?1")} AS receiving,
   (${STILL_OFFERED}) AS offered`;
 /** An owner sees the org's open transfer. The two people of a transfer see it afterwards too. */
 const MAY_SEE = `(${isReceiver("?1")} OR t.started_by = ?1 OR (t.ended_at IS NULL AND ${isOwner("?1", "t.org")}))`;
@@ -279,7 +279,7 @@ export async function offerOf(db, userId, org) {
 async function contentsOf(db, org) {
   const [packages, members, versions] = await db.batch([
     db.prepare("SELECT name FROM packages WHERE org = ? ORDER BY name").bind(org),
-    db.prepare("SELECT u.login, m.role FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org = ? ORDER BY m.role, u.login").bind(org),
+    db.prepare("SELECT coalesce(u.username, u.login) AS login, m.role FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org = ? ORDER BY m.role, 1").bind(org),
     db.prepare("SELECT 1 FROM versions WHERE org = ? LIMIT 1").bind(org),
   ]);
   return { org, packages: packages.results.map(({ name }) => name), members: members.results, published: versions.results.length > 0 };

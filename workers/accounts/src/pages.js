@@ -9,6 +9,7 @@ import { notices } from "./transfer-pages.js";
 import { avatar, AVATARS, AVATARS_SHOWN } from "./avatar.js";
 import { EMAIL_PROVIDER } from "../../shared/account-emails.js";
 import { CONTROL_FILE, controlLine } from "../../shared/repo-control.js";
+import { MAX_USERNAME, MIN_USERNAME } from "../../shared/usernames.js";
 import { providerName } from "./providers.js";
 import { scanSection } from "./scan-section.js";
 import { filesHref } from "./package-files.js";
@@ -112,16 +113,47 @@ export function signUpPage(providers, to) {
   );
 }
 
-/** For somebody who signed in with a service and has no account yet. */
-export function createAccountPage({ login }, service) {
+const USERNAME_REFUSALS = {
+  invalid_username: `A username has ${MIN_USERNAME} to ${MAX_USERNAME} lower-case letters, digits and single hyphens, with at least one letter.`,
+  username_reserved: "Nobody can have that username, because people could take it for zpkg or a well-known company.",
+  username_taken: "Somebody has that username already, or had it before.",
+  username_is_org: "There is an organization with that name, and only its members can have it as a username.",
+  changed_recently: "You changed your username less than 30 days ago.",
+};
+
+const usernameField = (username, error) => `${error ? `<p class="notice" role="alert">${USERNAME_REFUSALS[error]}</p>` : ""}
+  <label>Username <input name="username" required value="${escape(username)}" minlength="${MIN_USERNAME}" maxlength="${MAX_USERNAME}"
+    autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+  <p class="note">${USERNAME_REFUSALS.invalid_username} Members of your organizations see it. It is no claim to the organization of that name.</p>`;
+
+/** For somebody who signed in with a service. `another` is true when they have an account already. */
+export function createAccountPage({ login }, service, { username, error, another }) {
   return page(
-    "Create your account",
-    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>, and there is no zpkg account for that yet.</p>
-     <p>Next you connect an authenticator app on your phone. Every sign-in takes a code from it.</p>
-     <form method="post" action="/signup"><button>Create account</button></form>
-     <p>Do you have an account already? <a href="/login">Sign in the way you did before</a>. Then you can add ${escape(service)} under
-       "Account". Or <a href="/signup?other=yes">sign up with another service</a>.</p>
+    another ? "Create another account" : "Create your account",
+    `<p>You are signed in at ${escape(service)} as <strong>${escape(login)}</strong>${another ? "." : ", and there is no zpkg account for that yet."}</p>
+     <form method="post" action="/signup">${another ? hidden({ another: "yes" }) : ""}${usernameField(username, error)}
+       <p>Next you connect an authenticator app on your phone. Every sign-in takes a code from it.</p>
+       <button>Create account</button></form>
+     ${another
+       ? '<p><a href="/choose">Use an account that you have</a></p>'
+       : `<p>Do you have an account already? <a href="/login">Sign in the way you did before</a>. Then you can add ${escape(service)} under
+       "Account". Or <a href="/signup?other=yes">sign up with another service</a>.</p>`}
      <p class="note">${WHAT_WE_READ}</p>`,
+    { status: error ? 400 : 200 },
+  );
+}
+
+/** `until` is when it can be changed again, or null for now. */
+export function usernamePage(user, { username, to, until, error }) {
+  const later = until === null ? "" : `<p>You can change your username again on ${day(until)}.</p>`;
+  return page(
+    user.username ? "Change your username" : "Pick a username",
+    `${user.username
+      ? `<p>Your username is <strong>${escape(user.username)}</strong>. You can change it once in 30 days. Nobody else can take your old one.</p>`
+      : "<p>Each account now has a username of its own, so that you and others can tell accounts apart.</p>"}
+     ${later || `<form method="post" action="/account/username">${hidden({ to })}${usernameField(username, error)}<button>Save</button></form>`}
+     <p><a href="${user.username ? "/account" : to ? `/${escape(to)}` : "/"}">${user.username ? "Go back" : "Not now"}</a></p>`,
+    { user, status: error ? 400 : 200 },
   );
 }
 
@@ -198,7 +230,8 @@ export function accountPage(user, identities, providers, { firstAvatar, authenti
   const next = firstAvatar + AVATARS_SHOWN < AVATARS ? firstAvatar + AVATARS_SHOWN : 0;
   return page(
     "Your account",
-    `<div class="person">${avatar(user, 72)}<div><p><strong>${escape(user.login)}</strong></p>
+    `<div class="person">${avatar(user, 72)}<div><p><strong>${escape(user.login)}</strong>
+         <a href="/account/username">${user.username ? "Change username" : "Pick a username"}</a></p>
        <p>Primary email: ${first ?? "not known"}</p>
        ${others.length ? `<p>Other emails:</p><ul>${others.map((one) => `<li>${one}</li>`).join("")}</ul>` : ""}</div></div>
      ${unseen.length ? `<p class="notice">We have no verified email address from ${escape([...new Set(unseen)].join(", "))}. If you have one there, it appears here after your next sign-in with that service.</p>` : ""}
