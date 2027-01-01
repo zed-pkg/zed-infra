@@ -20,13 +20,18 @@ function howLong(seconds) {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
-/** `error` and `seconds` are from `checkCode`. */
-export function codePage(account, { label }, { error, seconds } = {}) {
-  const message = {
+/** What `checkCode` found, as text. */
+export const codeProblem = ({ error, seconds = 0 }) =>
+  ({
     wrong: "That code is not right. Enter the one that the app shows now.",
     used: "That code was used already. Wait for the next one.",
-    wait: `There were too many wrong codes. Try again in ${howLong(seconds ?? 0)}, or use a recovery code.`,
-  }[error];
+    wait: `There were too many wrong codes. Try again in ${howLong(seconds)}.`,
+  })[error];
+
+/** `result` is from `checkCode`. */
+export function codePage(account, { label }, result = {}) {
+  const { error } = result;
+  const message = error === "wait" ? `${codeProblem(result)} Or use a recovery code.` : codeProblem(result);
   return page(
     "Enter your code",
     `${person(account)}${notice(message)}

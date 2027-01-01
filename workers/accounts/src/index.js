@@ -32,6 +32,7 @@ import { isOperator } from "../../shared/org-codes.js";
 import * as codes from "./codes.js";
 import { readCookie, SESSION_COOKIE } from "./cookies.js";
 import { checkCode, checkRecord, sendCode, showRecord } from "./domains.js";
+import { choosePrimary, enterEmailCode, sendEmailCode } from "./emails.js";
 import {
   newTokenPage,
   notClaimedPage,
@@ -129,6 +130,9 @@ const SIGNED_IN = {
   "GET /account": account,
   "POST /account/connect": withForm(connect),
   "POST /account/avatar": withForm(pickAvatar),
+  "POST /account/emails": withForm(sendEmailCode),
+  "POST /account/emails/code": withForm(enterEmailCode),
+  "POST /account/emails/primary": withForm(choosePrimary),
   "GET /account/authenticator": withForm(factor.replacement),
   "POST /account/authenticator": withForm(factor.startReplacement),
   "POST /account/authenticator/check": withForm(factor.replaced),
