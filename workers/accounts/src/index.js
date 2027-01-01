@@ -33,6 +33,7 @@ import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../.
 import { finishMoves, moveNotices } from "../../shared/package-moves.js";
 import { isOperator } from "../../shared/org-codes.js";
 import { orgKeys } from "../../shared/org-keys.js";
+import { forgetExpired } from "../../shared/cli-requests.js";
 import { withOrgLock } from "../../shared/org-lock.js";
 import * as cli from "./cli.js";
 import * as codes from "./codes.js";
@@ -104,6 +105,7 @@ export default {
   },
 
   async scheduled(event, env) {
+    await forgetExpired(env.DB).run();
     const locked = (org, work) => withOrgLock(env, org, "exclusive", work);
     console.log(`${await finishMoves(env.DB, locked)} packages moved`);
     if (!transfersOn(env)) return holdTransfers(env.DB);
