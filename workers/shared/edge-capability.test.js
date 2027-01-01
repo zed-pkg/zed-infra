@@ -822,3 +822,20 @@ test("rejects duplicated signing authority for an unrelated kid in trusted snaps
     );
   }
 });
+
+test("the same kid with another key or a malformed one is refused, each with its own error", async () => {
+  const token = await sign(baseClaims());
+  const other = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const alternate = { ...(await crypto.subtle.exportKey("jwk", other.publicKey)), kid: publicJwk.kid, alg: "ES256", use: "sig" };
+  const withKeys = (keys) => verifyEdgeCapability(token, { issuer: ISSUER, jwks: { keys }, nowEpochSeconds: NOW });
+  await expectCode(withKeys([alternate]), "invalid_signature");
+  await expectCode(withKeys([{ ...publicJwk, x: "not-a-valid-coordinate" }]), "invalid_jwk");
+});
+
+test("v3 outage nbf and exp stay exact, whatever skew is permitted", async () => {
+  for (const claims of [v3Claims({ nbf: NOW + 1 }), v3Claims({ exp: NOW })]) {
+    await expectCode(verifyEdgeCapability(await sign(claims), {
+      issuer: ISSUER, jwks: jwks(), nowEpochSeconds: NOW, clockSkewSeconds: 30, outage: outage(),
+    }), "outage_policy_rejected");
+  }
+});
