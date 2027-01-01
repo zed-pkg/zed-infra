@@ -43,9 +43,23 @@ Somebody who signs up and has an account already may create another one. There a
 
 Whoever controls an email address, also by buying an expired domain, can choose its accounts, but needs the code to get in. "Account" lists all ways to sign in, and `user.link` in `audit_log` records each new one. If one of the accounts is switched off, the sign-in opens only accounts that it has opened before, and creates none.
 
-A person can add an address that none of their services has (`shared/account-emails.js`). We mail six digits to it, which work for ten minutes, five tries and only in the account that asked. Asking needs a sign-in from the last 10 minutes. We send at most 5 a day for one person, 3 to one address and 200 in all. The address becomes a row in `identities` with the provider `email`, so it counts like the verified address of a service and under the same limits, but it is no way to sign in by itself. Messages need `DOMAIN_MAIL_FROM` ("Domain codes" below); without it the page says that this is not available yet.
+#### Changing the addresses
 
-Choosing another primary address takes a code from the authenticator app. A recovery code does not do. `users.primary_email` holds the choice, which stops counting when the account no longer has that address.
+The inbox of the primary address decides who can reach an account, so that nobody adds a private address to a work account with a borrowed session (`shared/account-emails.js`, `accounts/src/emails.js`). Each change takes the authenticator app or a passkey, and codes from these inboxes:
+
+| Change | Primary address | New address |
+| --- | --- | --- |
+| Add an address | yes | yes |
+| Add a service whose addresses the account does not have | yes | no, the service has verified it |
+| Add an address that waits (below) | yes | no, the service has verified it |
+| Choose another primary address | yes | yes |
+
+- **Addresses that wait:** a service can have more addresses than the account, for example a GitHub account with the work address and a private one. The others go to `held_emails`. There they open nothing, count for no limit and cannot become the primary one, until the person adds them under "Account". A new account has all addresses of its first service at once, and so does an account that had none.
+- **Codes** have six digits and work for ten minutes, five tries, one change and one account. Asking takes a sign-in from the last 10 minutes. We send at most 10 a day for one person, 5 to one address and 200 in all. A recovery code does not do in place of the app.
+- **Without mail:** messages need `DOMAIN_MAIL_FROM` ("Domain codes" below). Until it is set, the app or the passkey is all that a change takes, and an address that no service has verified cannot be added.
+- An address that a person types becomes a row in `identities` with the provider `email`. It counts like the verified address of a service, but is no way to sign in by itself.
+- `users.primary_email` holds the choice. It stops counting when the account no longer has that address.
+- **Not solved yet:** somebody who has lost the inbox of the primary address cannot change it.
 
 ### Usernames
 
