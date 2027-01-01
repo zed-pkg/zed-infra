@@ -1,9 +1,17 @@
 /**
- * Which name does a package archive give itself?
+ * May a package archive be published with the Atto manifest inside it?
  *
- * The Atto compilers take a package's name from the Atto manifest inside it,
- * while everything else takes it from the registry. An archive whose manifest
- * has another name would pass for that other package, so it is refused.
+ * The Atto compilers take a package's name from that manifest, while everything
+ * else takes it from the registry. An archive whose manifest has another name
+ * would pass for that other package, so it is refused.
+ *
+ * A library, command or daemon also has to name exact versions, because what it
+ * uses must not change without a new release of it. An app is the end of the
+ * chain and is not a package for others. The rules are in atto-spec,
+ * `package-dependencies-v1`. `zed publish` checks them too, but anybody can send
+ * us an archive without it, and a checksum or a signature says only that the
+ * archive is the one somebody sent. `atto-published-manifests-v1.json` has the
+ * cases that both are tested with.
  *
  * The archive is read as strictly as the installers read it: anything that
  * they and this file could understand differently is refused as well.
@@ -13,7 +21,17 @@ import { createGunzip, inflateRawSync } from "node:zlib";
 
 import { parse } from "../node_modules/smol-toml/dist/index.js";
 
-const MANIFESTS = new Set(["pkg/.atto.pkg.toml", "pkg/.ores.pkg.toml"]);
+const LEGACY = ".ores.pkg.toml";
+/** The manifests of what can be published, with the kind that each stands for. */
+const KINDS = new Map([[".atto.pkg.toml", "library"], [".atto.cli.toml", "cli"], [".atto.daemon.toml", "daemon"], [LEGACY, "library"]]);
+const APPS = new Set([".atto.toml", ".atto.app.toml"]);
+const DEPENDENCY_FIELDS = new Set(["version", "path", "source", "npm"]);
+const EXACT = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+const LEVEL = "[a-z0-9][a-z0-9_-]{0,63}";
+const ZED_NAME = new RegExp(`^@${LEVEL}\\.${LEVEL}\\.${LEVEL}$`);
+/** Other registries may have dots in a name. Such a part is in quotes. */
+const PART = `(${LEVEL}|'${LEVEL}(\\.${LEVEL})+')`;
+const FOREIGN_NAME = new RegExp(`^@${PART}\\.${PART}\\.${PART}$`);
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
 const MAX_ENTRIES = 100_000;
@@ -27,25 +45,63 @@ const SECOND = "the archive has more than one Atto manifest at its root";
 class Refused extends Error {}
 
 /** Null when the archive may be published as this package, or what is wrong. */
-export async function manifestProblem(bytes, fullName) {
+export async function manifestProblem(bytes, fullName, version) {
   try {
     // Installers go by the first bytes and not by the declared format.
     const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-    const texts = zip ? zipManifests(bytes) : await tarManifests(bytes);
-    for (const text of texts) checkName(text, fullName);
+    for (const found of zip ? zipManifests(bytes) : await tarManifests(bytes)) check(found, fullName, version);
     return null;
   } catch (error) {
     return error instanceof Refused ? error.message : "the archive cannot be read";
   }
 }
 
-function checkName(bytes, fullName) {
+const isTable = (value) => typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
+
+function check({ file, bytes }, fullName, version) {
   let document;
   try {
     document = parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
   } catch {
     throw new Refused("the Atto manifest in the archive is not valid TOML");
   }
+  checkName(document, fullName);
+  // Old packages have this one, from before there were rules for the rest.
+  if (file === LEGACY) return;
+
+  const about = document.package ?? document.project;
+  if (!isTable(about)) throw new Refused(`${file} has no [package] table`);
+  if (about.name === undefined) throw new Refused(`${file} needs a name under [package]`);
+  if (about.version !== undefined && typeof about.version !== "string") throw new Refused(`${file}: the version has to be a string`);
+  if (about.version !== undefined && about.version !== version) {
+    throw new Refused(`${file} has the version ${about.version}, not ${version}`);
+  }
+  const kind = KINDS.get(file);
+  if (about.kind !== undefined && about.kind !== kind) throw new Refused(`${file} has to be of the kind "${kind}", or not name a kind`);
+  if (kind === "library" && document.overrides !== undefined && !(isTable(document.overrides) && Object.keys(document.overrides).length === 0)) {
+    throw new Refused(`${file} cannot have [overrides]; only the app, command or daemon that uses it decides`);
+  }
+  checkDependencies(file, document.dependencies ?? {}, fullName);
+}
+
+function checkDependencies(file, dependencies, fullName) {
+  if (!isTable(dependencies)) throw new Refused(`${file}: [dependencies] has to be a table`);
+  for (const [name, value] of Object.entries(dependencies)) {
+    const wanted = isTable(value) ? value : { version: value };
+    const unknown = Object.keys(wanted).find((field) => !DEPENDENCY_FIELDS.has(field));
+    if (unknown !== undefined) throw new Refused(`${file}: the dependency ${name} has the unknown field ${unknown}`);
+    const odd = Object.keys(wanted).find((field) => field !== "version" && typeof wanted[field] !== "string");
+    if (odd !== undefined) throw new Refused(`${file}: ${odd} of the dependency ${name} has to be a string`);
+    const pattern = (wanted.source ?? "zed") === "zed" ? ZED_NAME : FOREIGN_NAME;
+    if (!pattern.test(name)) throw new Refused(`${file}: ${name} is not a package name; write @org.project.package`);
+    if (name === fullName) throw new Refused(`${file}: a package cannot depend on itself`);
+    if (typeof wanted.version !== "string" || !EXACT.test(wanted.version)) {
+      throw new Refused(`${file}: ${name} needs an exact version such as "1.4.2"; only an app may use a range or a path alone`);
+    }
+  }
+}
+
+function checkName(document, fullName) {
   for (const table of ["package", "project"]) {
     const name = document[table]?.name;
     if (name === undefined) continue;
@@ -57,10 +113,18 @@ function checkName(bytes, fullName) {
   }
 }
 
-/** The path as an installer on any system sees it, in lower case. */
-function isManifest(path) {
+/**
+ * Which Atto manifest of the package this path is, or null. The path counts as
+ * an installer on any system sees it, in lower case.
+ */
+function manifestAt(path) {
   const parts = path.split(/[/\\]/).filter((part) => part !== "" && part !== ".");
-  return MANIFESTS.has(parts.join("/").toUpperCase().toLowerCase());
+  const [root, file, more] = parts.join("/").toUpperCase().toLowerCase().split("/");
+  if (root !== "pkg" || more !== undefined) return null;
+  if (APPS.has(file)) {
+    throw new Refused(`an app cannot be published, and the archive has ${file}; only a library (.atto.pkg.toml), command or daemon can`);
+  }
+  return KINDS.has(file) ? file : null;
 }
 
 /**
@@ -107,10 +171,11 @@ async function tarManifests(bytes) {
       }
       const path = longName ?? tarPath(header);
       longName = null;
-      if (type !== "5" && isManifest(path)) {
+      const file = type === "5" ? null : manifestAt(path);
+      if (file !== null) {
         if (found.length > 0) throw new Refused(SECOND);
         if (size > MAX_MANIFEST_BYTES) throw new Refused("the Atto manifest is larger than 1 MiB");
-        found.push((await reader.exactly(padded)).slice(0, size));
+        found.push({ file, bytes: (await reader.exactly(padded)).slice(0, size) });
       } else {
         await reader.skip(padded);
       }
@@ -256,13 +321,14 @@ function zipManifests(bytes) {
     if (extraLength !== 0) throw unclear();
     const path = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(at + 46, at + 46 + nameLength));
     if (path.includes("\0")) throw unclear();
-    if (isManifest(path)) {
+    const file = manifestAt(path);
+    if (file !== null) {
       if (found.length > 0) throw new Refused(SECOND);
       const local = view.getUint32(at + 42, true);
       if (local + 30 > start || view.getUint32(local, true) !== 0x04034b50) throw unclear();
       const from = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
       if (from + packed > start) throw unclear();
-      found.push(zipEntry(bytes.subarray(from, from + packed), method));
+      found.push({ file, bytes: zipEntry(bytes.subarray(from, from + packed), method) });
     }
     at = next;
   }

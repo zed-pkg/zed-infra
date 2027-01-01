@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 
 import { manifestProblem } from "./artifact-manifest.js";
@@ -108,4 +109,27 @@ test("zip archives are checked too", async () => {
   await refused(zip(FILE, own, { copies: 2 }), /more than one/);
   await refused(zip("pkg/a.txt", own, { extra: 9 }), /plain zip/);
   await refused(zip("pkg/a.txt", own, { comment: "hello" }), /plain zip/);
+});
+
+const { cases } = JSON.parse(readFileSync(new URL("./atto-published-manifests-v1.json", import.meta.url), "utf8"));
+
+for (const { id, file, text, says } of cases) {
+  test(`published manifest: ${id}`, async () => {
+    for (const archive of [tarGz(tarEntry(`pkg/${file}`, text)), zip(`pkg/${file}`, text)]) {
+      const problem = await manifestProblem(archive, "@acme.net.http", "1.4.2");
+      if (says === undefined) assert.equal(problem, null);
+      else assert.ok(problem?.includes(says), `${problem} does not say: ${says}`);
+    }
+  });
+}
+
+test("an app is refused next to a library too, and only at the package root", async () => {
+  const library = tarEntry(FILE, own);
+  await refused(tarGz(library, tarEntry("pkg/.atto.toml", "")), /an app cannot be published/);
+  await refused(tarGz(tarEntry("pkg/./.atto.app.toml", ""), library), /an app cannot be published/);
+  assert.equal(await manifestProblem(tarGz(library, tarEntry("pkg/example/.atto.toml", "")), FULL), null);
+});
+
+test("one package has one manifest", async () => {
+  await refused(tarGz(tarEntry(FILE, own), tarEntry("pkg/.atto.cli.toml", own)), /more than one/);
 });
