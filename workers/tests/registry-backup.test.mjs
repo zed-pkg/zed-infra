@@ -48,7 +48,7 @@ before(async () => {
   await run("INSERT INTO org_members VALUES ('acme', 'u1', 'owner')");
   await run("INSERT INTO tokens VALUES ('t1', 'u1', 'token-hash', 'ci', 'acme', 'upload', 1, 2, NULL)");
   await run("INSERT INTO tokens VALUES ('t2', 'u1', 'other-hash', 'old', NULL, 'upload', 1, 2, 9)");
-  await run("INSERT INTO packages VALUES ('acme', 'net.http', 'net.http', ?, NULL, 1, 1)", "it's; new\nline -- “x”");
+  await run("INSERT INTO packages (org, name, collision_key, description, repo_url, created_at, updated_at) VALUES ('acme', 'net.http', 'net.http', ?, NULL, 1, 1)", "it's; new\nline -- “x”");
   await run("INSERT INTO audit_log VALUES (41, 1, 'u1', 'claim', 'acme', 'acme')");
   await run(
     `INSERT INTO org_transfers (id, org, org_id, started_by, to_provider, to_subject, to_login, started_at, expires_at)
@@ -66,11 +66,11 @@ async function runSchedule(time) {
   assert.equal(outcome, "ok");
 }
 
-test("every table is copied, apart from sessions and proofs", async () => {
+test("every table is copied, apart from sessions, proofs and counted uploads", async () => {
   const { results } = await db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf_%' ESCAPE '\\'")
     .all();
-  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "sessions"].sort());
+  assert.deepEqual(results.map((row) => row.name).sort(), [...TABLES, "account_proofs", "sessions", "uploads"].sort());
 });
 
 test("a backup restores into an empty database", async () => {

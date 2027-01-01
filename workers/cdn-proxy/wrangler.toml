@@ -32,6 +32,14 @@ MIRRORS = '''[
   }
 ]'''
 
+# How often one address may look up packages at the registry and download
+# files here. Both Workers share the budget, because the id is the same. A package
+# takes about three requests, so this is some 1,000 packages a minute.
+[[ratelimits]]
+name = "INSTALL_LIMIT"
+namespace_id = "7302"
+simple = { limit = 3000, period = 60 }
+
 [observability]
 enabled = true
 head_sampling_rate = 1

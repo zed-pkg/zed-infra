@@ -12,6 +12,7 @@ import {
 } from "../../shared/native-public.js";
 import { isOtherRegistryName } from "../../shared/native-registry-catalog.js";
 import { requirePublicObject, NonPublicObjectError } from "../../shared/public-visibility.js";
+import { overInstallLimit } from "../../shared/read-limit.js";
 
 const ARTIFACT_KEY = /^artifacts\/[0-9a-f]{64}\.(tar\.gz|zip)$/;
 const METADATA_KEY =
@@ -59,6 +60,10 @@ export default {
         ? { kind: "cdn_metadata", key: directKey }
         : null);
     if (!parsed) return problem(404, "not_found", "no such public object");
+    if (await overInstallLimit(request, env)) {
+      const refusal = problem(429, "rate_limited", "too many requests from this address; try again in a minute", { "retry-after": "60" });
+      return request.method === "HEAD" ? new Response(null, refusal) : refusal;
+    }
 
     // Only content-addressed artifacts and signed metadata can read R2. The
     // bucket is private and may eventually contain private coordinate aliases;

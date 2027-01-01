@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import test, { after, before } from "node:test";
+import test, { after, before, beforeEach } from "node:test";
 
 import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 
@@ -102,6 +102,9 @@ async function stored(version) {
   assert.equal(sha256(bytes), sum);
   return { bytes, files: new Map(readArchive(bytes).map(({ path, data }) => [path, new TextDecoder().decode(data)])) };
 }
+
+// One person publishes everything here, more than an account may in an hour.
+beforeEach(() => db.prepare("DELETE FROM uploads").run());
 
 test("a zip without a manifest gets one from the form", async () => {
   const result = await send("file", { file: zip("http-1.0/src/a.js", "code"), ...typed("1.0.0"), description: 'say "hi"' });
@@ -230,4 +233,12 @@ test("an archive cannot pass for another package or be larger than it may", asyn
     assert.equal((await send("file", { file: zip("a", "x"), ...typed("6.0.0"), [missing]: "" })).error, "invalid_form", missing);
   }
   assert.equal((await send("nowhere", typed("6.0.0"))).error, "invalid_form");
+});
+
+test("the website is held to the same limits as the command line", async () => {
+  await db.prepare("INSERT INTO uploads (id, user_id, at, size) SELECT value, 'ana', unixepoch(), 1 FROM json_each('[1,2,3,4,5]')").run();
+  const answer = await send("file", { file: zip("a.txt", "a"), ...typed("9.0.0") });
+  assert.deepEqual([answer.status, answer.error], [429, "version_limit"]);
+  assert.match(answer.detail, /^one account may publish 5 versions in 1 hour\. Try again in 1 hour$/);
+  assert.equal(await db.prepare("SELECT 1 FROM versions WHERE version = '9.0.0'").first(), null);
 });

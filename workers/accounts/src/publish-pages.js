@@ -1,5 +1,6 @@
 /** The form for publishing without the command line. */
 
+import { NEW_PACKAGE_LIMITS, VERSION_LIMITS } from "../../shared/registry-db.js";
 import { CONTROL_FILE } from "../../shared/repo-control.js";
 import { escape, hidden, page } from "./pages.js";
 
@@ -7,6 +8,7 @@ export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 const field = (label, name, attributes = "", note = "") =>
   `<label>${label} <input name="${name}" autocomplete="off" ${attributes}></label>${note && `<p class="note">${note}</p>`}`;
+const most = (limits, ...windows) => limits.map(([count], n) => `${count} ${windows[n]}`).join(", ").replace(/, ([^,]*)$/, " and $1");
 const repository = (more = "") => field("Repository", "repository", `placeholder="https://github.com/acme/http" maxlength="2048" size="40" ${more}`);
 const tag = (note) => field("Git tag", "tag", 'placeholder="v1.0.0" maxlength="255" required', note);
 
@@ -61,6 +63,8 @@ export function publishPage(user, orgs, from, chosen) {
        <li>We compute the SHA-256 of what we publish, and every installation checks it. You need not do anything for this.</li>
        <li>A signature needs your private key, which must never go into a website. To sign, use <code>zed publish</code>.</li>
        <li>If everything in the archive is in one folder, we take the contents of that folder.</li></ul>
+     <p class="note">One account may publish ${most(VERSION_LIMITS, "versions an hour", "a week")}. Of these,
+       ${most(NEW_PACKAGE_LIMITS, "in 20 minutes", "a day", "a week")} may be the first version of a new package.</p>
      <p class="note">A version cannot be changed afterwards, only withdrawn. Copies of every file are kept on GitHub as well, in case our
        own servers are down.</p>`,
     { user },

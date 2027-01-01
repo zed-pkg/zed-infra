@@ -41,7 +41,7 @@ import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
 import { stillMayPublish } from "./org-transfers.js";
-import { hasMembers, mayWrite, orgId, overDailyLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
+import { countUpload, hasMembers, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { permitsPublicVisibility, requirePublicObject, NonPublicObjectError } from "./public-visibility.js";
 
@@ -709,7 +709,15 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
   // How this version got here. R2 keeps it beside the document, so the
   // database can be rebuilt from the bucket.
   let record = { receivedAt, repoCheck: "operator" };
+  // Refused before anything is stored. Otherwise repeating an old version with
+  // new bytes each time would fill the bucket with files nobody counts.
+  const isNew = !(await env.ARTIFACTS.head(versionKey));
   if (env.DB) {
+    const upload = [env.DB, principal.userId, route.org, route.name, bytes.byteLength];
+    const isLimited = isNew && !principal.operator;
+    // Asked first, because looking at the repository uses up our quota there.
+    const reached = isLimited && (await reachedLimit(...upload));
+    if (reached) return overLimit(reached);
     const org = await orgId(env.DB, route.org);
     const repository = await checkRepository(principal, env, org, route.org, meta);
     if (repository.refusal) return repository.refusal;
@@ -721,12 +729,8 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
       // Publishing on the website takes no token.
       ...(principal.tokenId && { tokenId: principal.tokenId }),
     };
-    if (!principal.operator && (await overDailyLimit(env.DB, principal.userId, bytes.byteLength))) {
-      return {
-        status: 429,
-        body: { error: "daily_limit", detail: "this account has published as much as it may in 24 hours" },
-      };
-    }
+    const full = isLimited && (await countUpload(...upload));
+    if (full) return overLimit(full);
     const holder = await reservePackage(env.DB, principal, route.org, route.name);
     if (holder !== null) {
       return {
@@ -750,9 +754,7 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     checked,
   });
 
-  // Refused before anything is stored. Otherwise repeating an old version with
-  // new bytes each time would fill the bucket with files nobody counts.
-  if (await env.ARTIFACTS.head(versionKey)) return alreadyPublished(env, route, versionKey, digest);
+  if (!isNew) return alreadyPublished(env, route, versionKey, digest);
 
   // The artifact is written first: a version document that points at absent
   // bytes would advertise an install that cannot complete. The key is the
@@ -805,6 +807,25 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
       ...packageLevels(route.name),
       version: route.version,
       sha256: digest,
+    },
+  };
+}
+
+/** "90 minutes", or "2 hours". Rounded up, so that waiting this long is enough. */
+function duration(seconds) {
+  const [size, unit] = [[86400, "day"], [3600, "hour"], [60, "minute"]].find(([one]) => seconds >= 2 * one || seconds === one) ?? [60, "minute"];
+  const count = Math.ceil(seconds / size);
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+function overLimit({ limit, most, seconds, wait }) {
+  const what = { versions: `${most} versions`, packages: `${most} new packages`, bytes: `${most / 1024 ** 3} GiB` }[limit];
+  return {
+    status: 429,
+    retryAfter: wait,
+    body: {
+      error: { versions: "version_limit", packages: "package_limit", bytes: "daily_limit" }[limit],
+      detail: `one account may publish ${what} in ${duration(seconds)}. Try again in ${duration(wait)}`,
     },
   };
 }
