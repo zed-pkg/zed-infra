@@ -50,7 +50,7 @@ The inbox of the primary address decides who can reach an account, so that nobod
 | Change | Primary address | New address |
 | --- | --- | --- |
 | Add an address | yes | yes |
-| Add a service whose addresses the account does not have | yes | no, the service has verified it |
+| Add a service, also when the account has its address already | yes | no, the service has verified it |
 | Add an address that waits (below) | yes | no, the service has verified it |
 | Choose another primary address | yes | yes |
 | Sign in with a service that never opened the account and finds it by an address ("Second step" below) | yes | no |

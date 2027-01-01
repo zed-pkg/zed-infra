@@ -1796,9 +1796,34 @@ test("adding a service keeps to both limits", async () => {
   const other = await connectGoogle(sessions[5]);
   assert.equal(other.status, 409);
   assert.match(other.html, /5 accounts here use <strong>shared@y\.test<\/strong> already/);
-  assert.equal((await connectGoogle(sessions[1])).location, "/account", "an account that has the address already does not count twice");
+  assert.equal((await connectGoogle(sessions[1], 1)).location, "/account#emails", "an account that has the address already does not count twice");
   const links = await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.link' AND subject = 'google:g-shared-2'").first();
   assert.equal(links.n, 1, "a refusal is not recorded as a new way to sign in");
+});
+
+test("a service whose address the account has already takes the primary inbox too", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
+  const cookie = await signIn(17610, "same-address", { email: "same-17610@x.test", more: [] });
+  claims.google = { sub: "g-17610", name: "Same", email: "same-17610@x.test", email_verified: true };
+  await mails();
+  const connect = async () => {
+    const asked = await post("/account/connect", cookie, { with: "google" });
+    const href = (await asked.text()).match(/href="(https:\/\/accounts\.google\.com[^"]+)"/)[1].replaceAll("&#38;", "&");
+    const back = `${SITE}/callback?${new URLSearchParams({ code: CODE, state: new URL(href).searchParams.get("state") })}`;
+    const finished = await call("app", back, { headers: { cookie: `${cookieFrom(asked, "__Host-zpkg_login")}; ${cookie}` } });
+    return { location: finished.headers.get("location"), html: await finished.text() };
+  };
+  const linked = async () => (await db.prepare("SELECT 1 FROM identities WHERE subject = 'g-17610'").first()) !== null;
+  const { html } = await connect();
+  const { fields, inboxes } = askedFor(html);
+  assert.deepEqual(inboxes, [["same-17610@x.test", "mailed_0"]]);
+  assert.equal(await linked(), false, "a session and the service are not enough");
+  const noMail = await post("/account/emails/confirm", cookie, { ...fields, mailed_0: "", code: await appCode("same-address") });
+  assert.deepEqual([noMail.status, await linked()], [400, false], "nor is the app");
+  assert.equal((await confirmChange("same-address", cookie, html)).location, "/account#emails");
+  assert.equal(await linked(), true);
+  assert.equal((await connect()).location, "/account", "only the first time");
+  assert.deepEqual(await mails(), []);
 });
 
 /** A sign-up that has reached the page with the username. */
@@ -1984,7 +2009,7 @@ test("a person adds a service with another address, from our page and soon after
   assert.doesNotMatch((await view("/account", cookie)).html, /Adder \(Atlassian\)/, "not before it is confirmed");
   const added = await confirmChange("adder", cookie, first.html);
   assert.deepEqual([added.location, added.sent], ["/account#emails", ["adder@x.test"]]);
-  assert.equal((await connect(cookie)).location, "/account", "it can open the account now, so nothing is asked again");
+  assert.equal((await connect(cookie)).location, "/account", "it has opened the account, so nothing is asked again");
   assert.match((await view("/account", cookie)).html, /Adder \(Atlassian\)/);
   const through = await signInWith("atlassian");
   assert.match((await view("/account", through.cookie)).html, /Sign out adder/);

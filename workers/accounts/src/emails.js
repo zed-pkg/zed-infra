@@ -1,6 +1,6 @@
 /**
  * Changes to how an account is reached: another address, another primary one,
- * or a service with an address that the account does not have.
+ * or a service that has never opened the account.
  * (shared/account-emails.js)
  *
  * Each takes a code from the inbox of the primary address, and the
@@ -13,7 +13,7 @@ import {
   checkEmailCodes, EMAIL_CODE_SECONDS, emailPerson, hasEmail, isHeld, mainEmail, newEmailCode, parseEmail, setPrimaryEmail, useEmailCodes,
 } from "../../shared/account-emails.js";
 import { newChallenge, passkeysOf, usePasskey } from "../../shared/passkeys.js";
-import { connectIdentity, connectProblem, endSignup, findSignup, keepChoice, keepSignup, releaseEmail } from "../../shared/registry-db.js";
+import { accountFor, connectIdentity, connectProblem, endSignup, findSignup, keepChoice, keepSignup, openAccount, releaseEmail } from "../../shared/registry-db.js";
 import { APP_CODE_FIELD, appCodeProblem } from "./app-code.js";
 import { answerIn, askFor, passkeyForm, siteOf } from "./passkeys.js";
 import { escape, hidden, page, problem, redirect } from "./pages.js";
@@ -57,8 +57,9 @@ async function changeIn({ env, user, form }) {
       fields: { kind, secret },
       apply: async () => {
         if (!(await endSignup(db, secret))) return stop(user, "It was added already, or it took too long.");
-        const refused = await connectIdentity(db, user.id, person);
-        return refused && notJoined(user, refused, name);
+        // By an address that the account has, it joins as at a sign-in: its other addresses wait.
+        const refused = (await accountFor(db, person, user.id)) ? await openAccount(db, person, user.id) : await connectIdentity(db, user.id, person);
+        return refused?.error ? notJoined(user, refused, name) : null;
       },
     });
   }
@@ -205,7 +206,7 @@ export async function confirmChange(context) {
   return (await change.apply()) ?? redirect("/account#emails");
 }
 
-/** A service that came back with an address which the account does not have. It is kept until the change is confirmed. */
+/** A service that came back and has never opened the account. It is kept until the change is confirmed. */
 export async function askForService(env, user, person) {
   const secret = await keepSignup(env.DB, person);
   await keepChoice(env.DB, secret, { connect: user.id });
