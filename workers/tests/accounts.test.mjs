@@ -1622,6 +1622,14 @@ test("every account has a picture, and its holder picks another", async () => {
   assert.match((await view("/account?pictures=x", cookie)).html, /value="5" aria-label="Picture 6" disabled/);
 });
 
+test("the buttons to add and to show a service look like those to sign in", async () => {
+  const cookie = await signIn(584, "button-fan");
+  const logo = '<svg [^>]+aria-hidden="true"><path d="[^"]+"/></svg>';
+  const account = (await view("/account", cookie)).html;
+  assert.match(account, new RegExp(`<ul class="buttons providers"><li><form [^>]+>[^]*?<button class="button">${logo}Add GitHub</button></form></li>`));
+  assert.match((await view("/orgs", cookie)).html, new RegExp(`<ul class="buttons providers"><li><a class="button" href="/show\\?with=github">${logo}Show my GitHub names</a></li>`));
+});
+
 test("a person adds a service with another address, from our page and soon after signing in", async () => {
   const cookie = await signIn(585, "adder", { email: "adder@x.test" });
   claims.atlassian = { account_id: "5f:adder", name: "Adder", email: "work@y.test" };
