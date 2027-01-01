@@ -454,7 +454,7 @@ test("reserved names, other spellings and orgs with older packages cannot be cla
     ["before_accounts", 409, "org_has_packages"],
     ["legacy-co", 409, "org_taken"],
     ["my-co", 409, "org_taken"],
-    ["has.dot", 422, "invalid_org"],
+    ["has_a.dot", 422, "invalid_org"],
     ["UPPER", 422, "invalid_org"],
   ]) {
     assert.deepEqual(await status(claim(token, slug)), [code, error], slug);
@@ -742,7 +742,7 @@ test("a domain is proved by a TXT record that is made for this person", async ()
   const check = (domain = "dora-co.org") => post("/domains", cookie, { domain });
   const host = "_zpkg.dora-co.org";
   const record = (data, more = {}) => ({ name: host, type: 16, data, ...more });
-  const has = async () => (await db.prepare("SELECT count(*) AS n FROM account_proofs WHERE subject = 'dora-co.org'").first()).n === 1;
+  const has = async () => (await db.prepare("SELECT count(*) AS n FROM account_proofs WHERE subject = 'dora-co.org' AND provider = 'dns'").first()).n === 1;
   for (const [records, why] of [
     [undefined, /not there yet/],
     ["down", /did not answer/],
@@ -772,7 +772,7 @@ test("a domain is proved by a code that is mailed to its administrator", async (
   const mails = async () => (await call("mail", "https://mail.test/")).json();
   const send = async (mailbox, domain = "mia-co.org", who = cookie) => (await post("/domains/mail", who, { domain, mailbox })).text();
   const use = async (code, domain = "mia-co.org", who = cookie) => post("/domains/code", who, { domain, code });
-  const proofs = async () => (await db.prepare("SELECT subject, account FROM account_proofs WHERE subject LIKE 'mia-%'").all()).results;
+  const proofs = async () => (await db.prepare("SELECT subject, account FROM account_proofs WHERE subject LIKE 'mia-%' AND provider = 'dns'").all()).results;
 
   assert.match((await view("/domains?domain=mia-co.org", cookie)).html, /<option value="admin">admin@mia-co\.org/);
   for (const mailbox of ["mia", "", "admin@evil.test,admin", "Admin"]) assert.match(await send(mailbox), /Choose one of the addresses/);
@@ -811,6 +811,70 @@ test("a domain is proved by a code that is mailed to its administrator", async (
   assert.match(await send("admin"), /We sent a code/);
   assert.equal((await db.prepare("SELECT count(*) AS n FROM domain_codes").first()).n, 1, "old rows are deleted");
   await mails();
+});
+
+test("the owner of a domain can claim it without anything else, and publish", async () => {
+  const cookie = await signIn(548, "dom");
+  const token = await tokenFor(cookie);
+  const add = (rows) =>
+    db
+      .prepare(
+        `INSERT INTO account_proofs (user_id, provider, subject, account, expires_at)
+         SELECT users.id, p.value ->> 0, p.value ->> 1, p.value ->> 2, unixepoch() + 60 FROM users, json_each(?) p WHERE login = 'dom'`,
+      )
+      .bind(JSON.stringify(rows))
+      .run();
+  const refused = async (org, error, code = 403) => assert.deepEqual(await status(claimOnly(token, org)), [code, error], org);
+
+  // On some hosts an account can be called like a domain. That proves nothing about the domain.
+  await add([["gitlab", "g1", "com.dom-co"], ["bitbucket", "b1", "com.dom-co"], ["github", "h1", "com.dom-co"]]);
+  await refused("com.dom-co", "domain_unproven");
+  await proveDomain("dom", "dom-co");
+  await refused("org.dom-co", "domain_unproven");
+  await db.prepare("DELETE FROM account_proofs WHERE account = 'com.dom-co'").run();
+
+  const show = async (domain) => {
+    const { html } = await view(`/domains?domain=${domain}`, cookie);
+    txt.set(`_zpkg.${domain}`, [{ name: `_zpkg.${domain}`, type: 16, data: `"${html.match(/zpkg-verify=[0-9a-f]{40}/)[0]}"` }]);
+    assert.equal((await post("/domains", cookie, { domain })).headers.get("location"), "/orgs");
+  };
+  await show("dom-co.com");
+  const { html } = await view("/orgs", cookie);
+  assert.match(html, /Claim com\.dom-co<\/button>/);
+  assert.doesNotMatch(html, /Claim @dom-co/, "one domain is not enough for the short name");
+  await refused("dom-co", "org_unproven");
+  for (const org of ["com.dom-co.sub", "com.dom-other", "net.dom-co"]) await refused(org, "domain_unproven");
+  for (const org of ["com.gitlab.dom", "com.dom_co", "com..dom", "@com.dom-co"]) await refused(org, "invalid_org", 422);
+
+  assert.equal((await post("/orgs", cookie, { org: "com.dom-co" })).headers.get("location"), "/orgs/com.dom-co");
+  assert.equal((await db.prepare("SELECT verified_by FROM orgs WHERE slug = 'com.dom-co'").first()).verified_by, "dns:dom-co.com");
+  const page = await view("/orgs/com.dom-co", cookie);
+  assert.match(page.html, /proved with the domain dom-co\.com/);
+  assert.match(page.html, /<h1>com\.dom-co<\/h1>/);
+
+  controlFiles.set("/dom/x", `zpkg-verify=${(await db.prepare("SELECT id FROM orgs WHERE slug = 'com.dom-co'").first()).id}`);
+  assert.equal((await publish(token, "com.dom-co", "net.http", "1.0.0", undefined, "https://github.com/dom/x")).status, 201);
+  const found = await (await call("registry", `${REGISTRY}/v1/packages/com.dom-co/net.http/versions/1.0.0`)).json();
+  assert.deepEqual([found.org, found.project, found.name], ["com.dom-co", "net", "http"]);
+  assert.equal((await (await call("registry", `${REGISTRY}/v1/packages/com.dom-co/net.http`)).json()).org, "com.dom-co");
+  for (const query of ["com.dom-co.net.http", "com.dom-co/net"]) {
+    assert.match((await view(`/packages?q=${query}`)).html, /href="\/packages\/com\.dom-co\/net\.http"><code>com\.dom-co\.net\.http</, query);
+  }
+  assert.match((await view("/packages/com.dom-co/net.http")).html, /<h1>com\.dom-co\.net\.http<\/h1>/);
+
+  // A reserved or taken short name says nothing about the domain.
+  await show("stripe.dev");
+  assert.equal((await claimOnly(token, "dev.stripe")).status, 201);
+  // But who had a name before it became a domain ending keeps everything under it.
+  await db.prepare("INSERT INTO orgs (slug, collision_key, created_at, id) VALUES ('app', 'app', 1, 'before-the-ending')").run();
+  await show("dom-co.app");
+  await refused("app.dom-co", "ending_taken", 409);
+  await db.prepare("DELETE FROM orgs WHERE id = 'before-the-ending'").run();
+
+  // Another person cannot use this proof, and an old one does not count.
+  assert.deepEqual(await status(claimOnly(await tokenFor(await signIn(549, "not-dom")), "app.dom-co")), [403, "domain_unproven"]);
+  await db.prepare("UPDATE account_proofs SET expires_at = unixepoch() WHERE provider = 'domain'").run();
+  await refused("app.dom-co", "domain_unproven");
 });
 
 test("without a sender address no mail is offered or sent", async () => {

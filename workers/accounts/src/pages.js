@@ -1,7 +1,7 @@
 /** The HTML of app.zpkg.net. The only script is the one in last-sign-in.js. */
 
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
-import { collisionKey } from "../../shared/package-segment.js";
+import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
 import { icon } from "./icons.js";
 import { LAST_SIGN_IN, SCRIPT, SCRIPT_HASH } from "./last-sign-in.js";
 import { notices } from "./transfer-pages.js";
@@ -134,8 +134,8 @@ export function choosePage({ login }, service, accounts, canCreate) {
     items.length ? `${items.map(one).join(", ")}${total > items.length ? ` and ${total - items.length} more` : ""}` : "none";
   const cards = accounts.map(
     (account) => `<div class="card person">${avatar(account, 56)}<div><strong>${escape(account.login)}</strong>
-      <p>Organizations: ${several(account.orgs, account.orgs.length, ({ org, role }) => `@${escape(org)} (${escape(role)})`)}</p>
-      <p>Packages: ${several(account.packages, account.packages[0]?.total ?? 0, ({ org, name }) => escape(`@${org}.${name}`))}</p>
+      <p>Organizations: ${several(account.orgs, account.orgs.length, ({ org, role }) => `${escape(orgName(org))} (${escape(role)})`)}</p>
+      <p>Packages: ${several(account.packages, account.packages[0]?.total ?? 0, ({ org, name }) => escape(packageName(org, name)))}</p>
       <p class="note">Since ${day(account.created_at)}</p>
       <form method="post" action="/choose">${hidden({ account: account.id })}<button>Use this account</button></form></div></div>`,
   );
@@ -227,7 +227,7 @@ export function packagePage(user, found) {
     packageName(org, name),
     `${found.description ? `<p>${escape(found.description)}</p>` : ""}
      ${repositoryLink(found.repo_url)}
-     <p>Organization <a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></p>
+     <p>Organization <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></p>
      ${table(["Version", "Published", "Size", "By", ""], rows)}
      <p class="note">Nobody can newly install a withdrawn version. Projects that already have it in their lockfile
        keep working. You can restore it at any time.</p>`,
@@ -237,7 +237,7 @@ export function packagePage(user, found) {
 
 /** Where to ask for a reserved name. `org` is what they tried to claim, if anything. */
 function askForName(org = "") {
-  const subject = encodeURIComponent(org ? `The name @${org} on zpkg` : "A reserved name on zpkg");
+  const subject = encodeURIComponent(org ? `The name ${orgName(org)} on zpkg` : "A reserved name on zpkg");
   return `<a href="mailto:${OPERATOR_CONTACT}?subject=${escape(subject)}">${OPERATOR_CONTACT}</a> by email or Google Chat`;
 }
 
@@ -255,18 +255,21 @@ export function notClaimedPage(user, org, { error, detail }, status) {
 export function orgsPage(user, orgs, proofs, providers, operator = false) {
   const rows = orgs.map(
     ({ org, role, verified_by: proof }) =>
-      `<tr><td><a href="/orgs/${escape(org)}"><code>@${escape(org)}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
+      `<tr><td><a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
   );
   return page(
     "Your organizations",
     `${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>None yet.</p>"}
      <h2>Claim an organization</h2>
-     <p>Every package belongs to one, such as <code>acme</code> in <code>@acme.net.http</code>.
-       To claim <code>acme</code>, show that the name is yours in one of these ways:</p>
+     <p>Every package belongs to one. There are two kinds.</p>
+     <p><strong>With your domain:</strong> if you show that acme.com is yours, you can claim <code>com.acme</code> at once. Its packages have
+       names such as <code>com.acme.net.http</code>, without an <code>@</code>.</p>
+     <p><strong>With a short name:</strong> the packages of <code>@acme</code> have names such as <code>@acme.net.http</code>.
+       To claim it, show that the name is yours in one of these ways:</p>
      <ul><li>a domain of that name with any ending, such as <code>acme.com</code> or <code>acme.org</code>, and an account or organization
        <code>acme</code> on GitHub, GitLab or Bitbucket</li>
        <li>an account or organization <code>acme</code> on two of GitHub, GitLab and Bitbucket</li></ul>
-     <p>Names of well-known companies, other package registries and domain endings are reserved. If one is yours, write to ${askForName()},
+     <p>Short names of well-known companies, other package registries and domain endings are reserved. If one is yours, write to ${askForName()},
        from an address at its own domain. You get a code to enter here.</p>
      <form method="post" action="/codes/use"><label>Code <input name="code" required maxlength="64" autocomplete="off" spellcheck="false"></label>
        <button>Use code</button></form>
@@ -294,20 +297,23 @@ function claims(orgs, proofs) {
   }
   if (byName.size === 0) return "";
   const rows = [...byName].map(([name, shown]) => {
+    const claim = `<form method="post" action="/orgs">${hidden({ org: name })}<button>Claim ${escape(orgName(name))}</button></form>`;
+    const row = (next) => `<tr><td><code>${escape(name)}</code></td><td>${[...new Set(shown.map((proof) => escape(placeOf(proof))))].join("<br>")}</td><td>${next}</td></tr>`;
+    if (shown.some(({ provider }) => provider === "domain")) return row(claim);
     const domain = shown.some(({ provider }) => provider === "dns");
     const hosts = new Set(shown.map(({ provider }) => provider).filter((provider) => provider !== "dns")).size;
     // Claims compare names as a domain would spell them.
     const next = name.includes("_") || name.includes(".")
       ? "cannot be claimed, because only letters, digits and hyphens count"
       : hosts > 1 || (domain && hosts === 1)
-        ? `<form method="post" action="/orgs">${hidden({ org: name })}<button>Claim @${escape(name)}</button></form>`
+        ? claim
         : domain ? "needs an account of this name" : "needs a domain of this name, or an account on a second host";
-    return `<tr><td><code>${escape(name)}</code></td><td>${shown.map((proof) => escape(placeOf(proof))).join("<br>")}</td><td>${next}</td></tr>`;
+    return row(next);
   });
   return `<h2>Shown in the last hour</h2>${table(["Name", "Yours", ""], rows)}`;
 }
 
-const placeOf = ({ provider, subject, account }) => (provider === "dns" ? subject : `${HOSTS[provider] ?? provider}/${account}`);
+const placeOf = ({ provider, subject, account }) => (["dns", "domain"].includes(provider) ? subject : `${HOSTS[provider] ?? provider}/${account}`);
 const HOSTS = { github: "github.com", gitlab: "gitlab.com", bitbucket: "bitbucket.org" };
 
 export function domainPage(user, { domain, name }, { host, text }, { notice, mailboxes = [] } = {}) {
@@ -319,7 +325,7 @@ export function domainPage(user, { domain, name }, { host, text }, { notice, mai
      ${table(["Type", "Name", "Value"], [`<tr><td>TXT</td><td><code>${escape(host)}</code></td><td><code>${escape(text)}</code></td></tr>`])}
      <p class="note">Some providers add the domain by themselves. There the name is only <code>_zpkg</code>.</p>
      <form method="post" action="/domains">${hidden({ domain })}<button>Check now</button></form>
-     <p>It counts towards the name <code>${escape(name)}</code> for an hour. You can remove the record after you have claimed the name.
+     <p>For an hour you can then claim <code>${escape(reversed(domain))}</code>, and it is one of the two proofs for <code>@${escape(name)}</code>. You can remove the record after you have claimed the name.
        <a href="/orgs">Go back</a></p>`,
     { user },
   );
@@ -341,7 +347,7 @@ export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize =
       <td>${ACTIONS[row.action] ?? escape(row.action)}${row.action.startsWith("version.") ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
   );
   return page(
-    `@${org.slug}`,
+    orgName(org.slug),
     `<p>Ownership: ${proofText(org.verified_by, org.slug)}</p>
      <h2>Packages</h2>${org.packages.items.length ? packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, pageSize) : "<p>None yet.</p>"}
      <p><a class="button" href="/publish?org=${escape(org.slug)}">Publish a package</a></p>
@@ -359,7 +365,7 @@ export function orgPage(user, org, { canTransfer = false, offset = 0, pageSize =
 export function tokensPage(user, orgs, tokens, { forMcp = false } = {}) {
   const rows = tokens.map(
     (token) => `<tr><td>${escape(token.name)}</td>
-      <td>${token.org ? `<code>@${escape(token.org)}</code>` : "all your organizations"}</td>
+      <td>${token.org ? `<code>${escape(orgName(token.org))}</code>` : "all your organizations"}</td>
       <td>${escape(token.scopes.replaceAll(" ", ", "))}</td><td>${day(token.expires_at)}</td>
       <td><form method="post" action="/tokens/revoke">${hidden({ id: token.id })}<button>Revoke</button></form></td></tr>`,
   );
@@ -370,7 +376,7 @@ export function tokensPage(user, orgs, tokens, { forMcp = false } = {}) {
      <form method="post" action="/tokens">
        <label>Name <input name="name" required maxlength="64" placeholder="My laptop"${forMcp ? ' value="AI tool"' : ""}></label>
        <label>Works for <select name="org"><option value="">All my organizations</option>
-         ${orgs.map(({ org }) => `<option value="${escape(org)}">@${escape(org)}</option>`).join("")}</select></label>
+         ${orgs.map(({ org }) => `<option value="${escape(org)}">${escape(orgName(org))}</option>`).join("")}</select></label>
        <label>Lasts <select name="days">
          ${TOKEN_DAYS.map((days) => `<option value="${days}"${days === 90 ? " selected" : ""}>${days} days</option>`).join("")}</select></label>
        <fieldset><legend>May</legend>
@@ -411,11 +417,6 @@ const ACTIONS = {
   "version.yank": "withdrew",
   "version.unyank": "restored",
 };
-
-/** `@org.project.name`, or `org/name` for an older two-level package. */
-export function packageName(org, name) {
-  return name.includes(".") ? `@${org}.${name}` : `${org}/${name}`;
-}
 
 export function packageHref(org, name) {
   return `/packages/${encodeURIComponent(org)}/${encodeURIComponent(name)}`;

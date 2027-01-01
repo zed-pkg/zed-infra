@@ -1,7 +1,7 @@
 /** The pages for codes that give a reserved name to its owner (shared/org-codes.js). */
 
 import { cancelCode, CODE_SECONDS, isOperator, issueCode, openCodes, useCode } from "../../shared/org-codes.js";
-import { isLevel } from "../../shared/package-segment.js";
+import { isLevel, orgName } from "../../shared/package-segment.js";
 import { day, escape, hidden, page, problem, redirect, table } from "./pages.js";
 
 const DAYS = CODE_SECONDS / 86400;
@@ -17,7 +17,7 @@ const signInAgain = (user) =>
 
 export const list = forOperators(async ({ env, user }) => {
   const rows = (await openCodes(env.DB)).map(
-    (row) => `<tr><td><code>@${escape(row.org)}</code></td><td>${day(row.issued_at)}</td><td>${day(row.expires_at)}</td>
+    (row) => `<tr><td><code>${escape(orgName(row.org))}</code></td><td>${day(row.issued_at)}</td><td>${day(row.expires_at)}</td>
       <td><form method="post" action="/codes/cancel">${hidden({ org: row.org })}<button>Cancel</button></form></td></tr>`,
   );
   return page(

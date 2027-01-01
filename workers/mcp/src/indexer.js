@@ -5,7 +5,8 @@
  */
 
 import { readArchive } from "../../shared/archive-files.js";
-import { fullName, NEWEST } from "./catalogue.js";
+import { packageName } from "../../shared/package-segment.js";
+import { NEWEST } from "./catalogue.js";
 import { embedPackage, MODEL } from "./embed.js";
 
 const PER_RUN = 20;
@@ -46,7 +47,7 @@ async function addOne(env, row, now) {
   const { org, name, version } = row;
   try {
     const text = [row.description, await readme(env, row)].filter(Boolean).join("\n\n");
-    const values = await embedPackage(env, fullName(org, name), text || "no description");
+    const values = await embedPackage(env, packageName(org, name), text || "no description");
     await env.VECTORS.upsert([{ id: await vectorId(org, name), values, metadata: { org, name } }]);
     await env.DB.prepare(
       `INSERT INTO package_vectors (org, name, version, model) VALUES (?1, ?2, ?3, ?4)

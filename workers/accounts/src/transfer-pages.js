@@ -1,14 +1,15 @@
 /** The pages for handing an org to somebody else. */
 
+import { orgName } from "../../shared/package-segment.js";
 import { day, escape, hidden, page, table } from "./pages.js";
 
-const orgName = (org) => `<code>@${escape(org)}</code>`;
+const code = (org) => `<code>${escape(orgName(org))}</code>`;
 const person = ({ to_provider: provider, to_login: login }) => `<code>${escape(provider)}.com/${escape(login)}</code>`;
 const button = (action, fields, label) => `<form method="post" action="${action}">${hidden(fields)}<button>${label}</button></form>`;
 
 /** What is happening, for a list or a notice. HTML. */
 export function summary(row) {
-  const org = orgName(row.org);
+  const org = code(row.org);
   if (row.outcome === "done") return `${org} went from ${escape(row.from_login)} to ${person(row)} on ${day(row.ended_at)}`;
   if (row.outcome) return `${org} was not handed over (${ENDINGS[row.outcome]})`;
   if (row.approved_at !== null) return `${org} goes to ${person(row)} on ${day(row.finish_at)}`;
@@ -45,7 +46,7 @@ const signInFirst = `<p>This needs a sign-in from the last 10 minutes.</p>
 export function namePage(user, { org }, recent) {
   return page(
     `Hand @${org} to somebody else`,
-    `<p>The other person gets every package in ${orgName(org)}, and you and all other members lose access.
+    `<p>The other person gets every package in ${code(org)}, and you and all other members lose access.
        They have to show that the name is theirs, as for a claim: a domain such as <code>${escape(org)}.org</code>, and an account of
        that name on GitHub, GitLab or Bitbucket.</p>
      ${recent

@@ -39,7 +39,7 @@
 import { manifestProblem } from "./artifact-manifest.js";
 import { ghcrRepositoryPath, pushArtifactToGhcr } from "./ghcr.js";
 import { isOtherRegistryName } from "./native-registry-catalog.js";
-import { isPackageCoordinate, splitPackageSegment } from "./package-segment.js";
+import { isPackageCoordinate, packageName, splitPackageSegment } from "./package-segment.js";
 import { stillMayPublish } from "./org-transfers.js";
 import { countUpload, hasMembers, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
@@ -668,8 +668,7 @@ export async function handleEdgePublish(request, env, route, now = () => new Dat
 
 /** Why this archive cannot be published as this package, or null. */
 export function archiveProblem(bytes, route) {
-  const { project, name } = splitPackageSegment(route.name) ?? {};
-  return manifestProblem(bytes, project ? `@${route.org}.${project}.${name}` : `${route.org}/${route.name}`, route.version);
+  return manifestProblem(bytes, packageName(route.org, route.name), route.version);
 }
 
 /**
