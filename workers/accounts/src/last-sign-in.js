@@ -2,9 +2,9 @@
  * "Last signed in here": the name and email address of the person, kept in the
  * local storage of their browser and nowhere else.
  *
- * This is the only script of the website. It is the same on every page, and the
- * content security policy names its hash, so no other script can run. The
- * sign-in hands it the details in a cookie that it removes at once.
+ * This script is the same on every page, and the content security policy names
+ * its hash. Other scripts run only on the pages that name theirs too. The sign-in
+ * hands it the details in a cookie that it removes at once.
  */
 
 import { createHash } from "node:crypto";
