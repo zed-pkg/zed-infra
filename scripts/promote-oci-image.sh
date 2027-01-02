@@ -61,8 +61,8 @@ command -v skopeo >/dev/null 2>&1 || {
   printf 'error: skopeo is required\n' >&2
   exit 69
 }
-command -v python3 >/dev/null 2>&1 || {
-  printf 'error: python3 is required for manifest verification\n' >&2
+command -v node >/dev/null 2>&1 || {
+  printf 'error: node is required for manifest verification\n' >&2
   exit 69
 }
 
@@ -89,11 +89,12 @@ else
     exit 70
   }
 
-  skopeo inspect --raw "docker://$destination_ref" | python3 -c '
-import json, sys
-manifest = json.load(sys.stdin)
-if "manifests" in manifest:
-    raise SystemExit("error: Lambda destination is still a multi-architecture index")
+  skopeo inspect --raw "docker://$destination_ref" | node -e '
+const manifest = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+if ("manifests" in manifest) {
+  console.error("error: Lambda destination is still a multi-architecture index");
+  process.exit(1);
+}
 '
 fi
 

@@ -88,25 +88,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v6.0.0
+        with:
+          node-version: "24.19.0"
+      - name: Install the locked YAML parser
+        run: npm ci --ignore-scripts --prefix workers
       - name: Validate workflow YAML syntax
-        run: |
-          python3 - <<'PY'
-          import glob
-          import sys
-          import yaml
-
-          files = sorted(
-              glob.glob(".github/workflows/*.yml")
-              + glob.glob(".github/workflows/*.yaml")
-          )
-          bad = 0
-          for path in files:
-              try:
-                  with open(path, encoding="utf-8") as handle:
-                      list(yaml.safe_load_all(handle))
-              except Exception as exc:
-                  print(f"{path}: {exc}")
-                  bad += 1
-          print(f"validated {len(files)} YAML files")
-          sys.exit(1 if bad else 0)
-          PY
+        run: node workers/scripts/check-workflow-yaml.ts

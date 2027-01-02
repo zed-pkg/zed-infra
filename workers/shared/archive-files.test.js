@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -69,9 +69,11 @@ test("a download from GitHub is read, without what systems leave behind", () => 
 
 test("a zip by another program is read", (t) => {
   const at = folder(t);
-  const make = "import zipfile,sys\nz=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED)\nz.comment=b'made by hand'\nz.writestr('p/','')\nz.writestr('p/a.txt','hello'*99)\n"
-    + "i=zipfile.ZipInfo('p/run');i.create_system=3;i.external_attr=0o100755<<16;i.extra=b'\\x99\\x99\\x02\\x00ab';z.writestr(i,'x')\n";
-  execFileSync("python3", ["-c", make, join(at, "z.zip")]);
+  mkdirSync(join(at, "p"));
+  writeFileSync(join(at, "p/a.txt"), "hello".repeat(99));
+  writeFileSync(join(at, "p/run"), "x", { mode: 0o755 });
+  // With an entry for the folder, a comment, and the times and owner that `zip` adds.
+  execFileSync("zip", ["-qz", "z.zip", "p", "p/a.txt", "p/run"], { cwd: at, input: "made by hand\n" });
   const [a, run] = plain(readArchive(new Uint8Array(readFileSync(join(at, "z.zip")))));
   assert.deepEqual([a.path, a.text, a.executable], ["p/a.txt", "hello".repeat(99), false]);
   assert.deepEqual([run.path, run.text, run.executable], ["p/run", "x", true]);
