@@ -228,3 +228,21 @@ test("repairing a withdrawn version keeps it withdrawn", { timeout: 60_000 }, as
   assert.deepEqual(await publish("ana", "1.0.0"), [409, "version_already_published"]);
   assert.deepEqual(await isYanked("1.0.0"), [true, true, true]);
 });
+
+test("a version whose storing got no answer is still recorded", { timeout: 60_000 }, async () => {
+  const { put } = env.ARTIFACTS;
+  // R2 has it, and the second try finds it there.
+  env.ARTIFACTS.put = async (key, value, options) => ((await put(key, value, options)), options.onlyIf ? null : {});
+  assert.deepEqual(await publish("ana", "1.0.0"), [409, "version_already_published"]);
+  assert.deepEqual([await inBucket("1.0.0"), await inDatabase("1.0.0"), await logged("1.0.0")], [true, true, 1]);
+});
+
+test("but not if the org changed hands meanwhile", { timeout: 60_000 }, async () => {
+  assert.deepEqual(await publish("ana", "1.0.0"), [201, undefined]);
+  await transferIsDue();
+  const { put } = env.ARTIFACTS;
+  env.ARTIFACTS.put = async (key, value, options) => ((await put(key, value, options)), options.onlyIf ? null : {});
+  whileStoring = async () => { loseLock(); assert.equal(await handOver(), 1); };
+  assert.deepEqual(await publish("ana", "1.0.1"), [409, "version_already_published"]);
+  assert.deepEqual([await inDatabase("1.0.1"), await logged("1.0.1")], [false, 0]);
+});

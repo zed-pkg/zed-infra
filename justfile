@@ -129,7 +129,7 @@ cf-deploy config if_match:
     #!/usr/bin/env bash
     set -euo pipefail
     root="{{ justfile_directory() }}"
-    worker="$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["name"])' "$root/workers/{{ config }}/wrangler.toml")"
+    worker="$(node "$root/workers/scripts/worker-name.ts" "$root/workers/{{ config }}/wrangler.toml")"
     node "$root/workers/scripts/cf-lease.mjs" acquire --worker "$worker" --if-match "{{ if_match }}"
     trap 'node "$root/workers/scripts/cf-lease.mjs" release --worker "$worker" || true' EXIT
     cd "$root/workers" && npx --yes wrangler@4.129.1 deploy --env="" --config "{{ config }}/wrangler.toml"

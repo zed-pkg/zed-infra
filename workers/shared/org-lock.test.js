@@ -101,6 +101,9 @@ test("a renewal that fails does not fail the work", async (t) => {
   assert.equal(logged.mock.callCount(), 1);
 });
 
+/** Until everything that waits for no timer is done. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
 test("a lock that stops answering does not hold up finished work", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1000 });
   for (const renewal of [true, false]) {
@@ -110,9 +113,36 @@ test("a lock that stops answering does not hold up finished work", async (t) => 
     env.ORG_LOCK.get = () => ({ fetch: (_url, { body }) => { asked.push(JSON.parse(body).action); return new Promise(() => {}); } });
     if (renewal) t.mock.timers.tick(9_000);
     publish.leave("done");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(asked, [renewal ? "acquire" : "release"], "a release never overtakes a renewal");
-    t.mock.timers.tick(5_000);
+    await settle();
+    if (renewal) {
+      assert.deepEqual(asked, ["acquire"], "the release waits for the renewal first");
+      t.mock.timers.tick(2_500);
+      await settle();
+    }
+    assert.equal(asked.at(-1), "release");
+    t.mock.timers.tick(2_500);
     assert.equal(await publish.done, "done");
   }
+});
+
+test("a renewal that gets no answer does not stop the next ones", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1000 });
+  const env = { ORG_LOCK: locks() };
+  const publish = await hold(env, "acme", "shared");
+  const { get } = env.ORG_LOCK;
+  env.ORG_LOCK.get = () => ({ fetch: () => new Promise(() => {}) });
+  t.mock.timers.tick(9_000);
+  env.ORG_LOCK.get = get;
+  for (let n = 0; n < 5; n += 1) {
+    t.mock.timers.tick(9_000);
+    await settle();
+  }
+  const body = JSON.stringify({ action: "acquire", id: "other", kind: "exclusive" });
+  const answer = await env.ORG_LOCK.get("acme").fetch("https://org-lock/", { method: "POST", body });
+  assert.deepEqual(await answer.json(), { held: false }, "still held after 54 seconds");
+  publish.leave("done");
+  await settle();
+  t.mock.timers.tick(2_500);
+  assert.equal(await publish.done, "done");
+  assert.equal(env.ORG_LOCK.objects.get("acme").kept.size, 0);
 });
