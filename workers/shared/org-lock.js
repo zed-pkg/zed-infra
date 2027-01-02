@@ -16,10 +16,10 @@
 
 /** Not a limit for the work. After a crash nobody renews, and the org is free again after this. */
 const LEASE_MS = 30_000;
-/** Two renewals in a row may fail before the lock runs out. */
+/** Two renewals in a row may fail or get no answer before the lock runs out. */
 const RENEW_MS = 9_000;
-/** How long finished work waits until the lock is given back. */
-const RELEASE_MS = 5_000;
+/** How long finished work waits for each answer of the lock. */
+const ANSWER_MS = 2_500;
 const TRIES = 10;
 const PAUSE_MS = 400;
 
@@ -64,29 +64,35 @@ export async function withOrgLock(env, org, kind, work) {
     held = await ask("acquire");
   }
   if (!held) return BUSY;
-  // Asking again with the same id makes the lock last longer.
-  let renewing = null;
+  // Asking again with the same id makes the lock last longer. One that gets no
+  // answer does not stop the next one.
+  const renewals = new Set();
   const renew = async () => {
     try {
       if (!(await ask("acquire"))) console.error("lost the lock of", org);
     } catch (error) {
       console.error("could not renew the lock of", org, error);
     }
-    renewing = null;
   };
-  const timer = setInterval(() => { renewing ??= renew(); }, RENEW_MS);
+  const timer = setInterval(() => {
+    const renewal = renew().finally(() => renewals.delete(renewal));
+    renewals.add(renewal);
+  }, RENEW_MS);
   try {
     return await work();
   } finally {
     clearInterval(timer);
-    // Only after a renewal that is on its way, which would take the lock again.
-    const release = (async () => {
-      await renewing;
-      await ask("release");
-    })().catch((error) => console.error("the lock will run out by itself", error));
-    // The work is done, so a lock that does not answer must not hold up its result.
-    let limit;
-    await Promise.race([release, new Promise((resolve) => { limit = setTimeout(resolve, RELEASE_MS); })]);
-    clearTimeout(limit);
+    // The work is done, so a lock that does not answer must not hold up its
+    // result. A renewal that arrives after the release takes the lock again,
+    // for LEASE_MS at most, so the release waits for those under way.
+    await atMost(ANSWER_MS, Promise.all(renewals));
+    await atMost(ANSWER_MS, ask("release").catch((error) => console.error("the lock will run out by itself", error)));
   }
+}
+
+/** Wait for this, but not longer than `ms`. */
+async function atMost(ms, promise) {
+  let limit;
+  await Promise.race([promise, new Promise((resolve) => { limit = setTimeout(resolve, ms); })]);
+  clearTimeout(limit);
 }
