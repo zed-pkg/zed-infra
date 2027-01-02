@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-import { handleMirror, parseMirrorPath } from "./native-mirror.js";
+import { handleMirror, isMirrorFile, parseMirrorPath } from "./native-mirror.js";
 
 const HERE = "https://registry.zpkg.net/v1/mirror/";
 const DAY = 24 * 60 * 60 * 1000;
@@ -75,6 +75,16 @@ test("each registry's addresses lead to its own host", () => {
     assert.equal(target?.url, url, path);
     assert.equal(target.kept, kept, path);
   }
+});
+
+test("only files count towards the download budget", () => {
+  for (const path of [TARBALL, "maven/a/b/1/b-1.jar", "pypi/files/packages/aa/bb/idna-3.7.tar.gz"]) {
+    assert.equal(isMirrorFile(`/v1/mirror/${path}`), true, path);
+  }
+  for (const path of ["npm/ms", "pypi/simple/idna/", "crates-io/index/config.json", "go-proxy/evil", "hex/x"]) {
+    assert.equal(isMirrorFile(`/v1/mirror/${path}`), false, path);
+  }
+  assert.equal(isMirrorFile("/v1/artifacts/x"), false);
 });
 
 test("other addresses are refused without asking anyone", async () => {

@@ -123,7 +123,8 @@ Maven in their own protocols (`shared/native-mirror.js`):
 Lists of versions always come from the registry itself. Published files of up
 to 64 MB are kept in R2. After 24 hours a copy is used again only if the
 registry still has the file, or is down. The mirror does not read D1, takes no
-login, and has public packages only.
+login, and has public packages only. Files count towards the download limits
+below; lists of versions count only towards the minute limit.
 
 It works without a bucket, and then keeps nothing. To keep files, first create
 `zed-pkg-mirror` (`terraform/cloudflare/main.tf`), and only then add this to

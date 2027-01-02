@@ -93,6 +93,13 @@ export function parseMirrorPath(pathname) {
   return { registry, path, target: safe ? REGISTRIES[registry](path) : null };
 }
 
+/**
+ * Whether the address is that of a published file, which counts towards the
+ * download budget. A list of versions often comes without a length, and the
+ * budget would take it for a very large file.
+ */
+export const isMirrorFile = (pathname) => parseMirrorPath(pathname)?.target?.kept === true;
+
 export async function handleMirror(request, env) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return problem(405, "method_not_allowed", "the mirror only reads; publish at the registry itself", { allow: "GET, HEAD" });
