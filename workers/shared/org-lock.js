@@ -18,6 +18,8 @@
 const LEASE_MS = 30_000;
 /** Two renewals in a row may fail before the lock runs out. */
 const RENEW_MS = 9_000;
+/** How long finished work waits until the lock is given back. */
+const RELEASE_MS = 5_000;
 const TRIES = 10;
 const PAUSE_MS = 400;
 
@@ -77,8 +79,14 @@ export async function withOrgLock(env, org, kind, work) {
     return await work();
   } finally {
     clearInterval(timer);
-    // If it arrived after the release, it would take the lock again.
-    await renewing;
-    await ask("release").catch((error) => console.error("the lock will run out by itself", error));
+    // Only after a renewal that is on its way, which would take the lock again.
+    const release = (async () => {
+      await renewing;
+      await ask("release");
+    })().catch((error) => console.error("the lock will run out by itself", error));
+    // The work is done, so a lock that does not answer must not hold up its result.
+    let limit;
+    await Promise.race([release, new Promise((resolve) => { limit = setTimeout(resolve, RELEASE_MS); })]);
+    clearTimeout(limit);
   }
 }

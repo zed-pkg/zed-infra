@@ -848,12 +848,14 @@ export async function recordVersion(db, { org, name, version }, metadata, record
     db
       .prepare(
         `INSERT INTO versions (org, name, version, sha256, size, org_id, repo_check, repo_id,
-           published_by, token_id, received_at)
-         SELECT ?1, ?2, ?3, ?6, ?7, ?5, ?8, ?9, ?10, ?11, ?12 WHERE ${inTime} ON CONFLICT DO NOTHING`,
+           published_by, token_id, received_at, yanked)
+         SELECT ?1, ?2, ?3, ?6, ?7, ?5, ?8, ?9, ?10, ?11, ?12, ?13 WHERE ${inTime} ON CONFLICT DO NOTHING`,
       )
       .bind(
         ...first, metadata.sha256, metadata.size, record.repoCheck ?? "none",
         record.repoId === undefined ? null : Number(record.repoId), record.userId ?? null, record.tokenId ?? null, received,
+        // A repair must not bring back a version that was withdrawn.
+        metadata.yanked === true ? 1 : 0,
       ),
     db.prepare(`SELECT ${isRecorded} AS recorded`).bind(org, name, version),
   ]);

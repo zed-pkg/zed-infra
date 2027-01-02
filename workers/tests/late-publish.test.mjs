@@ -15,7 +15,7 @@ import { tarEntry, tarGz } from "./archive.mjs";
 // waits for R2. D1 and R2 are real. `whileStoring` runs right after the version
 // is in R2 and before it is recorded.
 
-const SCOPES = ["packages:create", "packages:publish"];
+const SCOPES = ["packages:create", "packages:publish", "packages:modify"];
 let mf;
 let db;
 let bucket;
@@ -57,7 +57,7 @@ beforeEach(async (t) => {
   held = new Map();
   whileStoring = null;
   const lock = new OrgLock({
-    storage: { get: async (key) => held.get(key), put: async (key, value) => held.set(key, value), deleteAll: async () => held.clear() },
+    storage: { get: async (key) => held.get(key), put: async (key, value) => held.set(key, value), delete: async (key) => held.delete(key), deleteAll: async () => held.clear() },
   });
   env = {
     DB: db,
@@ -164,7 +164,7 @@ test("a version that was stored in time can still be repaired after a handover",
 });
 
 async function yank(userId, version, yanked) {
-  const { status, body } = await setYanked({ userId, tokenOrg: null, scopes: ["packages:modify"] }, env, { org, name: "net.http", version }, yanked);
+  const { status, body } = await setYanked({ userId, tokenOrg: null, scopes: SCOPES }, env, { org, name: "net.http", version }, yanked);
   return [status, body.error];
 }
 /** What the bucket says, in the document and beside it, and what the database says. */
@@ -218,5 +218,13 @@ test("of two changes to one version at once, the later one is refused", { timeou
     return object;
   };
   assert.deepEqual(await yank("ana", "1.0.0", false), [503, "version_busy"]);
+  assert.deepEqual(await isYanked("1.0.0"), [true, true, true]);
+});
+
+test("repairing a withdrawn version keeps it withdrawn", { timeout: 60_000 }, async () => {
+  assert.deepEqual(await publish("ana", "1.0.0"), [201, undefined]);
+  assert.deepEqual(await yank("ana", "1.0.0", true), [200, undefined]);
+  await run("DELETE FROM versions WHERE org = ?", org);
+  assert.deepEqual(await publish("ana", "1.0.0"), [409, "version_already_published"]);
   assert.deepEqual(await isYanked("1.0.0"), [true, true, true]);
 });
