@@ -65,3 +65,54 @@ test("the lock is free after an error, and after a holder that never came back",
   await ask({ action: "release", id: "lost", kind: "exclusive" });
   assert.deepEqual(await ask({ action: "acquire", id: "third", kind: "exclusive" }), { held: false });
 });
+
+test("work may take longer than the lock lasts by itself", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1000 });
+  const env = { ORG_LOCK: locks() };
+  const ask = async (action) => {
+    const body = JSON.stringify({ action, id: "other", kind: "exclusive" });
+    return (await (await env.ORG_LOCK.get("acme").fetch("https://org-lock/", { method: "POST", body })).json()).held;
+  };
+  const publish = await hold(env, "acme", "shared");
+  for (let n = 0; n < 20; n += 1) {
+    t.mock.timers.tick(9_000);
+    assert.equal(await ask("acquire"), false, `still held after ${(n + 1) * 9} seconds`);
+  }
+  // It ends while a renewal is on its way, which must not take the lock again.
+  t.mock.timers.tick(9_000);
+  publish.leave("done");
+  assert.equal(await publish.done, "done");
+  assert.equal(env.ORG_LOCK.objects.get("acme").kept.size, 0);
+  t.mock.timers.tick(60_000);
+  assert.equal(await ask("acquire"), true, "nobody renews it any more");
+});
+
+test("a renewal that fails does not fail the work", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1000 });
+  const logged = t.mock.method(console, "error", () => {});
+  const env = { ORG_LOCK: locks() };
+  const publish = await hold(env, "acme", "shared");
+  const { get } = env.ORG_LOCK;
+  env.ORG_LOCK.get = () => { throw new Error("unreachable"); };
+  t.mock.timers.tick(9_000);
+  env.ORG_LOCK.get = get;
+  publish.leave("done");
+  assert.equal(await publish.done, "done");
+  assert.equal(logged.mock.callCount(), 1);
+});
+
+test("a lock that stops answering does not hold up finished work", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1000 });
+  for (const renewal of [true, false]) {
+    const env = { ORG_LOCK: locks() };
+    const publish = await hold(env, "acme", "shared");
+    const asked = [];
+    env.ORG_LOCK.get = () => ({ fetch: (_url, { body }) => { asked.push(JSON.parse(body).action); return new Promise(() => {}); } });
+    if (renewal) t.mock.timers.tick(9_000);
+    publish.leave("done");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(asked, [renewal ? "acquire" : "release"], "a release never overtakes a renewal");
+    t.mock.timers.tick(5_000);
+    assert.equal(await publish.done, "done");
+  }
+});
