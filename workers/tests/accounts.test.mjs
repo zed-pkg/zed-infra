@@ -577,8 +577,8 @@ test("the name of a well-known company takes a code, in every spelling", async (
 /** Signs in the account that OPERATORS names. */
 async function operator() {
   await db.batch([
-    db.prepare("INSERT OR IGNORE INTO users (id, login, created_at, username) VALUES ('code-boss-id', 'code-boss', 1, 'code-boss')"),
-    db.prepare("INSERT OR IGNORE INTO identities (provider, subject, user_id, login, added_at) VALUES ('github', '4600', 'code-boss-id', 'code-boss', 1)"),
+    db.prepare("INSERT INTO users (id, login, created_at, username) VALUES ('code-boss-id', 'code-boss', 1, 'code-boss') ON CONFLICT DO NOTHING"),
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('github', '4600', 'code-boss-id', 'code-boss', 1) ON CONFLICT DO NOTHING"),
   ]);
   return signIn(4600, "code-boss");
 }
