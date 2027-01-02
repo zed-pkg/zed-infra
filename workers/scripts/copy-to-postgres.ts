@@ -119,7 +119,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (new URL(url).hostname.includes("-pooler")) throw new Error("use the direct address, without -pooler");
   const d1 = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
   d1.exec(readFileSync(file, "utf8"));
-  const pg = createRequire(process.env.PG_MODULES ?? import.meta.url)("pg");
+  const pg = createRequire(import.meta.url)("pg");
   const client = new pg.Client({ connectionString: url });
   await client.connect();
   try {

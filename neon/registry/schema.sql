@@ -167,6 +167,23 @@ CREATE TABLE IF NOT EXISTS "public"."org_codes" (
 );
 CREATE UNIQUE INDEX org_codes_open ON public.org_codes USING btree (org) WHERE (ended_at IS NULL);
 
+-- create table: public.org_invites
+CREATE TABLE IF NOT EXISTS "public"."org_invites" (
+  "id" text COLLATE pg_catalog."C" NOT NULL,
+  "org" text COLLATE pg_catalog."C" NOT NULL,
+  "org_id" text COLLATE pg_catalog."C" NOT NULL,
+  "email" text COLLATE pg_catalog."C" NOT NULL,
+  "role" text COLLATE pg_catalog."C" NOT NULL,
+  "invited_by" text COLLATE pg_catalog."C" NOT NULL,
+  "created_at" bigint NOT NULL,
+  "expires_at" bigint NOT NULL,
+  "ended_at" bigint,
+  CONSTRAINT "org_invites_pkey" PRIMARY KEY (id),
+  CONSTRAINT "org_invites_role_check" CHECK ((role = ANY (ARRAY['admin'::text, 'member'::text])))
+);
+CREATE INDEX org_invites_by_email ON public.org_invites USING btree (email);
+CREATE UNIQUE INDEX org_invites_open ON public.org_invites USING btree (org, email) WHERE (ended_at IS NULL);
+
 -- create table: public.org_keys
 CREATE TABLE IF NOT EXISTS "public"."org_keys" (
   "org" text COLLATE pg_catalog."C" NOT NULL,
@@ -187,7 +204,7 @@ CREATE TABLE IF NOT EXISTS "public"."org_members" (
   "user_id" text COLLATE pg_catalog."C" NOT NULL,
   "role" text COLLATE pg_catalog."C" NOT NULL,
   CONSTRAINT "org_members_pkey" PRIMARY KEY (org, user_id),
-  CONSTRAINT "org_members_role_check" CHECK ((role = ANY (ARRAY['owner'::text, 'publisher'::text])))
+  CONSTRAINT "org_members_role_check" CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text])))
 );
 CREATE INDEX org_members_by_user ON public.org_members USING btree (user_id);
 
@@ -470,6 +487,12 @@ ALTER TABLE "public"."org_codes" ADD CONSTRAINT "org_codes_issued_by_fkey" FOREI
 -- add constraint: org_codes_used_by_fkey on public.org_codes
 ALTER TABLE "public"."org_codes" ADD CONSTRAINT "org_codes_used_by_fkey" FOREIGN KEY (used_by) REFERENCES public.users(id);
 
+-- add constraint: org_invites_invited_by_fkey on public.org_invites
+ALTER TABLE "public"."org_invites" ADD CONSTRAINT "org_invites_invited_by_fkey" FOREIGN KEY (invited_by) REFERENCES public.users(id);
+
+-- add constraint: org_invites_org_fkey on public.org_invites
+ALTER TABLE "public"."org_invites" ADD CONSTRAINT "org_invites_org_fkey" FOREIGN KEY (org) REFERENCES public.orgs(slug);
+
 -- add constraint: org_keys_enrolled_by_fkey on public.org_keys
 ALTER TABLE "public"."org_keys" ADD CONSTRAINT "org_keys_enrolled_by_fkey" FOREIGN KEY (enrolled_by) REFERENCES public.users(id);
 
@@ -664,10 +687,10 @@ CREATE TRIGGER versions_rowid BEFORE INSERT ON public.versions FOR EACH ROW EXEC
 
 COMMIT;
 
--- changes: 89 total, 0 destructive (0 gated), 0 manual-review
+-- changes: 92 total, 0 destructive (0 gated), 0 manual-review
 
 -- =============================================================
--- Advisory: 13 foreign key(s) without a supporting index
+-- Advisory: 14 foreign key(s) without a supporting index
 -- Derived from the desired schema; statements are suggestions only
 -- and are NOT part of the migration (add them to the source of
 -- truth if you want them).
@@ -682,6 +705,8 @@ COMMIT;
 --   CREATE INDEX IF NOT EXISTS "org_codes_issued_by_idx" ON "public"."org_codes" ("issued_by");
 -- public.org_codes.used_by (org_codes_used_by_fkey):
 --   CREATE INDEX IF NOT EXISTS "org_codes_used_by_idx" ON "public"."org_codes" ("used_by");
+-- public.org_invites.invited_by (org_invites_invited_by_fkey):
+--   CREATE INDEX IF NOT EXISTS "org_invites_invited_by_idx" ON "public"."org_invites" ("invited_by");
 -- public.org_keys.enrolled_by (org_keys_enrolled_by_fkey):
 --   CREATE INDEX IF NOT EXISTS "org_keys_enrolled_by_idx" ON "public"."org_keys" ("enrolled_by");
 -- public.org_transfers.to_user (org_transfers_to_user_fkey):

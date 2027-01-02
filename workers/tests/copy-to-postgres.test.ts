@@ -20,7 +20,7 @@ const admin = async (sql: string) => {
 
 before(async () => {
   if (!TEMPLATE) return;
-  pg = createRequire(process.env.PG_MODULES ?? import.meta.url)("pg");
+  pg = createRequire(import.meta.url)("pg");
   await admin(`CREATE DATABASE ${NAME} TEMPLATE ${TEMPLATE}`);
   client = new pg.Client({ database: NAME });
   await client.connect();

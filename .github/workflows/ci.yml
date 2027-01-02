@@ -60,6 +60,49 @@ jobs:
       - name: Reject edge drift from the current machine-registry OpenAPI
         run: node workers/check-api-contract.mjs .contract/zed-api-server.rs/openapi/zed.openapi.json
 
+  # The same suites with the Workers on PostgreSQL, where the registry moves
+  # (neon/registry/README.md). Neon runs version 18.
+  edge-workers-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PG_TEMPLATE: registry_template
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v6.0.0
+        with:
+          node-version: "24.19.0"
+      - name: Install the locked Worker test runtime
+        run: npm ci --ignore-scripts --prefix workers
+      - name: Apply the schema and the reserved names
+        working-directory: workers
+        run: node tests/postgres-template.ts
+      - name: Adapter and copy
+        working-directory: workers
+        run: node --test tests/postgres.test.ts tests/copy-to-postgres.test.ts
+      - name: The D1 suites on PostgreSQL
+        working-directory: workers
+        run: >-
+          node --import ./tests/on-postgres.ts --test
+          tests/accounts.test.mjs tests/late-publish.test.mjs tests/mcp.test.mjs
+          tests/org-transfers.test.mjs tests/package-moves.test.mjs tests/web-publish.test.mjs
+
   # yaml-lint below proves the files *parse*; it cannot see an invalid
   # expression. A job-level `env:` referencing ${{ runner.* }} is valid YAML
   # but makes the whole workflow fail to start — no jobs, no logs, nothing to

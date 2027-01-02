@@ -30,7 +30,7 @@ registerHooks({
 
 const require = createRequire(SELF);
 const { Miniflare, convertV4MiniflareOptions } = require("miniflare");
-const pg = createRequire(process.env.PG_MODULES ?? SELF)("pg");
+const pg = createRequire(SELF)("pg");
 const { postgresDatabase } = await import("../shared/postgres.ts");
 
 const migrations = new URL("../registry-db/migrations/", SELF);

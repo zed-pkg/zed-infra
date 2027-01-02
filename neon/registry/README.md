@@ -44,13 +44,14 @@ Read `plan.sql`, try it on a Neon branch of production, and only then apply it. 
 ## Tests
 
 ```sh
-createdb registry_template && psql -d registry_template -f neon/registry/schema.sql   # and the rows of reserved_orgs
 cd workers
-PG_TEMPLATE=registry_template node --test tests/postgres.test.ts tests/copy-to-postgres.test.ts
-PG_TEMPLATE=registry_template node --import ./tests/on-postgres.ts --test tests/accounts.test.mjs
+export PG_TEMPLATE=registry_template   # and PGHOST, PGUSER
+node tests/postgres-template.ts
+node --test tests/postgres.test.ts tests/copy-to-postgres.test.ts
+node --import ./tests/on-postgres.ts --test tests/accounts.test.mjs
 ```
 
-The last one runs a suite that was written for D1, with the Workers on PostgreSQL. They need node-postgres (`pg`), which is not a dependency here yet; `PG_MODULES` names a file beside a `node_modules` that has it.
+The last one runs a suite that was written for D1, with the Workers on PostgreSQL. CI does all of this on PostgreSQL 18.
 
 ## The move
 
