@@ -195,10 +195,10 @@ async function finish(db, id, now) {
       .bind(newId),
     // Repositories vouch for an org by its id. Those of the old holder must
     // not vouch for the new one. `created_by` goes too, because `claimOrg`
-    // makes that person an owner.
+    // makes that person an owner. So does the contact, which is theirs.
     db
       .prepare(
-        `UPDATE orgs SET id = ?1, created_by = NULL, verified_by = (SELECT proof FROM org_transfers WHERE new_org_id = ?1)
+        `UPDATE orgs SET id = ?1, created_by = NULL, contact_email = NULL, contact_links = '[]', verified_by = (SELECT proof FROM org_transfers WHERE new_org_id = ?1)
          WHERE slug IN (${decided})`,
       )
       .bind(newId),

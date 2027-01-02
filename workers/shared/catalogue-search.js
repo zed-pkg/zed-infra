@@ -8,7 +8,9 @@
  */
 
 import { isOtherRegistryName } from "./native-registry-catalog.js";
+import { packagesFindable } from "./org-privacy.js";
 import { splitPackageSegment } from "./package-segment.js";
+import { orgsSeen } from "./registry-db.js";
 
 /** SQL for the versions of package `p` that can be newly installed. */
 export const AVAILABLE = "FROM versions v WHERE v.org = p.org AND v.name = p.name AND v.yanked = 0 AND v.removed_at IS NULL";
@@ -54,14 +56,14 @@ export function fuse(lists, keyOf) {
   return [...scores.values()].sort((a, b) => b.score - a.score).map(({ item }) => item);
 }
 
-/** These packages in the same order and in the form of `searchPackages`, without those that cannot be installed. */
+/** These packages in the same order and in the form of `searchPackages`, without those that cannot be installed or found. */
 export async function packagesAt(db, refs) {
   if (refs.length === 0) return [];
   const { results } = await db
     .prepare(
       `SELECT p.org, p.name, p.description, n.version AS latest FROM json_each(?1) AS wanted
        JOIN packages p ON p.org = wanted.value ->> 'org' AND p.name = wanted.value ->> 'name'
-       JOIN versions n ON n.rowid = ${NEWEST} ORDER BY wanted.key`,
+       JOIN versions n ON n.rowid = ${NEWEST} WHERE ${packagesFindable("p.org")} ORDER BY wanted.key`,
     )
     .bind(JSON.stringify(refs))
     .all();
@@ -83,17 +85,20 @@ const levels = (segment) => {
  * org, which blurs an org that does several things.
  *
  * `near` is the answer of `nearInMeaning`. Only orgs with a package to install
- * are found, as on the public pages.
+ * are found, as on the public pages. One that hides its packages is found only
+ * by its name, or a search would tell what they do. `signedIn` is about the
+ * contact in the answer.
  */
-export async function findOrgs(db, query, near, limit = MAX_ORGS) {
+export async function findOrgs(db, query, near, limit = MAX_ORGS, signedIn = false) {
   const wanted = query.trim().replace(/^@/, "").toLowerCase();
+  const orgs = orgsSeen(signedIn);
   const reasons = new Map();
   for (const { org, name } of near ?? []) reasons.set(org, [...(reasons.get(org) ?? []), name]);
   const [named, close] = await db.batch([
     db
-      .prepare(`${ORGS} AND instr(o.slug, ?1) > 0 GROUP BY o.slug ORDER BY o.slug = ?1 DESC, length(o.slug), o.slug LIMIT ?2`)
+      .prepare(`${orgs} AND instr(o.slug, ?1) > 0 GROUP BY o.slug ORDER BY o.slug = ?1 DESC, length(o.slug), o.slug LIMIT ?2`)
       .bind(wanted, limit),
-    db.prepare(`${ORGS} AND o.slug IN (SELECT value FROM json_each(?1)) GROUP BY o.slug`).bind(JSON.stringify([...reasons.keys()])),
+    db.prepare(`${orgs} AND o.slug IN (SELECT value FROM json_each(?1)) GROUP BY o.slug`).bind(JSON.stringify([...reasons.keys()])),
   ]);
   // Nobody can install these, and they may still be in the index for a moment.
   const installable = new Set((await packagesAt(db, near ?? [])).map(({ org, project, name }) => `${org}/${project ? `${project}.` : ""}${name}`));
@@ -110,6 +115,3 @@ export async function findOrgs(db, query, near, limit = MAX_ORGS) {
       near: (reasons.get(row.slug) ?? []).filter((name) => installable.has(`${row.slug}/${name}`)).slice(0, MAX_REASONS),
     }));
 }
-
-const ORGS = `SELECT o.slug, o.verified_by IS NOT NULL AS verified, count(*) AS packages, max(p.updated_at) AS updated_at
-  FROM packages p JOIN orgs o ON o.slug = p.org WHERE EXISTS (SELECT 1 ${AVAILABLE})`;

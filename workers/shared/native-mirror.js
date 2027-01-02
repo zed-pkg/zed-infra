@@ -1,12 +1,11 @@
 /**
- * npm, PyPI, crates.io, Go and Maven Central under an address of zpkg, for the
- * package managers themselves:
+ * npm, PyPI, crates.io and Go under an address of zpkg, for the package
+ * managers themselves:
  *
  *   npm        npm config set registry https://registry.zpkg.net/v1/mirror/npm/
  *   PyPI       uv pip install --default-index .../v1/mirror/pypi/simple
  *   crates.io  sparse+.../v1/mirror/crates-io/index/
  *   Go         GOPROXY=.../v1/mirror/go-proxy
- *   Maven      <url>.../v1/mirror/maven</url>
  *
  * Lists of versions always come from upstream. A published file never changes,
  * so the first download keeps a copy in R2, and the next ones need no upstream.
@@ -15,6 +14,9 @@
  * own lock.
  *
  * Without the bucket `MIRROR`, everything still works and nothing is kept.
+ *
+ * Maven Central is left out on purpose: its terms do not allow a mirror without
+ * permission (https://central.sonatype.org/terms.html), and it refuses Workers.
  */
 import { USER_AGENT } from "./github-fallback.js";
 
@@ -72,12 +74,6 @@ const REGISTRIES = {
     const url = `https://proxy.golang.org/${path}`;
     // Anything but a full version, such as `master.info`, can move.
     return /^v\d+\.\d+\.\d+[A-Za-z0-9!.+-]*\.(?:info|mod|zip)$/.test(found[1] ?? "") ? file(url) : listing(url);
-  },
-  maven(path) {
-    if (!new RegExp(`^(?:${segments}/)+${segments}$`).test(path)) return null;
-    const url = `https://repo1.maven.org/maven2/${path}`;
-    const moves = /(?:^|\/)maven-metadata\.xml|-SNAPSHOT/.test(path);
-    return moves ? listing(url) : file(url);
   },
 };
 

@@ -37,7 +37,7 @@ resource "cloudflare_r2_bucket" "artifacts_dev" {
   location   = var.r2_location
 }
 
-# Copies of public npm, PyPI, crates.io, Go and Maven files for the mirror in
+# Copies of public npm, PyPI, crates.io and Go files for the mirror in
 # workers/shared/native-mirror.js. Apart from our own artifacts, because all of
 # it can be fetched again: this bucket may be emptied at any time.
 resource "cloudflare_r2_bucket" "mirror" {

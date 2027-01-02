@@ -67,8 +67,6 @@ test("each registry's addresses lead to its own host", () => {
     "go-proxy/github.com/spf13/cobra/@v/list": ["https://proxy.golang.org/github.com/spf13/cobra/@v/list", false],
     "go-proxy/github.com/spf13/cobra/@v/main.info": ["https://proxy.golang.org/github.com/spf13/cobra/@v/main.info", false],
     "go-proxy/github.com/spf13/cobra/@latest": ["https://proxy.golang.org/github.com/spf13/cobra/@latest", false],
-    "maven/com/google/guava/guava/33.0.0-jre/guava-33.0.0-jre.jar": ["https://repo1.maven.org/maven2/com/google/guava/guava/33.0.0-jre/guava-33.0.0-jre.jar", true],
-    "maven/com/google/guava/guava/maven-metadata.xml": ["https://repo1.maven.org/maven2/com/google/guava/guava/maven-metadata.xml", false],
   };
   for (const [path, [url, kept]] of Object.entries(leads)) {
     const { target } = parseMirrorPath(`/v1/mirror/${path}`);
@@ -78,7 +76,7 @@ test("each registry's addresses lead to its own host", () => {
 });
 
 test("only files count towards the download budget", () => {
-  for (const path of [TARBALL, "maven/a/b/1/b-1.jar", "pypi/files/packages/aa/bb/idna-3.7.tar.gz"]) {
+  for (const path of [TARBALL, "pypi/files/packages/aa/bb/idna-3.7.tar.gz"]) {
     assert.equal(isMirrorFile(`/v1/mirror/${path}`), true, path);
   }
   for (const path of ["npm/ms", "pypi/simple/idna/", "crates-io/index/config.json", "go-proxy/evil", "hex/x"]) {
@@ -92,7 +90,8 @@ test("other addresses are refused without asking anyone", async () => {
   const refused = [
     "", "npm", "npm/", "hex/x", "constructor/x", "npm/-/v1/search", "npm/a/b", "npm/%2e%2e/x", "npm//evil.example/x",
     "pypi/files/evil", "pypi/files/packages/a%2f..%2fb", "pypi/simple/", "crates-io/index/../../x", "crates-io/index/IT/OA/itoa",
-    "go-proxy/evil", "go-proxy/github.com/a/b/@v/x.exe", "maven/pom.xml", `maven/a/${"b".repeat(1100)}`,
+    "go-proxy/evil", "go-proxy/github.com/a/b/@v/x.exe", `npm/${"b".repeat(1100)}`,
+    "maven/com/google/guava/guava/maven-metadata.xml", "maven/com/google/guava/guava/33.0.0-jre/guava-33.0.0-jre.jar",
   ];
   for (const path of refused) {
     const pathname = `/v1/mirror/${path}`;
