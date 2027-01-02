@@ -33,10 +33,11 @@ OPERATORS = "github:2148448"
 # new owner. "true" switches on the pages and the schedule below.
 TRANSFERS_ENABLED = "false"
 
-# Who mails the codes that show a domain, and invitations to organizations.
-# Empty sends nothing. Before setting it, see "Domain codes" in
-# ../registry-db/README.md, and set it in registry-proxy/wrangler.toml too.
-DOMAIN_MAIL_FROM = ""
+# Who mails our codes, for a domain, for the addresses of an account and for a
+# sign-in, and invitations to organizations. Empty switches all of them off. See
+# "Domain codes" in ../registry-db/README.md, and keep it the same in
+# registry-proxy/wrangler.toml.
+DOMAIN_MAIL_FROM = "codes@mail.zpkg.net"
 
 # The logos of well-known companies, which scripts/brand-logos.mjs fetched.
 [assets]
@@ -95,3 +96,33 @@ redact_query_string = true
 [[routes]]
 pattern = "auth.zpkg.net"
 custom_domain = true
+
+[[ratelimits]]
+name = "PAGE_LIMIT"
+namespace_id = "7312"
+simple = { limit = 240, period = 60 }
+
+[[ratelimits]]
+name = "LOGIN_LIMIT"
+namespace_id = "7306"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "SIGNUP_LIMIT"
+namespace_id = "7307"
+simple = { limit = 6, period = 60 }
+
+[[ratelimits]]
+name = "VERIFY_LIMIT"
+namespace_id = "7308"
+simple = { limit = 12, period = 60 }
+
+[[ratelimits]]
+name = "MAIL_LIMIT"
+namespace_id = "7309"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "SENSITIVE_LIMIT"
+namespace_id = "7310"
+simple = { limit = 12, period = 60 }

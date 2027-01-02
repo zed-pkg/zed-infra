@@ -18,7 +18,9 @@
  * way in is a passkey (passkeys.js).
  */
 
+import { identityGate } from "../../shared/traffic.js";
 import {
+  accountFor,
   accountLimit,
   connectProblem,
   describeAccounts,
@@ -27,7 +29,7 @@ import {
   identitiesOf,
   keepSignup,
   openAccount,
-  opensAccount,
+  openLimit,
   randomSecret,
   saveProofs,
   setAvatar,
@@ -106,6 +108,8 @@ async function newAccount(env, { person }, { typed, error } = {}) {
 export async function createAccount({ request, env, form }) {
   const kept = await keptSignup(request, env);
   if (!kept) return expired();
+  const blocked = await identityGate(env.SIGNUP_LIMIT, kept.person);
+  if (blocked) return blocked;
   const { accounts, error } = await findPerson(env.DB, kept.person);
   if (error) return refuse({ error }, kept.person);
   // They got an account in the meantime.
@@ -245,18 +249,24 @@ async function finishShow(env, user, provider, key, token, to) {
   return redirect(TARGETS[to] ?? "/orgs", [clearLogin]);
 }
 
-/** Nothing new is opened by a service that could open this account already. Everything else has to be confirmed. */
+/**
+ * Only a service that has opened this account before needs nothing more. One
+ * that just has an address of it has to be confirmed like any other, because
+ * the service may have verified that address years ago.
+ */
 async function finishConnect(env, user, { name }, person) {
   const done = (answer) => {
     answer.headers.append("set-cookie", clearLogin);
     return answer;
   };
-  const refused = await connectProblem(env.DB, user.id, person);
-  if (refused?.error === "disabled") return done(notJoined(user, refused, name));
-  if (await opensAccount(env.DB, person, user.id)) {
+  const blocked = await connectProblem(env.DB, user.id, person);
+  if (blocked?.error === "disabled") return done(notJoined(user, blocked, name));
+  const account = await accountFor(env.DB, person, user.id);
+  if (account?.own) {
     const opened = await openAccount(env.DB, person, user.id);
     return done(opened.error ? notJoined(user, opened, name) : redirect("/account"));
   }
+  const refused = account ? await openLimit(env.DB, person, account) : blocked;
   return done(refused ? notJoined(user, refused, name) : await askForService(env, user, person));
 }
 

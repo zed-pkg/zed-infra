@@ -207,8 +207,8 @@ export async function openAccount(db, person, userId, now = unixNow()) {
   return { userId };
 }
 
-/** True when the account has this sign-in, or one of its addresses. Then the sign-in can open it already. */
-export const opensAccount = async (db, person, userId) => (await accountsFor(db, person)).accounts.some(({ id }) => id === userId);
+/** This account as in `accountsFor`, when it has this sign-in or one of its addresses, or undefined. */
+export const accountFor = async (db, person, userId) => (await accountsFor(db, person)).accounts.find(({ id }) => id === userId);
 
 /** Why `connectIdentity` would refuse, or null. */
 export async function connectProblem(db, userId, person) {

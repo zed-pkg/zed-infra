@@ -35,7 +35,7 @@ REGISTRY_BACKEND = "edge"
 GITHUB_CLIENT_ID = "Ov23lipLuEqBpng5bRqO"
 # Who mails invitations that a token makes. Keep it the same as in
 # accounts/wrangler.toml. Empty sends none, and the invitations still work.
-DOMAIN_MAIL_FROM = ""
+DOMAIN_MAIL_FROM = "codes@mail.zpkg.net"
 ORIGIN_TIMEOUT_MS = "4000"
 FALLBACK_TIMEOUT_MS = "4000"
 
@@ -113,3 +113,11 @@ zone_name = "zpkg.net"
 [[routes]]
 pattern = "registry.zpkg.net/*"
 zone_name = "zpkg.net"
+
+[[durable_objects.bindings]]
+name = "DOWNLOADS"
+class_name = "DownloadBudget"
+
+[[migrations]]
+tag = "download-budget-v1"
+new_sqlite_classes = ["DownloadBudget"]

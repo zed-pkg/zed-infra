@@ -47,6 +47,29 @@ export function codePage(account, { label }, result = {}) {
   );
 }
 
+/**
+ * Ask for the code that we mail to the account's primary address. `email` is
+ * null when the person may not see which one that is. `sent` is false before
+ * the first message.
+ */
+export function inboxPage(account, { service, email, sent, message, status = 200 }) {
+  const inbox = email ? `<strong>${escape(email)}</strong>` : "the primary address of this account";
+  const send = (label) => `<form method="post" action="/verify/email/send"><button>${label}</button></form>`;
+  return page(
+    "Check your email",
+    `${person(account)}${notice(message)}
+     <p>This account was never opened with this ${escape(service)} account before. So we ask once for a code from ${inbox}.</p>
+     ${sent
+       ? `<p>We sent six digits there. They work for 10 minutes. Look in the spam folder too.</p>
+     <form method="post" action="/verify/email"><label>Code from the email <input class="code" name="code" required autofocus inputmode="numeric"
+       autocomplete="off" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" title="Six digits"></label><button>Continue</button></form>
+     ${send("Send a new code")}`
+       : send("Send me a code")}
+     <p>You cannot read that inbox? <a href="/login">Sign in the way you did before</a>. Then you can change the address under "Account". <a href="/choose">Or choose another account</a>.</p>`,
+    { status },
+  );
+}
+
 /** Connect an app. `account` is who signs in, or null for a new account. `user` has one and replaces their app. */
 export function setupPage({ text, address }, { account, user, message }) {
   const why = user

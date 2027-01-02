@@ -41,8 +41,15 @@ const nextPage = (path, query, after) => `${path}?${new URLSearchParams({ ...(qu
 /** Where this page starts. A search ends after its best results. */
 const startOf = (query, offset) => (query && offset >= MAX_FOUND ? 0 : offset);
 
-/** `by=text` is the quick answer for `live-search.js`, which also asks for the whole one. */
-const meaningOf = (env, url, query) => (query.length < MIN_MEANING_LENGTH || url.searchParams.get("by") === "text" ? null : nearInMeaning(env, query));
+/**
+ * What is near in meaning, null if that search did not answer, and undefined if it was not asked. `by=text` is the
+ * quick answer for `live-search.js`, which also asks for the whole one.
+ */
+const meaningOf = (env, url, query) => (query.length < MIN_MEANING_LENGTH || url.searchParams.get("by") === "text" ? undefined : nearInMeaning(env, query));
+
+/** Says that an answer is not the whole one. `live-search.js` looks for `#partial` and does not keep such an answer. */
+const partial = (path, query) =>
+  `<p id="partial">The search by meaning did not answer, so this is only what has your exact words in it. <a href="${path}?${escape(new URLSearchParams({ q: query }))}">Search again</a></p>`;
 
 /** Runs `show` unless this address has asked too often. */
 export const limited = (show, over = overReadLimit) => async (context) =>
@@ -65,7 +72,7 @@ export const browse = limited(async ({ env, url, user, offset }) => {
   const segmentOf = ({ project, name }) => (project ? `${project}.${name}` : name);
   const shown = new Set(found.map((item) => `${item.org}/${segmentOf(item)}`));
   // What is similar comes after all that matches, so an earlier page does not wait for it.
-  const near = more ? null : await meaning;
+  const near = more ? undefined : await meaning;
   const similar = (await packagesAt(env.DB, near ?? [])).filter((item) => !shown.has(`${item.org}/${segmentOf(item)}`)).slice(0, Math.min(MAX_SIMILAR, MAX_FOUND - found.length));
   const logos = await logosOf(env.DB, [...items, ...similar].map((item) => ({ org: item.org, name: segmentOf(item) })));
   const rowOf = ({ org, project, name, description, latest }) => {
@@ -78,9 +85,9 @@ export const browse = limited(async ({ env, url, user, offset }) => {
     "Packages",
     `${searchForm("/packages", "Search packages", "a name, or what it should do", query)}
      ${results(
-       items.length ? list(items) : similar.length ? "" : `<p>${query ? "Nothing matches." : "Nothing has been published yet."}</p>`,
+       items.length ? list(items) : similar.length || near === null ? "" : `<p>${query ? "Nothing matches." : "Nothing has been published yet."}</p>`,
        more && nextPage("/packages", query, after),
-       `${query && !more && total > MAX_FOUND ? `<p>These are the best ${MAX_FOUND}. Add a word to find others.</p>` : ""}${similar.length ? `<h2>Similar to your search</h2>${list(similar)}` : ""}`,
+       `${query && !more && total > MAX_FOUND ? `<p>These are the best ${MAX_FOUND}. Add a word to find others.</p>` : ""}${similar.length ? `<h2>Similar to your search</h2>${list(similar)}` : ""}${near === null ? partial("/packages", query) : ""}`,
      )}`,
     { user, open: true, script: SEARCH_SCRIPT },
   );
@@ -90,7 +97,8 @@ export const browseOrgs = limited(async ({ env, url, user, offset }) => {
   const query = queryOf(url);
   const start = startOf(query, offset);
   const after = start + PACKAGES_PER_PAGE;
-  const found = query ? await findOrgs(env.DB, query, await meaningOf(env, url, query), MAX_FOUND, Boolean(user)) : null;
+  const near = query ? await meaningOf(env, url, query) : undefined;
+  const found = query ? await findOrgs(env.DB, query, near, MAX_FOUND, Boolean(user)) : null;
   const { items, more } = found ? { items: found.slice(start, after), more: after < found.length } : await publicOrgs(env.DB, start, Boolean(user));
   const logos = await logosOf(env.DB, items.map(({ slug }) => ({ org: slug })));
   const rows = items.map(
@@ -102,8 +110,10 @@ export const browseOrgs = limited(async ({ env, url, user, offset }) => {
     "Organizations",
     `${searchForm("/organizations", "Search organizations", "a name, or what its packages do", query)}
      ${results(
-       rows.length ? table(["Organization", "Packages", "Updated", "Contact"], rows) : `<p>${query ? "Nothing matches." : "No organization has published a package yet."}</p>`,
+       rows.length ? table(["Organization", "Packages", "Updated", "Contact"], rows) : near === null ? "" : `<p>${query ? "Nothing matches." : "No organization has published a package yet."}</p>`,
        more && nextPage("/organizations", query, after),
+       // What is near in meaning would come last.
+       !more && near === null ? partial("/organizations", query) : "",
      )}`,
     { user, open: true, script: SEARCH_SCRIPT },
   );

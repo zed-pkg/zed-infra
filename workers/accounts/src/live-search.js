@@ -8,7 +8,8 @@
  * What matches the text is there in a moment, and what is similar in meaning
  * takes a model and up to some seconds. So the script asks twice, and shows the
  * matches of the text until the whole answer is there. The whole answer starts
- * with the same rows, so nothing moves while people read.
+ * with the same rows, so nothing moves while people read. When the model does
+ * not answer, the page says so in `#partial`, and the next search asks again.
  *
  * Only the lists have it, and only they may connect to this site. The feed of
  * releases has no search.
@@ -42,6 +43,7 @@ const TEXT = `(() => {
     }
     const found = new DOMParser().parseFromString(html, "text/html").getElementById("results");
     if (!found) throw new Error("no results");
+    if (found.querySelector("#partial")) kept.delete(address);
     return found;
   };
 
@@ -67,7 +69,7 @@ const TEXT = `(() => {
     running.abort();
     running = new AbortController();
     const { signal } = running, query = box.value.trim();
-    if (query === shown) return settle("");
+    if (query === shown && !results.querySelector("#partial")) return settle("");
     const address = addressOf(query);
     status.textContent = "Searching\\u2026";
     results.setAttribute("aria-busy", "true");
