@@ -62,3 +62,8 @@ redact_query_string = true
 [[routes]]
 pattern = "mcp.zpkg.net"
 custom_domain = true
+
+[[ratelimits]]
+name = "MCP_IP_LIMIT"
+namespace_id = "7311"
+simple = { limit = 240, period = 60 }
