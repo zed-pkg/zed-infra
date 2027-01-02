@@ -828,7 +828,7 @@ export async function reachedLimit(db, userId, org, name, size, now = unixNow())
 export async function recordVersion(db, { org, name, version }, metadata, record, { isRepair = false } = {}) {
   const received = Math.floor(Date.parse(record.receivedAt) / 1000);
   const isRecorded = "EXISTS (SELECT 1 FROM versions WHERE org = ?1 AND name = ?2 AND version = ?3)";
-  const inTime = `(?4 OR (EXISTS (SELECT 1 FROM orgs WHERE slug = ?1 AND id IS ?5)
+  const inTime = `(?4 = 1 OR (EXISTS (SELECT 1 FROM orgs WHERE slug = ?1 AND id IS ?5)
     AND NOT EXISTS (SELECT 1 FROM packages WHERE org = ?1 AND name = ?2 AND moved_to_org IS NOT NULL)))`;
   const first = [org, name, version, isRepair ? 1 : 0, record.orgId ?? null];
   // The version row goes after the two others, so they still see whether it is

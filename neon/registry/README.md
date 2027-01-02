@@ -17,7 +17,8 @@
 
 - name the columns in `ON CONFLICT (...) DO UPDATE`, and do not use `INSERT OR REPLACE`;
 - write `CROSS JOIN` for a join without `ON`;
-- put a comparison into a number column with `CASE WHEN ... THEN 1 ELSE 0 END`.
+- put a comparison into a number column with `CASE WHEN ... THEN 1 ELSE 0 END`;
+- compare a number that stands for yes or no: `?4 = 1`, not only `?4`.
 
 D1 runs one write at a time, and many statements count rows before they insert. On PostgreSQL every write and every batch is a `SERIALIZABLE` transaction that runs again when two collide. In a trial without that, 32 of 40 uploads at once passed a limit of 5. The adapter's test starts 20 at once, and 5 succeed.
 
