@@ -45,16 +45,22 @@ Read `plan.sql`, try it on a Neon branch of production, and only then apply it. 
 ```sh
 createdb registry_template && psql -d registry_template -f neon/registry/schema.sql   # and the rows of reserved_orgs
 cd workers
-PG_TEMPLATE=registry_template node --test tests/postgres.test.ts
+PG_TEMPLATE=registry_template node --test tests/postgres.test.ts tests/copy-to-postgres.test.ts
 PG_TEMPLATE=registry_template node --import ./tests/on-postgres.ts --test tests/accounts.test.mjs
 ```
 
-The second one runs a suite that was written for D1, with the Workers on PostgreSQL. Both need node-postgres (`pg`), which is not a dependency here yet; `PG_MODULES` names a file beside a `node_modules` that has it.
+The last one runs a suite that was written for D1, with the Workers on PostgreSQL. They need node-postgres (`pg`), which is not a dependency here yet; `PG_MODULES` names a file beside a `node_modules` that has it.
 
 ## The move
 
 1. Create the role, the Hyperdrive configuration with caching off, and the schema on a branch of the Neon project. Run the suites against it.
-2. Copy the rows into a branch and compare every table.
+2. Export D1 (`npx wrangler d1 export <database> --remote --output registry.sql`), and copy it into an empty database on a branch:
+
+   ```sh
+   node workers/scripts/copy-to-postgres.ts registry.sql "$DIRECT_URL"
+   ```
+
+   It keeps the copy only if every row is the same, and `--compare` compares again later. An export leaves out the row numbers. So check that `SELECT count(*), max(rowid) FROM versions` gives the same two numbers in D1 as the script prints, and that they are equal. If they are not, versions would get other numbers and followers of `/v1/changes` could miss some. The export holds personal data and hashes of secrets: delete it afterwards.
 3. Stop writes, copy again, compare again, and switch the Workers over. Publishing and sign-in pause for this; installs from a lockfile do not, because they need only R2.
 4. Keep D1 as it was for a while. Going back means stopping writes and copying the newer rows back, so decide within the first hours.
 
