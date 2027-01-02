@@ -58,7 +58,8 @@ test("the deploy's command reads the downloads and fails when they differ", (t) 
 test("broken YAML is found", () => {
   assert.deepEqual(problemsIn("on: push\njobs:\n  a:\n    runs-on: x\n---\nb: 1\n"), []);
   assert.deepEqual(problemsIn(""), []);
-  for (const broken of ["a: [1, 2", "a: 1\n  b: 2\n", "a: 'x\n", "a:\n\t- 1\n", "a: 1\na: 2\n", "a: 1\n---\nb: [\n"]) {
+  assert.deepEqual(problemsIn("a: &x 1\nb: *x\nc: !!str 1\n"), []);
+  for (const broken of ["a: [1, 2", "a: 1\n  b: 2\n", "a: 'x\n", "a:\n\t- 1\n", "a: 1\na: 2\n", "a: 1\n---\nb: [\n", "a: *nothing\n", "a: !unknown 1\n"]) {
     assert.notEqual(problemsIn(broken).length, 0, JSON.stringify(broken));
   }
 });

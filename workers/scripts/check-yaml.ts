@@ -14,8 +14,18 @@ const FOLDER = ".github/workflows";
 
 /** What is wrong with this text, one line for each problem. */
 export const problemsIn = (text: string): string[] => {
-  const documents = parseAllDocuments(text);
-  return [...documents].flatMap(({ errors }) => errors.map(({ message }) => message));
+  return [...parseAllDocuments(text)].flatMap((document) => {
+    // An unknown tag is only a warning.
+    const found = [...document.errors, ...document.warnings].map(({ message }) => message);
+    if (found.length > 0) return found;
+    try {
+      // An alias of nothing is found only when the values are read.
+      document.toJS();
+      return [];
+    } catch (error) {
+      return [error instanceof Error ? error.message : String(error)];
+    }
+  });
 };
 
 if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
