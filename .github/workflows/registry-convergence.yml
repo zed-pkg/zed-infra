@@ -1,0 +1,79 @@
+name: Registry migration checks
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'workers/registry-db/**'
+      - 'database/edge-projection.sql'
+      - 'neon/registry-shadow/migrations/**'
+      - '.github/workflows/registry-convergence.yml'
+      - '.github/workflows/deploy-cloudflare-workers.yml'
+  schedule:
+    - cron: '43 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: declarative-migrations/declarative-postgres-migrate.rs
+          ref: 2e619f55428fa8a11998d40a60ca3e40aaca273b
+          path: _dpm
+          persist-credentials: false
+      - name: Build the pinned, locked Rust migration binaries
+        working-directory: _dpm
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin dpm --bin dpm-state
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - name: Compare the deployed D1 catalog on the default branch
+        if: github.workflow == 'Registry migration checks' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ vars.ZPKG_REGISTRY_D1_ID }}
+          D1_READ_TOKEN: ${{ secrets.ZPKG_REGISTRY_D1_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z $D1_DATABASE_ID && -z $D1_READ_TOKEN ]]; then
+            echo '::notice::Hosted D1 drift check is not configured. Only local rehearsal is configured.'
+            echo 'Hosted D1 drift **NOT EXECUTED**. Configure the read-only identity.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bash workers/registry-db/convergence/check-d1.sh
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: "24.19.0"
+      - name: Compare the locked Wrangler local D1 runtime with the Rust replay
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --prefix workers
+          bash workers/registry-db/convergence/wrangler-local.sh
+      - name: Build and check the Zed public projection adapter
+        working-directory: workers/registry-db/convergence
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo build --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - name: Rehearse D1 history and compare the PostgreSQL projection
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGPORT=55473
+          pgdata=$(mktemp -d)
+          initdb --auth=trust -U postgres --no-locale -E UTF8 -D "$pgdata"
+          pg_ctl -D "$pgdata" -o "-k '' -h 127.0.0.1 -p $PGPORT" -l "$pgdata/log" start
+          trap 'pg_ctl -D "$pgdata" -m fast stop' EXIT
+          bash workers/registry-db/convergence/pilot.sh
+          bash workers/registry-db/convergence/test-public.sh

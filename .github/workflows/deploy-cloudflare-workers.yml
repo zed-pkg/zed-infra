@@ -38,8 +38,12 @@ jobs:
       - name: Prove edge contracts before deployment
         run: npm test --prefix workers
 
+  registry-migrations:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/registry-convergence.yml
+
   deploy:
-    needs: test
+    needs: [test, registry-migrations]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20

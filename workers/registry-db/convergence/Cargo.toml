@@ -1,0 +1,15 @@
+[package]
+name = "zed-shadow"
+version = "0.1.0"
+publish = false
+edition = "2021"
+rust-version = "1.94"
+
+[dependencies]
+anyhow = "1"
+futures-util = "0.3"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "sqlite"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[profile.dev]
+debug = 0

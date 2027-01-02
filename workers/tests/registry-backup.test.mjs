@@ -68,7 +68,12 @@ before(async () => {
   );
   await run("INSERT INTO org_codes VALUES ('code-hash', 'acme', 'u1', 1, 2, NULL, NULL)");
   const insert = db.prepare("INSERT INTO versions VALUES ('acme', 'net.http', ?, 'aa', 3, 'org-1', 'proven', 77, 'u1', 't1', 5, 0, NULL)");
-  await db.batch(Array.from({ length: VERSIONS }, (_, patch) => insert.bind(`1.0.${patch}`)));
+  // Keep the multi-page fixture while bounding each D1 request as in the restore below.
+  for (let start = 0; start < VERSIONS; start += 200) {
+    const length = Math.min(200, VERSIONS - start);
+    await db.batch(Array.from({ length }, (_, index) => insert.bind(`1.0.${start + index}`)));
+  }
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM versions").first()).n, VERSIONS);
 });
 
 after(() => mf?.dispose());
