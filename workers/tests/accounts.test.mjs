@@ -372,9 +372,10 @@ async function tokenFor(cookie, fields = {}) {
 const prove = (where, value, slug, providers = ["github", "dns"]) =>
   db
     .prepare(
-      `INSERT OR REPLACE INTO account_proofs (user_id, provider, subject, account, expires_at)
+      `INSERT INTO account_proofs (user_id, provider, subject, account, expires_at)
        SELECT u.id, p.value, iif(p.value = 'dns', ?2 || '.org', 'for-' || ?2), ?2, unixepoch() + 60
-       FROM users u, json_each(?3) p WHERE u.id = (${where})`,
+       FROM users u, json_each(?3) p WHERE u.id = (${where})
+       ON CONFLICT (user_id, provider, subject) DO UPDATE SET account = excluded.account, expires_at = excluded.expires_at`,
     )
     .bind(value, slug.replaceAll("_", "-"), JSON.stringify(providers))
     .run();
@@ -691,10 +692,10 @@ test("an org with another registry's name can neither publish nor be listed", as
   assert.equal((await publish(token, "early-org", "net.lookalike")).status, 201);
   assert.equal((await search()).items.length, 1);
   await db.batch([
-    db.prepare("PRAGMA defer_foreign_keys = on"),
-    ...["packages", "versions"].map((table) =>
-      db.prepare(`UPDATE ${table} SET org = 'terraform' WHERE org = 'early-org'`),
-    ),
+    db.prepare(`INSERT INTO packages (org, name, collision_key, description, created_at, updated_at)
+      SELECT 'terraform', name, collision_key, description, created_at, updated_at FROM packages WHERE org = 'early-org'`),
+    db.prepare("UPDATE versions SET org = 'terraform' WHERE org = 'early-org'"),
+    db.prepare("DELETE FROM packages WHERE org = 'early-org'"),
   ]);
   assert.deepEqual((await search()).items, []);
   assert.ok(!(await changes()).includes("terraform"));
@@ -1433,7 +1434,7 @@ test("wrong codes in a row make everybody wait longer each time, and a recovery 
     const { retry_at: until } = await appOf("guessed");
     assert.ok(Math.abs(until - Date.now() / 1000 - seconds) < 5, `${tries}: ${until}`);
   }
-  await db.prepare("INSERT OR IGNORE INTO recovery_codes VALUES (?, ?)")
+  await db.prepare("INSERT INTO recovery_codes VALUES (?, ?) ON CONFLICT DO NOTHING")
     .bind(await userIdOf("guessed"), createHash("sha256").update("abcdefghijklmnop").digest("hex")).run();
   const saved = await enters(signup, " ABCD-efgh-ijkl-mnop ");
   assert.ok(saved.cookie);

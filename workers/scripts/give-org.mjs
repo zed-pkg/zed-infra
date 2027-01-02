@@ -65,7 +65,7 @@ export function gift({ org, githubId, actor, id, now }) {
   return [
     {
       sql: `INSERT INTO orgs (slug, collision_key, created_at, id)
-            SELECT ?1, ?3, ?4, ?5 WHERE EXISTS (${person})
+            SELECT ?1, ?3, CAST(?4 AS INTEGER), ?5 WHERE EXISTS (${person})
             ON CONFLICT DO NOTHING`,
       params: [org, githubId, collisionKey(org), String(now), id],
     },
@@ -75,7 +75,7 @@ export function gift({ org, githubId, actor, id, now }) {
     },
     {
       sql: `INSERT INTO audit_log (at, actor, action, org, subject)
-            SELECT ?3, ?4, 'org.give', o.slug, p.id FROM orgs o, (${person}) p
+            SELECT CAST(?3 AS INTEGER), ?4, 'org.give', o.slug, p.id FROM orgs o, (${person}) p
             WHERE o.slug = ?1 AND ${free}`,
       params: [org, githubId, String(now), `operator:${actor}`],
     },

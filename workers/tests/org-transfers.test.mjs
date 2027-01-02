@@ -38,7 +38,7 @@ const publishOne = (name) =>
 /** As if github.com/<name> and the domain <name>.org now belong to this person. */
 const prove = async (person, name, now) => {
   await proveDomain(person, name, now);
-  await run("INSERT OR REPLACE INTO account_proofs VALUES (?, 'github', ?, ?, ?)", person, `new-${name}`, name, now + 60);
+  await run("INSERT INTO account_proofs VALUES (?, 'github', ?, ?, ?) ON CONFLICT (user_id, provider, subject) DO UPDATE SET account = excluded.account, expires_at = excluded.expires_at", person, `new-${name}`, name, now + 60);
 };
 const proveDomain = (person, name, now) => saveDomainProof(db, person, { domain: `${name}.org`, name }, now);
 

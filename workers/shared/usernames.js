@@ -91,7 +91,7 @@ export async function setUsername(db, userId, username, now = unixNow()) {
     db
       .prepare(
         `INSERT INTO usernames (collision_key, username, user_id, since) SELECT ?2, username, id, ?3 FROM users WHERE id = ?1 AND username = ?4
-         ON CONFLICT (collision_key) DO UPDATE SET username = excluded.username WHERE user_id = excluded.user_id`,
+         ON CONFLICT (collision_key) DO UPDATE SET username = excluded.username WHERE usernames.user_id = excluded.user_id`,
       )
       .bind(userId, key, now, username),
   ]);

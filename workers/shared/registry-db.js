@@ -333,7 +333,7 @@ async function holdEmails(db, person, now, joining = null) {
          present AS (SELECT i.user_id, e.email, NULL AS hash FROM identities i JOIN identity_emails e ON e.provider = i.provider AND e.subject = i.subject
              WHERE i.user_id IN (SELECT user_id FROM touched)
            UNION SELECT user_id, NULL, email_sha256 FROM identities WHERE email_sha256 IS NOT NULL AND user_id IN (SELECT user_id FROM touched))
-       INSERT INTO held_emails (user_id, email, since) SELECT t.user_id, m.value ->> 'email', ?5 FROM touched t JOIN json_each(?3) m
+       INSERT INTO held_emails (user_id, email, since) SELECT t.user_id, m.value ->> 'email', ?5 FROM touched t CROSS JOIN json_each(?3) m
        WHERE EXISTS (SELECT 1 FROM present p WHERE p.user_id = t.user_id)
          AND NOT EXISTS (SELECT 1 FROM present p WHERE p.user_id = t.user_id AND (p.email = m.value ->> 'email' OR p.hash = m.value ->> 'hash'))
        ON CONFLICT DO NOTHING`,
@@ -381,7 +381,7 @@ async function refresh(db, userId, person, now) {
       db
         .prepare(
           `INSERT INTO account_proofs (user_id, provider, subject, account, expires_at) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT DO UPDATE SET account = excluded.account, expires_at = excluded.expires_at`,
+           ON CONFLICT (user_id, provider, subject) DO UPDATE SET account = excluded.account, expires_at = excluded.expires_at`,
         )
         .bind(userId, provider, subject, account.toLowerCase(), now + PROOF_SECONDS),
     ]),
@@ -407,7 +407,7 @@ const keepEmails = (db, person) => [
   db.prepare("DELETE FROM identity_emails WHERE provider = ? AND subject = ?").bind(person.provider, person.subject),
   db
     .prepare(
-      `INSERT INTO identity_emails (provider, subject, email, is_main) SELECT ?1, ?2, value, value IS ?4 FROM json_each(?3)
+      `INSERT INTO identity_emails (provider, subject, email, is_main) SELECT ?1, ?2, value, CASE WHEN value IS ?4 THEN 1 ELSE 0 END FROM json_each(?3)
        WHERE EXISTS (SELECT 1 FROM identities WHERE provider = ?1 AND subject = ?2)`,
     )
     .bind(person.provider, person.subject, JSON.stringify(verifiedEmails(person)), person.email && person.emailVerified ? plain(person.email) : null),
@@ -429,7 +429,7 @@ export async function identitiesOf(db, userId) {
     )
     .bind(userId)
     .all();
-  return results.map(({ emails, ...row }) => ({ ...row, emails: JSON.parse(emails) }));
+  return results.map(({ emails, ...row }) => ({ ...row, emails: JSON.parse(emails ?? "[]") }));
 }
 
 /**
@@ -443,7 +443,7 @@ export async function describeAccounts(db, accounts, person) {
   const hashed = await Promise.all(mine.map(async (email) => ({ email, hash: await sha256Text(email) })));
   const { results } = await db
     .prepare(
-      `SELECT DISTINCT i.user_id, m.value ->> 'email' AS email FROM identities i JOIN json_each(?1) m
+      `SELECT DISTINCT i.user_id, m.value ->> 'email' AS email FROM identities i CROSS JOIN json_each(?1) m
        WHERE i.user_id IN (SELECT value FROM json_each(?2)) AND (i.email_sha256 = m.value ->> 'hash'
          OR EXISTS (SELECT 1 FROM identity_emails e WHERE e.provider = i.provider AND e.subject = i.subject AND e.email = m.value ->> 'email')
            AND NOT EXISTS (SELECT 1 FROM held_emails h WHERE h.user_id = i.user_id AND h.email = m.value ->> 'email'))`,
@@ -585,8 +585,9 @@ export async function saveProofs(db, userId, provider, accounts, now = unixNow()
     // One statement for all of them: D1 limits how many a request may run.
     db
       .prepare(
-        `INSERT OR REPLACE INTO account_proofs (user_id, provider, subject, account, expires_at)
-         SELECT ?1, ?2, value ->> 'id', value ->> 'account', ?4 FROM json_each(?3)`,
+        `INSERT INTO account_proofs (user_id, provider, subject, account, expires_at)
+         SELECT ?1, ?2, value ->> 'id', value ->> 'account', ?4 FROM json_each(?3) WHERE true
+         ON CONFLICT (user_id, provider, subject) DO UPDATE SET account = excluded.account, expires_at = excluded.expires_at`,
       )
       .bind(userId, provider, owned, now + PROOF_SECONDS),
   ]);
@@ -600,8 +601,9 @@ export async function saveProofs(db, userId, provider, accounts, now = unixNow()
 export async function saveDomainProof(db, userId, { domain, name }, now = unixNow()) {
   await db
     .prepare(
-      `INSERT OR REPLACE INTO account_proofs (user_id, provider, subject, account, expires_at)
-       VALUES (?1, 'dns', ?2, ?3, ?5), (?1, 'domain', ?2, ?4, ?5)`,
+      `INSERT INTO account_proofs (user_id, provider, subject, account, expires_at)
+       VALUES (?1, 'dns', ?2, ?3, ?5), (?1, 'domain', ?2, ?4, ?5)
+       ON CONFLICT (user_id, provider, subject) DO UPDATE SET account = excluded.account, expires_at = excluded.expires_at`,
     )
     .bind(userId, domain, name, reversed(domain), now + PROOF_SECONDS)
     .run();

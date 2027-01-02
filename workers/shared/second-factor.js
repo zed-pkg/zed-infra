@@ -19,6 +19,9 @@ const STEPS_APART = [0, -1, 1];
 /** From this many codes in a row without a right one, each has to wait twice as long as the one before. */
 export const FREE_TRIES = 5;
 const MAX_WAIT_SECONDS = 86400;
+/** SQL: a minute, and twice as long after each further try. */
+const WAITS = Array.from({ length: Math.ceil(Math.log2(MAX_WAIT_SECONDS / 60)) }, (_, n) =>
+  `WHEN tries + 1 = ${FREE_TRIES + n} THEN ?2 + ${60 * 2 ** n}`).join(" ");
 export const RECOVERY_CODES = 10;
 
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
@@ -157,7 +160,7 @@ export async function replaceAuthenticator(db, userId, { secret, step, session }
 }
 
 export async function newRecoveryCodes(db, userId, now = unixNow()) {
-  const { codes, statements } = await recoveryCodes(db, userId, "?3", 1);
+  const { codes, statements } = await recoveryCodes(db, userId, "?3 = 1", 1);
   await db.batch([
     ...statements,
     db.prepare("INSERT INTO audit_log (at, actor, action, org, subject) VALUES (?1, ?2, 'user.recovery.new', NULL, ?2)").bind(now, userId),
@@ -187,8 +190,7 @@ export async function checkCode(db, key, userId, typed, now = unixNow()) {
   const counted = await db
     .prepare(
       `UPDATE authenticators SET tries = tries + 1,
-         retry_at = CASE WHEN tries + 1 < ${FREE_TRIES} THEN 0
-           ELSE ?2 + min(${MAX_WAIT_SECONDS}, 60 << min(tries + 1 - ${FREE_TRIES}, 20)) END
+         retry_at = CASE WHEN tries + 1 < ${FREE_TRIES} THEN 0 ${WAITS} ELSE ?2 + ${MAX_WAIT_SECONDS} END
        WHERE user_id = ?1 AND retry_at <= ?2 RETURNING secret`,
     )
     .bind(userId, now)
