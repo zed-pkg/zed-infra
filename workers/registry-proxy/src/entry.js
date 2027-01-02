@@ -1,3 +1,5 @@
+import { meter } from "../../shared/download.js";
+export { DownloadBudget } from "./budget.js";
 import registryWorker from "./index.js";
 import {
   handleNativeGateway,
@@ -26,7 +28,8 @@ export default {
     const url = new URL(request.url);
     let response;
 
-    if (parseNativeGatewayPath(url.pathname)) {
+    const native = parseNativeGatewayPath(url.pathname);
+    if (native) {
       response = ["GET", "HEAD"].includes(request.method) && (await overInstallLimit(request, env))
         ? tooManyRequests()
         : await handleNativeGateway(request, env);
@@ -36,6 +39,9 @@ export default {
       response = await registryWorker.fetch(request, env, context);
     }
 
+    if (url.pathname.startsWith("/v1/artifacts/") || native) {
+      response = await meter(request, env, response);
+    }
     const headers = new Headers(response.headers);
     headers.set("x-zed-edge", "registry");
 

@@ -61,3 +61,8 @@ bucket_name = "zed-pkg-artifacts-dev"
 REGISTRY_URL = "http://localhost:8080"
 FALLBACK_TIMEOUT_MS = "5000"
 MIRRORS = "[]"
+
+[[durable_objects.bindings]]
+name = "DOWNLOADS"
+class_name = "DownloadBudget"
+script_name = "zpkg-registry-proxy"

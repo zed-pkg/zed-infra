@@ -1,3 +1,4 @@
+import { meter } from "../../shared/download.js";
 import {
   githubFallbackUrlsForCdn,
   originIsUnavailable,
@@ -76,14 +77,14 @@ export default {
     }
     if (ARTIFACT_KEY.test(parsed.key) || metadata) {
       const object = await getR2(env, parsed.key, request);
-      if (object) return object;
+      if (object) return metadata ? object : meter(request, env, object);
     }
 
     const native = await getNativePublic(parsed, request, env);
-    if (native) return native;
+    if (native) return meter(request, env, native);
 
     const github = await getGithubPublic(parsed, request, env);
-    if (github) return github;
+    if (github) return meter(request, env, github);
 
     return problem(404, "not_found", "no independently public artifact source was found");
   },

@@ -94,3 +94,33 @@ redact_query_string = true
 [[routes]]
 pattern = "auth.zpkg.net"
 custom_domain = true
+
+[[ratelimits]]
+name = "PAGE_LIMIT"
+namespace_id = "7312"
+simple = { limit = 240, period = 60 }
+
+[[ratelimits]]
+name = "LOGIN_LIMIT"
+namespace_id = "7306"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "SIGNUP_LIMIT"
+namespace_id = "7307"
+simple = { limit = 6, period = 60 }
+
+[[ratelimits]]
+name = "VERIFY_LIMIT"
+namespace_id = "7308"
+simple = { limit = 12, period = 60 }
+
+[[ratelimits]]
+name = "MAIL_LIMIT"
+namespace_id = "7309"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "SENSITIVE_LIMIT"
+namespace_id = "7310"
+simple = { limit = 12, period = 60 }

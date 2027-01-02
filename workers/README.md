@@ -204,3 +204,50 @@ the handshake, and successful 101 responses keep the original runtime socket.
 The repository-owned [fmctl model and replay gate](../formal/README.md) verifies
 the corresponding finite protocol boundary with positive witnesses and
 negative controls. Model/fixture evidence is not proof of a live deployment.
+
+## Request and download limits
+
+The accounts Worker checks the connecting IPv4 or IPv6 /64 before routing or
+session I/O. It allows 240 page requests/minute including unknown routes.
+OAuth starts, callbacks and account selection share 30/minute. Signup posts
+get 6/minute, verification 12, code delivery 5 and sensitive actions (including
+token creation) 12. Signed-in actions also have a user counter. Signup and
+second-factor attempts carry a separate hashed provider or account counter.
+The app's publish POST is outside these checks. This covers app.zpkg.net and
+auth.zpkg.net, not static marketing pages served outside these Workers.
+
+MCP allows 240 requests/minute per network before looking up any token, plus
+the existing 60/minute per authorized account. The internal AI search budget
+is independent. Minute counters are approximate per Cloudflare location.
+Refusals return 429 with Retry-After. Counter exceptions give 503 on the new
+website and MCP gates. The IP source is Cloudflare's CF-Connecting-IP only.
+VPN use alone has no penalty.
+
+Registry artifact, native gateway and direct CDN GETs reserve successful
+200/206 responses before streaming. Registry-to-CDN requests omit the client
+address and the outer registry counts them. HEAD and 304 do not spend bytes.
+Native gateway responses include protocol metadata. Missing length reserves
+110 MiB. This is an estimate, not a billing ledger. Cancellations, retries
+and a later installation refusal do not refund prior reservations.
+
+| Shared counter | GETs per UTC hour | GiB per UTC day |
+| --- | ---: | ---: |
+| Anonymous traffic per IP or /64 | 1,500 | 6 |
+| Verified CLI key | 2,000 | 10 |
+| All traffic per IP or /64 | 30,000 | 50 |
+
+Each row is checked atomically in its own SQLite Durable Object. Deploy
+registry-proxy before cdn-proxy for the class migration. Idle records expire
+by alarm. Keep the existing 3,000/minute INSTALL_LIMIT on both services.
+If durable metering fails, installs continue under the minute limit. Monitor
+'download budget unavailable', 429 rates, latency and Durable Object costs.
+To disable durable metering remove both DOWNLOADS bindings, retaining the
+class and migration. Validate shared CI and office traffic before rollout.
+
+The opt-in X-Zpkg-Install header contains v1.timestamp.publickey.signature
+with Unix seconds and lowercase hex. Ed25519 signs the newline-separated
+domain zpkg-download-v1, timestamp, method, origin and path with query.
+A valid signature within 90 seconds identifies a pseudonym across networks.
+A replay spends quota again. A client can reset a key, so this proof never
+authorizes access, bypasses the network ceiling or identifies a person.
+Missing or invalid proofs use the anonymous tier. No VPN lookup is required.
