@@ -18,6 +18,7 @@
  * way in is a passkey (passkeys.js).
  */
 
+import { identityGate } from "../../shared/traffic.js";
 import {
   accountFor,
   accountLimit,
@@ -107,6 +108,8 @@ async function newAccount(env, { person }, { typed, error } = {}) {
 export async function createAccount({ request, env, form }) {
   const kept = await keptSignup(request, env);
   if (!kept) return expired();
+  const blocked = await identityGate(env.SIGNUP_LIMIT, kept.person);
+  if (blocked) return blocked;
   const { accounts, error } = await findPerson(env.DB, kept.person);
   if (error) return refuse({ error }, kept.person);
   // They got an account in the meantime.

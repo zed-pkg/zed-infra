@@ -15,6 +15,7 @@
  */
 
 import { checkEmailCodes, mainEmail, openPurpose, useEmailCodes } from "../../shared/account-emails.js";
+import { identityGate } from "../../shared/traffic.js";
 import {
   accountLimit,
   accountsFor,
@@ -151,6 +152,8 @@ export async function verify({ request, env }) {
 export async function verified({ request, env, form }) {
   const { answer, kept, account, app } = await progress(request, env);
   if (answer) return answer;
+  const blocked = await identityGate(env.VERIFY_LIMIT, kept.person, account);
+  if (blocked) return blocked;
   if (inboxIsNext(env, kept, account, app)) return redirect("/verify/email");
   const code = form?.get("code");
   if (app) {

@@ -1,6 +1,7 @@
 /** The mark of zpkg.net: the same shapes and colours as `public/favicon.svg` in zed-pkg.github.io. */
 
-const SHAPES =
+/** In a box of 128 by 128. */
+export const SHAPES =
   '<rect width="128" height="128" rx="28" fill="#0A0A0B"/><path d="M28 30h72v16L44 82H28L84 46H28z" fill="#FF7A1A"/><path d="M28 82h72v16H28z" fill="#8FD3F4"/>';
 
 const SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">${SHAPES}</svg>`;
