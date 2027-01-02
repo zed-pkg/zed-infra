@@ -8,7 +8,7 @@ export async function saveScan(db, { org, name, version }, { level, findings, co
     .prepare(
       `INSERT INTO version_scans (org, name, version, rules, level, findings, complete, scanned_at)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-       ON CONFLICT DO UPDATE SET rules = ?4, level = ?5, findings = ?6, complete = ?7, scanned_at = ?8, tries = 0, retry_at = NULL`,
+       ON CONFLICT (org, name, version) DO UPDATE SET rules = ?4, level = ?5, findings = ?6, complete = ?7, scanned_at = ?8, tries = 0, retry_at = NULL`,
     )
     .bind(org, name, version, SCAN_RULES, level, JSON.stringify(findings), complete ? 1 : 0, now)
     .run();

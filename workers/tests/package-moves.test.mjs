@@ -180,7 +180,7 @@ test("a due move is checked again, and is void when something changed", async ()
     "the name was taken": () => addPackage(b, "net.ht-tp"),
   };
   for (const [what, change] of Object.entries(changes)) {
-    await run("INSERT OR IGNORE INTO org_members VALUES (?, ?, 'owner'), (?, ?, 'owner')", a, ana, b, bo);
+    await run("INSERT INTO org_members VALUES (?, ?, 'owner'), (?, ?, 'owner') ON CONFLICT DO NOTHING", a, ana, b, bo);
     await run("DELETE FROM package_moves WHERE started_by = ?", ana);
     await run("UPDATE packages SET name = 'net.ht_tp', collision_key = 'net.ht-tp' WHERE org = ? AND name = 'net.zz'", a);
     if (!(await first("SELECT 1 FROM packages WHERE org = ? AND name = 'net.ht_tp'", a))) await publish(a, "net.ht_tp");

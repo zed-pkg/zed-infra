@@ -40,7 +40,7 @@ async function addOne(env, row, now) {
     await env.VECTORS.upsert([{ id: await vectorId(org, name), values, metadata: { org, name } }]);
     await env.DB.prepare(
       `INSERT INTO package_vectors (org, name, version, model) VALUES (?1, ?2, ?3, ?4)
-       ON CONFLICT DO UPDATE SET version = ?3, model = ?4, tries = 0, retry_at = NULL`,
+       ON CONFLICT (org, name) DO UPDATE SET version = ?3, model = ?4, tries = 0, retry_at = NULL`,
     )
       .bind(org, name, version, MODEL)
       .run();
@@ -50,7 +50,7 @@ async function addOne(env, row, now) {
     const wait = Math.min(LAST_RETRY, FIRST_RETRY * 2 ** Math.min(row.tries, 10));
     await env.DB.prepare(
       `INSERT INTO package_vectors (org, name, tries, retry_at) VALUES (?1, ?2, 1, ?3)
-       ON CONFLICT DO UPDATE SET tries = tries + 1, retry_at = ?3`,
+       ON CONFLICT (org, name) DO UPDATE SET tries = package_vectors.tries + 1, retry_at = ?3`,
     )
       .bind(org, name, now + wait)
       .run();

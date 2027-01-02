@@ -127,7 +127,7 @@ async function publish(org, name, version, description, text, { at = 100, readme
   files.set(`/artifacts/${hash}.tar.gz`, bytes);
   await env.DB.prepare(
     `INSERT INTO packages (org, name, collision_key, description, repo_url, created_at, updated_at) VALUES (?1, ?2, ?2, ?3, 'https://github.com/x/y', 1, 1)
-     ON CONFLICT DO UPDATE SET description = ?3`,
+     ON CONFLICT (org, name) DO UPDATE SET description = ?3`,
   ).bind(org, name, description).run();
   await env.DB.prepare(
     "INSERT INTO versions (org, name, version, sha256, size, org_id, repo_check, received_at) VALUES (?, ?, ?, ?, ?, 'o1', 'proven', ?)",

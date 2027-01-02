@@ -8,7 +8,7 @@
   "scripts": {
     "test": "npm run test:unit && npm run test:types && npm run test:runtime",
     "test:unit": "node --test shared/*.test.js api-proxy/src/*.test.js registry-proxy/src/*.test.js cdn-proxy/src/*.test.js org-proxy/src/*.test.js scripts/cf-lease.test.js scripts/sync-worker-secrets.test.js scripts/copy-to-github-releases.test.js scripts/inline-checks.test.ts",
-    "test:types": "tsc --allowJs --noEmit --strict --target es2022 --module nodenext shared/origin-transition.js && tsc --noEmit --strict --target es2024 --module nodenext --types node --allowImportingTsExtensions --erasableSyntaxOnly scripts/*.ts ../scripts/*.mts",
+    "test:types": "tsc --allowJs --noEmit --strict --target es2022 --module nodenext shared/origin-transition.js && tsc --noEmit --strict --target es2024 --module nodenext --types node --allowImportingTsExtensions --erasableSyntaxOnly scripts/*.ts shared/*.ts tests/*.ts ../scripts/*.mts",
     "test:runtime": "node tests/run-runtime-tests.mjs"
   },
   "devDependencies": {
@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",
+    "pg": "8.23.0",
     "smol-toml": "1.9.1",
     "uqr": "0.1.3",
     "wrangler": "4.129.1",

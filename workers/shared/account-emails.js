@@ -103,7 +103,7 @@ export async function checkEmailCodes(db, userId, purpose, typed, now = unixNow(
 /** True once for the same codes. The rows stay, because they count as messages. */
 export async function useEmailCodes(db, checked) {
   const used = await db
-    .prepare("UPDATE email_codes SET tries = ?2 WHERE tries < ?2 AND seq IN (SELECT value FROM json_each(?1))")
+    .prepare("UPDATE email_codes SET tries = ?2 WHERE tries < ?2 AND seq IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))")
     .bind(JSON.stringify(checked), EMAIL_CODE_TRIES + 1)
     .run();
   return used.meta.changes === checked.length;

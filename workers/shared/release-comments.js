@@ -50,8 +50,8 @@ export async function latestReleases(db, before = null) {
       `SELECT v.rowid AS seq, v.org, v.name, v.version, v.received_at, p.description,
          iif(${commentsOn("v.org")}, (SELECT count(*) FROM release_comments c
            WHERE c.org = v.org AND c.name = v.name AND c.version = v.version AND c.removed_at IS NULL), NULL) AS comments
-       FROM versions v CROSS JOIN packages p ON p.org = v.org AND p.name = v.name
-       WHERE (?1 IS NULL OR v.rowid < ?1) AND ${INSTALLABLE} AND ${packagesFindable("v.org")} ORDER BY v.rowid DESC LIMIT ?2`,
+       FROM versions v CROSS JOIN packages p
+       WHERE p.org = v.org AND p.name = v.name AND (?1 IS NULL OR v.rowid < ?1) AND ${INSTALLABLE} AND ${packagesFindable("v.org")} ORDER BY v.rowid DESC LIMIT ?2`,
     )
     .bind(before, RELEASES_PER_PAGE + 1)
     .all();

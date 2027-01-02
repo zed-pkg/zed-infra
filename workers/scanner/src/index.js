@@ -38,7 +38,7 @@ async function scanOne(env, { tries, sha256, ...route }, now) {
     const wait = Math.min(LAST_RETRY, FIRST_RETRY * 2 ** Math.min(tries, 10));
     await env.DB.prepare(
       `INSERT INTO version_scans (org, name, version, tries, retry_at) VALUES (?1, ?2, ?3, 1, ?4)
-       ON CONFLICT DO UPDATE SET tries = tries + 1, retry_at = ?4`,
+       ON CONFLICT (org, name, version) DO UPDATE SET tries = version_scans.tries + 1, retry_at = ?4`,
     )
       .bind(org, name, version, now + wait)
       .run();
