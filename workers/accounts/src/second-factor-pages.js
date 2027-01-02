@@ -65,7 +65,7 @@ export function inboxPage(account, { service, email, sent, message, status = 200
        autocomplete="off" pattern="[0-9]{3} ?[0-9]{3}" maxlength="7" title="Six digits"></label><button>Continue</button></form>
      ${send("Send a new code")}`
        : send("Send me a code")}
-     <p>You cannot read that inbox? <a href="/login">Sign in the way you did before</a>. <a href="/choose">Or choose another account</a>.</p>`,
+     <p>You cannot read that inbox? <a href="/login">Sign in the way you did before</a>. Then you can change the address under "Account". <a href="/choose">Or choose another account</a>.</p>`,
     { status },
   );
 }

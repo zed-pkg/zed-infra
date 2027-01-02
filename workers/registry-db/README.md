@@ -53,6 +53,7 @@ The inbox of the primary address decides who can reach an account, so that nobod
 | Add a service, also when the account has its address already | yes | no, the service has verified it |
 | Add an address that waits (below) | yes | no, the service has verified it |
 | Choose another primary address | yes | yes |
+| Choose another one without the inbox of the present one | no, but 7 days of waiting | yes, twice |
 | Sign in with a service that never opened the account and finds it by an address ("Second step" below) | yes | no |
 
 - **Addresses that wait:** a service can have more addresses than the account, for example a GitHub account with the work address and a private one. The others go to `held_emails`. There they open nothing, count for no limit and cannot become the primary one, until the person adds them under "Account". A new account has all addresses of its first service at once, and so does an account that had none.
@@ -60,7 +61,9 @@ The inbox of the primary address decides who can reach an account, so that nobod
 - **Without mail:** messages need `DOMAIN_MAIL_FROM` ("Domain codes" below). Until it is set, the app or the passkey is all that a change takes, and an address that no service has verified cannot be added.
 - An address that a person types becomes a row in `identities` with the provider `email`. It counts like the verified address of a service, but is no way to sign in by itself.
 - `users.primary_email` holds the choice. It stops counting when the account no longer has that address.
-- **Not solved yet:** somebody who has lost the inbox of the primary address cannot change it.
+- **A lost inbox:** somebody who cannot read the inbox of the primary address picks another one under "Account" and waits 7 days (`shared/lost-inbox.js`). The start and the end each take a code from the new inbox, and the app or a passkey. At the start we warn the old address. Its link, which shows a button, stops the wait without signing in, and so does the button that every page of the account shows meanwhile. Another authenticator app or another primary address ends the wait too. Whoever does not finish within 14 days after it starts again.
+  - If the warning cannot be sent, nothing starts, except when Cloudflare holds back mail to that address after it bounced (`E_RECIPIENT_SUPPRESSED`), because that is what a lost inbox looks like.
+  - The warning does not name the new address, because the old inbox may belong to somebody else by now.
 
 ### Usernames
 
