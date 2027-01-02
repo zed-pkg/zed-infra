@@ -3831,12 +3831,13 @@ test("the list follows what people type, and comes back when they clear it", asy
 
   const on = {};
   const listen = (name, run) => { on[name] = run; };
-  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => ((what === "tbody tr" && !address.includes("none")) || (what === "#partial" && address === "/packages?q=down") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
+  const list = (address, has = new Set()) => ({ address, setAttribute: (name) => has.add(name), removeAttribute: (name) => has.delete(name), hasAttribute: (name) => has.has(name), contains: () => false, querySelector: (what) => ((what === "tbody tr" && !address.includes("none")) || (what === "#partial" && address === "/packages?q=down") || (what.startsWith("#more") && address === "/packages?q=long") ? { getAttribute: () => `${address}&after=50` } : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
   const box = { value: "xyz", defaultValue: "xyz", addEventListener: listen };
   const byId = { "search-status": {}, results: list("/packages?q=xyz"), search: { elements: { q: box }, getAttribute: () => "/packages", addEventListener: listen } };
   const asked = [];
   let shown = "/packages?q=xyz";
   let bar;
+  let scroll;
   runInNewContext(script, {
     AbortController, URLSearchParams, addEventListener: listen, clearTimeout,
     setTimeout: (run, ms) => (ms < 1000 ? setTimeout(run, 1) : undefined),
@@ -3844,7 +3845,7 @@ test("the list follows what people type, and comes back when they clear it", asy
     history: { replaceState: (_, __, address) => { bar = address; } },
     fetch: (address) => new Promise((resolve) => asked.push({ address, answer: () => resolve({ ok: true, text: async () => address }) })),
     DOMParser: class { parseFromString(address) { return { getElementById: () => list(address) }; } },
-    IntersectionObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { constructor(run) { scroll = () => run([{ isIntersecting: true }]); } observe() {} disconnect() {} },
   });
   const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
   const type = async (value) => { box.value = value; on.input(); await soon(); };
@@ -3880,6 +3881,18 @@ test("the list follows what people type, and comes back when they clear it", asy
   await type("ab");
   assert.equal(asked.at(-1).address, "/packages?q=ab", "two letters have no meaning yet, so one question");
   assert.equal(asked.length, 10);
+
+  // People scroll on in the old list while a search runs. Its next page must not end up in the new results.
+  const nextAsked = () => asked.some(({ address }) => address === "/packages?q=long&after=50");
+  await type("long");
+  await answer("/packages?q=long");
+  await type("other");
+  scroll();
+  assert.equal(nextAsked(), false);
+  await answer("/packages?q=other");
+  await type("long");
+  scroll();
+  assert.equal(nextAsked(), true, "after the search it goes on");
 
   const again = () => asked.filter(({ address }) => address === "/packages?q=down").length;
   await type("down");

@@ -99,7 +99,8 @@ const TEXT = `(() => {
 
   const more = async () => {
     const link = results.querySelector("#more a"), { signal } = running;
-    if (!link || loading === link) return;
+    // While a search runs, this is still the old list. \`settle\` watches again.
+    if (!link || loading === link || results.hasAttribute("aria-busy")) return;
     loading = link;
     try {
       const next = await load(link.getAttribute("href"), signal);
