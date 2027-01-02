@@ -25,9 +25,9 @@ ATLASSIAN_CLIENT_ID = ""
 BITBUCKET_CLIENT_ID = "X8HyT4G8QJbzmjSwyU9C7LWcnvASJKZg"
 HUGGINGFACE_CLIENT_ID = ""
 
-# Who may make codes for reserved names at /codes: permanent ids, separated by
-# spaces. 2148448 is github.com/the1mills.
-OPERATORS = "github:2148448"
+# Who may make codes for reserved names at /codes: ids of accounts here
+# (users.id), separated by spaces. Empty means nobody. This one is @oresoftware.
+OPERATORS = "b15eba78-0c07-4775-964a-0b3a4dd9ec20"
 
 # Handing an organization to somebody else is off until zed tells people about a
 # new owner. "true" switches on the pages and the schedule below.

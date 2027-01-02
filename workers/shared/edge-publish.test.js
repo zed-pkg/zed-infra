@@ -14,6 +14,7 @@ import {
   r2VersionMetadata,
   secretsMatch,
   sha256Hex,
+  storeVersion,
   validatePublishMeta,
   versionMetadataKey,
 } from "./edge-publish.js";
@@ -359,6 +360,9 @@ test("metadata validation rejects the fields consumers depend on being sane", ()
   assert.equal(validatePublishMeta({ ...base, vcs_tag: "" }, ROUTE).code, "invalid_publish_meta");
   assert.equal(validatePublishMeta({ ...base, format: "exe" }, ROUTE).code, "invalid_publish_meta");
   assert.equal(validatePublishMeta(null, ROUTE).code, "invalid_publish_meta");
+  const described = (length) => ({ ...base, manifest: { package: { ...base.manifest.package, description: "x".repeat(length) } } });
+  assert.equal(validatePublishMeta(described(1000), ROUTE), null);
+  assert.equal(validatePublishMeta(described(1001), ROUTE).code, "description_too_long");
 });
 
 test("the GitHub Packages mirror never decides whether a publish succeeds", async () => {
@@ -668,4 +672,15 @@ test("R2 listing enforces the total object budget before reading documents", asy
     return { truncated: false, objects: Array.from({ length: 10001 }, () => ({ key: "ignored" })) };
   }, async get() { assert.fail("must not read documents from an oversized listing"); } };
   assert.equal(await r2PackageMetadata(enabledEnv({ ARTIFACTS: bucket }), ROUTE), null);
+});
+
+test("a version document that nobody could read again is not stored", async () => {
+  const bytes = archive("large document");
+  const meta = await metaFor(bytes);
+  const ARTIFACTS = fakeBucket();
+  const large = { ...meta, signatures: [{ signature: "x".repeat(1024 * 1024) }] };
+  const { status, body } = await storeVersion({ operator: true }, { ARTIFACTS }, ROUTE, large, bytes);
+  assert.deepEqual([status, body.error], [413, "invalid_publish_meta"]);
+  assert.equal(ARTIFACTS.objects.size, 0);
+  assert.equal((await storeVersion({ operator: true }, { ARTIFACTS }, ROUTE, meta, bytes)).status, 201);
 });

@@ -71,7 +71,7 @@ export const show = limited(async ({ env, user, params }) => {
   const [comments, role, operator] = await Promise.all([
     found.show_comments ? commentsOf(env.DB, org, name, version) : [],
     user ? memberRole(env.DB, user.id, org) : null,
-    user ? isOperator(env.DB, user.id, env.OPERATORS) : false,
+    user ? isOperator(user.id, env.OPERATORS) : false,
   ]);
   const viewer = { canWrite: Boolean(user?.username), userId: user?.id, role, operator };
   const owner = `<code>${escape(orgName(org))}</code>`;
@@ -99,7 +99,7 @@ export async function write({ env, form, user }) {
 }
 
 export async function remove({ env, form, user }) {
-  const operator = await isOperator(env.DB, user.id, env.OPERATORS);
+  const operator = isOperator(user.id, env.OPERATORS);
   const release = await removeComment(env.DB, user.id, String(form?.get("id") ?? ""), { operator });
   return release ? redirect(`${releasePath(release)}#comments`) : problem("Nothing was removed", "It is gone already, or somebody else wrote it.", "/releases", user, 404);
 }
