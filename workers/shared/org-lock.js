@@ -8,10 +8,18 @@
  *
  * The lock only closes that gap. Who may do what is still decided in D1, by
  * the work itself while it holds the lock.
+ *
+ * Work may take as long as it needs, because `withOrgLock` renews the lock
+ * until it is done. A Worker that cannot reach the lock can still lose it
+ * without noticing, so D1 also has the last word on what a publish records.
  */
 
-/** Longer than any work under it. After a crash, the org is free again after this. */
+/** Not a limit for the work. After a crash nobody renews, and the org is free again after this. */
 const LEASE_MS = 30_000;
+/** Two renewals in a row may fail before the lock runs out. */
+const RENEW_MS = 9_000;
+/** How long finished work waits until the lock is given back. */
+const RELEASE_MS = 5_000;
 const TRIES = 10;
 const PAUSE_MS = 400;
 
@@ -56,9 +64,29 @@ export async function withOrgLock(env, org, kind, work) {
     held = await ask("acquire");
   }
   if (!held) return BUSY;
+  // Asking again with the same id makes the lock last longer.
+  let renewing = null;
+  const renew = async () => {
+    try {
+      if (!(await ask("acquire"))) console.error("lost the lock of", org);
+    } catch (error) {
+      console.error("could not renew the lock of", org, error);
+    }
+    renewing = null;
+  };
+  const timer = setInterval(() => { renewing ??= renew(); }, RENEW_MS);
   try {
     return await work();
   } finally {
-    await ask("release").catch((error) => console.error("the lock will run out by itself", error));
+    clearInterval(timer);
+    // Only after a renewal that is on its way, which would take the lock again.
+    const release = (async () => {
+      await renewing;
+      await ask("release");
+    })().catch((error) => console.error("the lock will run out by itself", error));
+    // The work is done, so a lock that does not answer must not hold up its result.
+    let limit;
+    await Promise.race([release, new Promise((resolve) => { limit = setTimeout(resolve, RELEASE_MS); })]);
+    clearTimeout(limit);
   }
 }

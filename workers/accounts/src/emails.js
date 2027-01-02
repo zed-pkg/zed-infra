@@ -312,6 +312,8 @@ export async function stopLost({ env, form, user }) {
     return redirect("/account#emails");
   }
   if (!(await stopWait(env.DB, { secret: key }))) return nothingWaits(user);
+  // The notice was read before the change stopped. This may be somebody else's account, with a wait of its own.
+  if (user) user.lostInbox = await lostInbox(env.DB, user.id);
   return stopPage(
     user,
     "Your primary email stays",
