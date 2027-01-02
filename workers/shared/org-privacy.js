@@ -70,7 +70,7 @@ export function contactEmail() {
 
 /** SQL for the columns that `contactIn` reads, with only what this visitor may see of org `o`. */
 export function publicContact(signedIn) {
-  const open = signedIn ? "1" : "o.contact_signed_in = 0";
+  const open = signedIn ? "1 = 1" : "o.contact_signed_in = 0";
   return `iif(o.show_email = 1 AND ${open}, ${contactEmail()}, NULL) AS contact_email,
     iif(o.show_links = 1 AND ${open}, o.contact_links, '[]') AS contact_links,
     NOT (${open}) AND o.show_email + o.show_links > 0 AS contact_waits`;

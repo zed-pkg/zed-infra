@@ -16,7 +16,7 @@
 `workers/shared/postgres.ts` has the part of D1's interface that the Workers use. So the same statements run on D1 until the move and on PostgreSQL after it. Write SQL that both accept:
 
 - name the columns in `ON CONFLICT (...) DO UPDATE`, and do not use `INSERT OR REPLACE`;
-- write `CROSS JOIN` for a join without `ON`;
+- write `CROSS JOIN` for a join without `ON`, and only then: with it, the condition goes into `WHERE`;
 - put a comparison into a number column with `CASE WHEN ... THEN 1 ELSE 0 END`;
 - compare a number that stands for yes or no: `?4 = 1`, not only `?4`.
 
@@ -37,7 +37,7 @@ dpm verify --source-sql neon/registry/schema.sql --target "$DIRECT_URL" --shadow
 
 Read `plan.sql`, try it on a Neon branch of production, and only then apply it. Use the direct address, without `-pooler`. dpm comments out what would lose data. It does not do these, so they need steps of their own:
 
-- roles and grants: the Workers get a role that can read and write rows but not change the schema;
+- roles and grants. `roles.sql` lets the Workers read and write rows, but not change the schema, the log or the reserved names. Make the role with SQL, as `CREATE ROLE registry_app NOLOGIN PASSWORD '<random>'`, run `roles.sql`, give it a new password with `neon roles reset-password`, and then `ALTER ROLE registry_app LOGIN`. Run `roles.sql` again whenever a table is added;
 - rows, such as the reserved names and any backfill;
 - D1, which keeps Wrangler's migrations.
 
