@@ -11,6 +11,7 @@ import { orgKeys } from "../../shared/org-keys.js";
 import { isPackageCoordinate, orgName, packageName } from "../../shared/package-segment.js";
 import { overBrowseLimit, overReadLimit } from "../../shared/read-limit.js";
 import { contactLinks } from "./contact-pages.js";
+import { logosOf, withLogo } from "./logos.js";
 import { filesHref } from "./package-files.js";
 import { MIN_MEANING_LENGTH, SEARCH_SCRIPT } from "./live-search.js";
 import { PACKAGES_PER_PAGE, publicOrg, publicOrgs, publicPackage, searchPackages } from "../../shared/registry-db.js";
@@ -66,10 +67,11 @@ export const browse = limited(async ({ env, url, user, offset }) => {
   // What is similar comes after all that matches, so an earlier page does not wait for it.
   const near = more ? null : await meaning;
   const similar = (await packagesAt(env.DB, near ?? [])).filter((item) => !shown.has(`${item.org}/${segmentOf(item)}`)).slice(0, Math.min(MAX_SIMILAR, MAX_FOUND - found.length));
+  const logos = await logosOf(env.DB, [...items, ...similar].map((item) => ({ org: item.org, name: segmentOf(item) })));
   const rowOf = ({ org, project, name, description, latest }) => {
     const segment = segmentOf({ project, name });
-    return `<tr><td><a href="${packageHref(org, segment)}"><code>${escape(packageName(org, segment))}</code></a>${note(description)}</td>
-      <td><a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a></td><td><code>${escape(latest)}</code></td></tr>`;
+    return `<tr><td>${withLogo(logos.package(org, segment), `<a href="${packageHref(org, segment)}"><code>${escape(packageName(org, segment))}</code></a>${note(description)}`)}</td>
+      <td>${withLogo(logos.org(org), `<a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a>`)}</td><td><code>${escape(latest)}</code></td></tr>`;
   };
   const list = (rows) => table(["Package", "Organization", "Latest"], rows.map(rowOf));
   return page(
@@ -90,9 +92,10 @@ export const browseOrgs = limited(async ({ env, url, user, offset }) => {
   const after = start + PACKAGES_PER_PAGE;
   const found = query ? await findOrgs(env.DB, query, await meaningOf(env, url, query), MAX_FOUND, Boolean(user)) : null;
   const { items, more } = found ? { items: found.slice(start, after), more: after < found.length } : await publicOrgs(env.DB, start, Boolean(user));
+  const logos = await logosOf(env.DB, items.map(({ slug }) => ({ org: slug })));
   const rows = items.map(
     ({ slug, verified, packages, updated_at: updated, near = [], ...row }) =>
-      `<tr><td><a href="/orgs/${escape(slug)}"><code>${escape(orgName(slug))}</code></a>${verified ? note("Verified name") : ""}${note(near.map((name) => packageName(slug, name)).join(", "))}</td>
+      `<tr><td>${withLogo(logos.org(slug), `<a href="/orgs/${escape(slug)}"><code>${escape(orgName(slug))}</code></a>${verified ? note("Verified name") : ""}${note(near.map((name) => packageName(slug, name)).join(", "))}`)}</td>
       <td>${packages ?? "not shown"}</td><td>${updated === null ? "" : day(updated)}</td><td>${contactLinks(contactIn(row), "<br>")}</td></tr>`,
   );
   return page(
@@ -110,13 +113,14 @@ export const showOrg = limited(async ({ env, user, params, offset }) => {
   const org = await publicOrg(env.DB, params.org, offset, Boolean(user));
   if (!org) return notFound(user);
   const contact = contactLinks(contactIn(org));
+  const logos = await logosOf(env.DB, [{ org: org.slug }, ...(org.packages?.items ?? [])]);
   return page(
     orgName(org.slug),
     `${org.verified ? "<p>This name is verified.</p>" : ""}
      <p>Contact: ${contact || "not shown"}</p>
-     <h2>Packages</h2>${org.packages ? packageList(org.packages, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE) : "<p>This organization does not list its packages.</p>"}
+     <h2>Packages</h2>${org.packages ? packageList(org.packages, logos, `/orgs/${escape(org.slug)}`, offset, PACKAGES_PER_PAGE) : "<p>This organization does not list its packages.</p>"}
      ${keysSection(await orgKeys(env.DB, org.slug))}`,
-    { user, open: true },
+    { user, open: true, logo: logos.org(org.slug, 40) },
   );
 });
 
@@ -127,13 +131,14 @@ export const showPackage = limited(async ({ env, user, params: { org, name } }) 
     (row) => `<tr><td><code>${escape(row.version)}</code> <a href="${filesHref(org, name, row.version)}">Files</a> <a href="${releaseHref(org, name, row.version)}">Comments</a></td><td>${day(row.received_at)}</td><td>${size(row.size)}</td></tr>`,
   );
   const { version } = found.versions[0];
+  const logos = await logosOf(env.DB, [{ org, name }]);
   return page(
     packageName(org, name),
     `${movedNote(found)}${found.description ? `<p>${escape(found.description)}</p>` : ""}${repositoryLink(found.repo_url)}
-     <p>Organization ${found.org_page ? `<a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a>` : `<code>${escape(orgName(org))}</code>`}</p>
+     <p>Organization ${found.org_page ? `${logos.org(org)} <a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a>` : `<code>${escape(orgName(org))}</code>`}</p>
      ${table(["Version", "Published", "Size"], rows)}
      ${scanSection(version, await scanOf(env.DB, { org, name, version }))}`,
-    { user, open: true },
+    { user, open: true, logo: logos.package(org, name, 40) },
   );
 });
 

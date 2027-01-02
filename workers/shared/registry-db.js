@@ -9,6 +9,7 @@
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { contactEmail, hasPage, packagesFindable, publicContact, SEEN } from "./org-privacy.js";
 import { collisionKey, isDomainOrg, isOrg, reversed, splitPackageSegment, usernameKey } from "./package-segment.js";
+import { sourceHosts } from "./source-hosts.js";
 import { chosenScopes, scopesOf } from "./token-scopes.js";
 import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
@@ -840,10 +841,10 @@ export async function recordVersion(db, { org, name, version }, metadata, record
       .bind(...first, received, record.userId ?? "operator"),
     db
       .prepare(
-        `UPDATE packages SET description = ?6, repo_url = ?7, updated_at = ?8
+        `UPDATE packages SET description = ?6, repo_url = ?7, updated_at = ?8, hosts = ?9
          WHERE org = ?1 AND name = ?2 AND NOT ${isRecorded} AND ${inTime}`,
       )
-      .bind(...first, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received),
+      .bind(...first, metadata.package?.description ?? null, metadata.package?.repo_url ?? null, received, sourceHosts(metadata.package?.repo_url, metadata.mirrors).join(" ")),
     db
       .prepare(
         `INSERT INTO versions (org, name, version, sha256, size, org_id, repo_check, repo_id,

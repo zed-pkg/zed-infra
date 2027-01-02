@@ -38,6 +38,10 @@ TRANSFERS_ENABLED = "false"
 # ../registry-db/README.md, and set it in registry-proxy/wrangler.toml too.
 DOMAIN_MAIL_FROM = ""
 
+# The logos of well-known companies, which scripts/brand-logos.mjs fetched.
+[assets]
+directory = "public"
+
 # Completes transfers whose waiting time is over.
 [triggers]
 crons = ["41 * * * *"]
