@@ -14,6 +14,7 @@
  * Anybody can look at published packages and their orgs (public-pages.js).
  */
 
+import { siteGate } from "../../shared/traffic.js";
 import {
   accountOverview,
   createToken,
@@ -80,6 +81,12 @@ const transfersOn = (env) => env.TRANSFERS_ENABLED === "true";
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Publish requests retain their existing authorization and upload policy.
+    const publishing = request.method === "POST" && url.pathname === "/publish";
+    if (!publishing) {
+      const blocked = await siteGate(request, env, url);
+      if (blocked) return blocked;
+    }
     if (url.origin !== env.PUBLIC_URL) return toSite(url, env);
     const route = findRoute(request.method, url.pathname);
     if (!route) return page("Not found", "<p>There is nothing here.</p>", { status: 404 });
@@ -92,6 +99,10 @@ export default {
     }
     try {
       const user = await sessionUser(env.DB, readCookie(request, SESSION_COOKIE));
+      if (user) {
+        const blocked = await siteGate(request, env, url, user);
+        if (blocked) return blocked;
+      }
       if (route.signedIn && !user) return redirect("/");
       if (route.transfers && !transfersOn(env)) return notYours(user);
       if (user) {

@@ -8,6 +8,7 @@
  * addresses does not get a lasting way in.
  */
 
+import { identityGate } from "../../shared/traffic.js";
 import {
   accountLimit,
   accountsFor,
@@ -134,6 +135,8 @@ export async function verify({ request, env }) {
 export async function verified({ request, env, form }) {
   const { answer, kept, account, app } = await progress(request, env);
   if (answer) return answer;
+  const blocked = await identityGate(env.VERIFY_LIMIT, kept.person, account);
+  if (blocked) return blocked;
   const code = form?.get("code");
   if (app) {
     const result = await checkCode(env.DB, env.TOTP_KEY, account.id, code);

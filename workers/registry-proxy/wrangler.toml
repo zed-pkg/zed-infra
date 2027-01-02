@@ -106,3 +106,11 @@ zone_name = "zpkg.net"
 [[routes]]
 pattern = "registry.zpkg.net/*"
 zone_name = "zpkg.net"
+
+[[durable_objects.bindings]]
+name = "DOWNLOADS"
+class_name = "DownloadBudget"
+
+[[migrations]]
+tag = "download-budget-v1"
+new_sqlite_classes = ["DownloadBudget"]
