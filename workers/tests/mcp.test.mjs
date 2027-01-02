@@ -415,6 +415,27 @@ test("an organization is shown with its packages", async () => {
   for (const name of ["@acme", "nobody", "npm", "../x", "a b"]) assert.equal((await call("get_organization", { name })).isError, true, name);
 });
 
+test("what an organization hides is in no search, and its packages are still there by name", async () => {
+  await updateIndex(env, 1000);
+  const hide = (...columns) => env.DB.prepare(`UPDATE orgs SET ${columns.map((one) => `${one} = 0`).join(", ")} WHERE slug = 'acme'`).run();
+  const names = async (kind, query) => (await call(`search_${kind}`, { query })).structuredContent[kind].map(({ name }) => name);
+  const queries = ["which time is it", "acme", "@acme.time.zones"];
+  for (const query of queries) assert.deepEqual(await names("packages", query), ["@acme.time.zones"], query);
+
+  await hide("find_packages", "show_packages");
+  for (const query of queries) assert.deepEqual(await names("packages", query), [], query);
+  assert.deepEqual(await names("organizations", "which time is it"), [], "that would tell what its packages do");
+  assert.deepEqual((await call("search_organizations", { query: "acme" })).structuredContent.organizations, [
+    { name: "@acme", name_verified: true, page: "https://app.zpkg.net/orgs/acme" },
+  ]);
+  assert.deepEqual((await call("get_organization", { name: "@acme" })).structuredContent.newest, []);
+
+  await hide("find_org", "show_email", "show_links");
+  assert.deepEqual(await names("organizations", "acme"), []);
+  assert.equal((await call("get_organization", { name: "@acme" })).isError, true);
+  assert.equal((await call("get_package", { name: "@acme.time.zones" })).structuredContent.latest, "1.0.0");
+});
+
 test("the website and the registry get names only, within one budget", async () => {
   await updateIndex(env, 1000);
   const site = { SEARCH: { fetch: (url, init) => finder.fetch(new Request(url, init), env) } };

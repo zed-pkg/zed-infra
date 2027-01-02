@@ -95,6 +95,7 @@ test("both approve, a week passes, and everything moves at once", async () => {
   for (const [keyId, byte] of [["old", "2"], ["stolen", "3"]]) assert.deepEqual(await addKey(db, ana, org, keyId, publicKey(byte), T0), {});
   assert.equal(await endKey(db, ana, org, "stolen", "revoked", T0), true);
 
+  await run("UPDATE orgs SET contact_email = 'ana@x.test', contact_links = '[\"https://discord.gg/ana\"]', find_org = 0 WHERE slug = ?", org);
   const { id } = await start();
   await prove(bo, org, T0 + 10);
   assert.deepEqual(await approveTransfer(db, bo, id, T0 + 10), { id, finishAt: T0 + 10 + WAIT_SECONDS });
@@ -115,6 +116,7 @@ test("both approve, a week passes, and everything moves at once", async () => {
   assert.equal(now.verified_by, `github:new-${org} dns:${org}.org`);
   assert.notEqual(now.id, before);
   assert.equal(now.created_by, null);
+  assert.deepEqual([now.contact_email, now.contact_links, now.find_org], [null, "[]", 0], "the contact was the old holder's, and what was hidden stays hidden");
   assert.equal(await stillMayPublish(db, anaAll, org, before, T0), false);
   assert.deepEqual(await Promise.all([anaAll, boAll].map((token) => mayWrite(db, token, org))), [false, true]);
   const revoked = async ({ tokenId }) => (await first("SELECT revoked_at FROM tokens WHERE id = ?", tokenId)).revoked_at !== null;

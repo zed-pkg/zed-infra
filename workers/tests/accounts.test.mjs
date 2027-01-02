@@ -378,6 +378,15 @@ const post = async (path, cookie, fields = {}, origin) => {
   });
 };
 
+/** The first address of the account that is signed in with this cookie. */
+const addressOf = async (cookie) =>
+  (await db
+    .prepare(`SELECT e.email FROM sessions s JOIN identities i ON i.user_id = s.user_id JOIN identity_emails e ON e.provider = i.provider AND e.subject = i.subject
+      WHERE s.token_sha256 = ? ORDER BY e.is_main DESC, e.email LIMIT 1`)
+    .bind(createHash("sha256").update(cookie.slice(cookie.indexOf("=") + 1)).digest("hex"))
+    .first())?.email;
+const claimHere = async (cookie, org) => post("/orgs", cookie, { org, contact: await addressOf(cookie) });
+
 async function tokenFor(cookie, fields = {}) {
   const response = await post("/tokens", cookie, {
     name: "test", days: "90", org: "", scope: fields.org ? ["upload", "yank"] : ["upload", "yank", "claim"], ...fields,
@@ -546,7 +555,7 @@ test("the website says why a name cannot be claimed", async () => {
     ["before-accounts", /packages from before accounts/],
     ["legacy-co", /legacy-co: this org exists already/],
   ]) {
-    const response = await post("/orgs", cookie, { org });
+    const response = await claimHere(cookie, org);
     assert.equal(response.status, 409);
     assert.match(await response.text(), reason);
   }
@@ -731,7 +740,7 @@ test("a name takes an account and a domain, both shown a short time ago", async 
   const { html } = await view("/orgs", cookie);
   assert.match(html, /Claim @pat-doe<\/button>/);
   assert.match(html, /only-domain\.org<\/td><td>needs an account/);
-  const refused = await post("/orgs", cookie, { org: "somebody" });
+  const refused = await claimHere(cookie, "somebody");
   assert.equal(refused.status, 403);
   assert.match(await refused.text(), /a name takes two proofs/);
 
@@ -924,7 +933,7 @@ test("the owner of a domain can claim it without anything else, and publish", as
   for (const org of ["com.dom-co.sub", "com.dom-other", "net.dom-co"]) await refused(org, "domain_unproven");
   for (const org of ["com.gitlab.dom", "com.dom_co", "com..dom", "@com.dom-co"]) await refused(org, "invalid_org", 422);
 
-  assert.equal((await post("/orgs", cookie, { org: "com.dom-co" })).headers.get("location"), "/orgs/com.dom-co");
+  assert.equal((await claimHere(cookie, "com.dom-co")).headers.get("location"), "/orgs/com.dom-co");
   assert.equal((await db.prepare("SELECT verified_by FROM orgs WHERE slug = 'com.dom-co'").first()).verified_by, "dns:dom-co.com");
   const page = await view("/orgs/com.dom-co", cookie);
   assert.match(page.html, /proved with the domain dom-co\.com/);
@@ -3227,7 +3236,7 @@ test("a person claims an org, and withdraws and restores a version on the websit
   assert.match((await view("/", ann)).html, /None yet/);
   await proveLogin("site-ann", "site-acme");
   assert.match((await view("/orgs", ann)).html, /Claim @site-acme<\/button>/);
-  const claimed = await post("/orgs", ann, { org: "@site-acme" });
+  const claimed = await claimHere(ann, "@site-acme");
   assert.equal(claimed.headers.get("location"), "/orgs/site-acme");
   const token = await tokenFor(ann);
   assert.equal((await publish(token, "site-acme", "net.http")).status, 201);
@@ -3453,19 +3462,19 @@ test("someone outside the org sees and changes nothing there", async () => {
   assert.doesNotMatch((await view("/", eve)).html, /site-acme/);
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes" };
   assert.equal((await post("/packages/yank", eve, fields)).status, 404);
-  assert.equal((await post("/orgs", eve, { org: "site_acme" })).status, 409);
+  assert.equal((await claimHere(eve, "site_acme")).status, 409);
   const row = await db.prepare("SELECT yanked FROM versions WHERE org = 'site-acme'").first();
   assert.equal(row.yanked, 0);
 });
 
 test("the website needs a session, and refuses another site's form for every change", async () => {
   const ann = await signIn(9001, "site-ann");
-  for (const path of ["/orgs", "/tokens", "/account", "/account/authenticator", "/publish", "/domains", "/show?with=github"]) {
+  for (const path of ["/orgs", "/tokens", "/account", "/account/authenticator", "/publish", "/domains", "/settings?org=site-acme", "/show?with=github"]) {
     const { status: code, headers } = await view(path);
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/confirm", "/account/emails/stop", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
+  for (const path of ["/orgs", "/settings", "/comments", "/comments/remove", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/confirm", "/account/emails/stop", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }
@@ -3555,7 +3564,7 @@ test("each way to claim an org has its own tab", async () => {
 test("anybody can go from all packages to an org and its packages", async () => {
   const pat = await signIn(9050, "open-pat");
   await proveLogin("open-pat", "open-org");
-  await post("/orgs", pat, { org: "open-org" });
+  await claimHere(pat, "open-org");
   const hidden = await view("/orgs/open-org");
   const missing = await view("/orgs/no-such-org");
   assert.doesNotMatch((await view("/organizations")).html, /open-org/);
@@ -3629,7 +3638,7 @@ async function sendIcon(cookie, fields, file, origin = SITE) {
 test("orgs and packages have pictures, also in the search", async () => {
   const ida = await signIn(9070, "icon-ida");
   await proveLogin("icon-ida", "icon-org");
-  await post("/orgs", ida, { org: "icon-org" });
+  await claimHere(ida, "icon-org");
   const token = await tokenFor(ida);
   assert.equal((await publish(token, "icon-org", "net.hub")).status, 201);
   const mirrors = [{ kind: "github-release", repository: "https://gitlab.com/icon-org/x", serves: {} }];
@@ -3713,7 +3722,7 @@ test("a company that got its reserved name has its logo, and nobody else has", a
 test("packages and orgs are found by what they do", async () => {
   const sam = await signIn(9080, "near-sam");
   await proveLogin("near-sam", "near-org");
-  await post("/orgs", sam, { org: "near-org" });
+  await claimHere(sam, "near-org");
   const token = await tokenFor(sam);
   for (const segment of ["sql.pool", "sql.gone"]) assert.equal((await publish(token, "near-org", segment)).status, 201);
   await post("/packages/yank", sam, { org: "near-org", name: "sql.gone", version: "1.0.0", yanked: "yes" });
@@ -3756,7 +3765,7 @@ test("packages and orgs are found by what they do", async () => {
 test("the lists go on page by page, and a search shows its best 100", async () => {
   const lia = await signIn(9081, "long-lia");
   await proveLogin("long-lia", "long-org");
-  await post("/orgs", lia, { org: "long-org" });
+  await claimHere(lia, "long-org");
   const token = await tokenFor(lia);
   assert.equal((await publish(token, "long-org", "zz.first")).status, 201);
   await db.batch([
@@ -3773,10 +3782,50 @@ test("the lists go on page by page, and a search shows its best 100", async () =
   assert.deepEqual([next, names(await view(next))[0]], ["/packages?after=50", "zz.p159"]);
 
   const found = await view("/packages?q=zz.first");
-  assert.deepEqual([names(found).length, names(found)[0]], [100, "zz.first"], "the one with this name first, though it is the oldest");
-  assert.match(found.html, /These are the best 100/);
-  assert.doesNotMatch(found.html, /id="more"/);
+  assert.deepEqual([names(found).length, names(found)[0]], [50, "zz.first"], "the one with this name first, though it is the oldest");
+  assert.doesNotMatch(found.html, /These are the best/);
+  const nextOf = ({ html }) => html.match(/<p id="more"><a href="([^"]+)">/)?.[1].replaceAll("&#38;", "&");
+  assert.equal(nextOf(found), "/packages?q=zz.first&after=50");
+  const rest = await view(nextOf(found));
+  assert.deepEqual([names(rest).length, new Set([...names(found), ...names(rest)]).size, nextOf(rest)], [50, 100, undefined], "100 in all, each once");
+  assert.match(rest.html, /<div id="end"><p>These are the best 100/);
+  assert.deepEqual(names(await view("/packages?q=zz.first&after=100")), names(found), "there is nothing after the best 100");
+  assert.equal(names(await view("/packages?q=zz.first&after=70")).length, 30);
+
+  // What is similar comes after everything that matches, and repeats nothing of an earlier page.
+  await db.prepare("UPDATE packages SET description = 'near long-org/zz.first long-org/zz.p100' WHERE org = 'long-org' AND name BETWEEN 'zz.p120' AND 'zz.p179'").run();
+  const wanted = encodeURIComponent("near long-org/zz.first long-org/zz.p100");
+  const [one, two] = [await view(`/packages?q=${wanted}`), await view(`/packages?q=${wanted}&after=50`)];
+  assert.doesNotMatch(one.html, /Similar to your search/);
+  assert.deepEqual([names(one).length, names(two).length], [50, 12]);
+  assert.match(two.html, /<div id="end"><h2>Similar to your search<\/h2>/);
+
+  // When that search does not answer, only the end of the list says so.
+  await db.prepare("UPDATE packages SET description = 'down' WHERE org = 'long-org' AND name BETWEEN 'zz.p120' AND 'zz.p179'").run();
+  const [begin, end] = [await view("/packages?q=down"), await view("/packages?q=down&after=50")];
+  assert.deepEqual([names(begin).length, names(end).length], [50, 10]);
+  assert.doesNotMatch(begin.html, /id="partial"/);
+  assert.match(end.html, /<div id="end"><p id="partial">/);
+
   await db.batch(["versions", "packages"].map((table) => db.prepare(`DELETE FROM ${table} WHERE org = 'long-org' AND name <> 'zz.first'`)));
+});
+
+test("a search for orgs goes on page by page too, up to 100", async () => {
+  await db.batch([
+    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 219)
+      INSERT INTO orgs (slug, id, collision_key, created_at) SELECT 'many-' || i, 'many-' || i, 'many-' || i, 1 FROM n`),
+    db.prepare("INSERT INTO packages (org, name, collision_key, created_at, updated_at) SELECT slug, 'a', 'a', 1, 1 FROM orgs WHERE slug LIKE 'many-%'"),
+    db.prepare(`INSERT INTO versions SELECT p.org, p.name, '1.0.0', v.sha256, v.size, v.org_id, v.repo_check, v.repo_id, v.published_by, v.token_id, v.received_at, 0, NULL
+      FROM packages p JOIN versions v ON v.org = 'long-org' AND v.name = 'zz.first' WHERE p.org LIKE 'many-%'`),
+  ]);
+  const names = ({ html }) => [...html.matchAll(/<tr><td>(?:(?!<\/td>).)*?<a href="\/orgs\/(many-\d+)"/g)].map(([, name]) => name);
+  const first = await view("/organizations?q=many-");
+  const second = await view("/organizations?q=many-&after=50");
+  assert.match(first.html, /<p id="more"><a href="\/organizations\?q=many-&#38;after=50">/);
+  assert.deepEqual([names(first).length, names(second).length, new Set([...names(first), ...names(second)]).size], [50, 50, 100]);
+  assert.doesNotMatch(second.html, /id="more"/);
+  await db.batch(["versions", "packages"].map((table) => db.prepare(`DELETE FROM ${table} WHERE org LIKE 'many-%'`)));
+  await db.prepare("DELETE FROM orgs WHERE slug LIKE 'many-%'").run();
 });
 
 test("the list follows what people type, and comes back when they clear it", async () => {
@@ -3788,12 +3837,13 @@ test("the list follows what people type, and comes back when they clear it", asy
 
   const on = {};
   const listen = (name, run) => { on[name] = run; };
-  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => ((what === "tbody tr" && !address.includes("none")) || (what === "#partial" && address === "/packages?q=down") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
+  const list = (address, has = new Set()) => ({ address, setAttribute: (name) => has.add(name), removeAttribute: (name) => has.delete(name), hasAttribute: (name) => has.has(name), contains: () => false, querySelector: (what) => ((what === "tbody tr" && !address.includes("none")) || (what === "#partial" && address === "/packages?q=down") || (what.startsWith("#more") && address === "/packages?q=long") ? { getAttribute: () => `${address}&after=50` } : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
   const box = { value: "xyz", defaultValue: "xyz", addEventListener: listen };
   const byId = { "search-status": {}, results: list("/packages?q=xyz"), search: { elements: { q: box }, getAttribute: () => "/packages", addEventListener: listen } };
   const asked = [];
   let shown = "/packages?q=xyz";
   let bar;
+  let scroll;
   runInNewContext(script, {
     AbortController, URLSearchParams, addEventListener: listen, clearTimeout,
     setTimeout: (run, ms) => (ms < 1000 ? setTimeout(run, 1) : undefined),
@@ -3801,7 +3851,7 @@ test("the list follows what people type, and comes back when they clear it", asy
     history: { replaceState: (_, __, address) => { bar = address; } },
     fetch: (address) => new Promise((resolve) => asked.push({ address, answer: () => resolve({ ok: true, text: async () => address }) })),
     DOMParser: class { parseFromString(address) { return { getElementById: () => list(address) }; } },
-    IntersectionObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { constructor(run) { scroll = () => run([{ isIntersecting: true }]); } observe() {} disconnect() {} },
   });
   const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
   const type = async (value) => { box.value = value; on.input(); await soon(); };
@@ -3838,6 +3888,18 @@ test("the list follows what people type, and comes back when they clear it", asy
   assert.equal(asked.at(-1).address, "/packages?q=ab", "two letters have no meaning yet, so one question");
   assert.equal(asked.length, 10);
 
+  // People scroll on in the old list while a search runs. Its next page must not end up in the new results.
+  const nextAsked = () => asked.some(({ address }) => address === "/packages?q=long&after=50");
+  await type("long");
+  await answer("/packages?q=long");
+  await type("other");
+  scroll();
+  assert.equal(nextAsked(), false);
+  await answer("/packages?q=other");
+  await type("long");
+  scroll();
+  assert.equal(nextAsked(), true, "after the search it goes on");
+
   const again = () => asked.filter(({ address }) => address === "/packages?q=down").length;
   await type("down");
   await answer("/packages?q=down");
@@ -3846,10 +3908,249 @@ test("the list follows what people type, and comes back when they clear it", asy
   assert.equal(again(), 2, "an answer without the meaning is not kept");
 });
 
+test("an org has a contact email, which its owner has proved", async () => {
+  const oda = await signIn(9100, "reach-oda", { email: "oda@reach.test" });
+  await proveLogin("reach-oda", "reach-org");
+  assert.match((await view("/orgs", oda)).html, /<select name="contact" required><option selected>oda@reach\.test<\/option>/);
+  for (const contact of ["", "stranger@x.test", "no address"]) {
+    assert.equal((await post("/orgs", oda, { org: "reach-org", contact })).status, 422, contact);
+  }
+  assert.equal((await claimHere(oda, "reach-org")).headers.get("location"), "/orgs/reach-org");
+  assert.equal((await publish(await tokenFor(oda), "reach-org", "net.http")).status, 201);
+
+  const mail = /<a href="mailto:oda@reach\.test">oda@reach\.test<\/a>/;
+  for (const path of ["/orgs/reach-org", "/organizations", "/organizations?q=reach-org"]) assert.match((await view(path)).html, mail, path);
+
+  const save = (fields, cookie = oda) => post("/settings", cookie, { org: "reach-org", email: "oda@reach.test", level: "public", ...fields });
+  const link = ["https://discord.gg/abc", "https://reach.slack.com/join", "https://forum.reach.test/?a=1&b=2", "https://discord.gg.evil.test/", ""];
+  assert.equal((await save({ link })).headers.get("location"), "/orgs/reach-org#contact");
+  const open = (await view("/orgs/reach-org")).html;
+  assert.match(open, /href="https:\/\/discord\.gg\/abc">Discord<\/a> · <a [^>]*>Slack<\/a> · <a [^>]*a=1&#38;b=2">forum\.reach\.test<\/a> · <a [^>]*>discord\.gg\.evil\.test<\/a>/);
+
+  for (const bad of ["http://discord.gg/abc", "javascript:alert(1)", "https://user:pw@reach.test/", "https://localhost/", `https://reach.test/${"a".repeat(200)}`, "discord"]) {
+    assert.equal((await save({ link: bad })).status, 422, bad);
+  }
+  assert.equal((await save({ link: [1, 2, 3, 4, 5, 6].map((n) => `https://reach.test/${n}`) })).status, 422, "too many");
+  assert.equal((await save({ email: "stranger@x.test" })).status, 422);
+  assert.equal((await view("/orgs/reach-org")).html, open, "nothing of that changed it");
+
+  const eve = await signIn(9101, "reach-eve", { email: "eve@reach.test" });
+  assert.equal((await save({ email: "eve@reach.test" }, eve)).status, 403);
+  assert.equal((await view("/settings?org=reach-org", eve)).status, 403);
+  await db.prepare("INSERT INTO org_members (org, user_id, role) SELECT 'reach-org', id, 'admin' FROM users WHERE login = 'reach-eve'").run();
+  assert.equal((await save({ email: "eve@reach.test" }, eve)).status, 403, "an admin cannot either");
+  await db.prepare("UPDATE org_members SET role = 'owner' WHERE org = 'reach-org'").run();
+  assert.match((await view("/settings?org=reach-org", eve)).html, /<option selected>oda@reach\.test<\/option><option>eve@reach\.test/);
+  assert.equal((await save({}, eve)).status, 303, "another owner keeps the address that is there");
+
+  await db.prepare("UPDATE sessions SET created_at = created_at - 3600 WHERE user_id = (SELECT id FROM users WHERE login = 'reach-eve')").run();
+  assert.match(await (await save({}, eve)).text(), /Sign in again first/);
+
+  // The address goes with the person who has it.
+  await db.prepare("DELETE FROM org_members WHERE org = 'reach-org' AND user_id = (SELECT id FROM users WHERE login = 'reach-oda')").run();
+  assert.doesNotMatch((await view("/orgs/reach-org")).html, /oda@reach/);
+  assert.match((await view("/orgs/reach-org", eve)).html, /has no contact email\. <a href="\/settings\?org=reach-org">Choose one/);
+  assert.match((await view("/orgs", eve)).html, /Choose a contact email/);
+  const { results: log } = await db.prepare("SELECT subject FROM audit_log WHERE action = 'org.settings' AND org = 'reach-org'").all();
+  assert.deepEqual([...new Set(log.map(({ subject }) => subject))], ["public"], "no address is in the log");
+});
+
+test("each level of privacy hides what it says, on the website and at the registry", async () => {
+  const liv = await signIn(9110, "level-liv", { email: "liv@level.test" });
+  await proveLogin("level-liv", "level-org");
+  await claimHere(liv, "level-org");
+  assert.equal((await publish(await tokenFor(liv), "level-org", "net.http")).status, 201);
+  await db.prepare("UPDATE orgs SET icon = 'level-logo' WHERE slug = 'level-org'").run();
+  const save = (fields) => post("/settings", liv, { org: "level-org", email: "liv@level.test", link: "https://discord.gg/level", ...fields });
+  const near = encodeURIComponent("near level-org/net.http");
+  const registry = async (path) => (await (await call("registry", `${REGISTRY}${path}`)).json()).items.some(({ org }) => org === "level-org");
+
+  /** What somebody who is not signed in gets to see. */
+  const seen = async (cookie) => {
+    const [list, search, meaning, packages, found, similar, org] = (await Promise.all(
+      ["/organizations", "/organizations?q=level-org", `/organizations?q=${near}`, "/packages", "/packages?q=level-org", `/packages?q=${near}`, "/orgs/level-org"].map((path) => view(path, cookie)),
+    ));
+    const has = (...pages) => {
+      const each = pages.map(({ html }) => /href="\/(?:orgs|packages)\/level-org/.test(html));
+      assert.equal(new Set(each).size, 1, "a list and its search agree");
+      return each[0];
+    };
+    const orgs = has(list, search);
+    const inPackages = has(packages, found, similar);
+    assert.equal(has(meaning), orgs && inPackages, "what hidden packages do tells nobody about the org");
+    assert.equal(await registry("/v1/search?q=level-org"), inPackages);
+    assert.equal(await registry(`/v1/search?q=${near}`), inPackages);
+    assert.equal(await registry("/v1/packages?q=level-org"), inPackages);
+    const row = search.html.match(/<tr>(?:(?!<\/tr>).)*href="\/orgs\/level-org".*?<\/tr>/s)?.[0];
+    assert.equal(Boolean(row), orgs);
+    const both = (pattern) => {
+      if (row) assert.equal(pattern.test(row), pattern.test(org.html), String(pattern));
+      return pattern.test(org.html);
+    };
+    return { orgs, packages: inPackages, page: org.status === 200, listed: /packages\/level-org\/net\.http/.test(org.html), email: both(/liv@level\.test/), links: both(/discord\.gg\/level/) };
+  };
+  const everything = { orgs: true, packages: true, page: true, listed: true, email: true, links: true };
+  const levels = {
+    public: everything,
+    unlisted: { ...everything, orgs: false, packages: false },
+    semi_private: { ...everything, packages: false, listed: false },
+    private: { ...everything, email: false, links: false },
+    super_private: { orgs: false, packages: false, page: false, listed: false, email: false, links: false },
+  };
+  for (const [level, expected] of Object.entries(levels)) {
+    assert.equal((await save({ level })).status, 303, level);
+    assert.deepEqual(await seen(), expected, level);
+    assert.equal((await view("/packages/level-org/net.http")).html.includes("/icons/level-logo"), expected.page, `${level}: the logo of an org goes with its page`);
+    assert.match((await view("/orgs/level-org", liv)).html, /liv@level\.test[^]*Level: <strong>[^]*net\.http/, "a member still sees everything");
+  }
+
+  // Super private: the page is the one for a name that does not exist, and people who know the package still get it.
+  assert.equal((await view("/orgs/level-org")).html, (await view("/orgs/no-such-org")).html);
+  const one = await view("/packages/level-org/net.http");
+  assert.deepEqual([one.status, /href="\/orgs\/level-org"/.test(one.html)], [200, false]);
+  assert.equal((await call("registry", `${REGISTRY}/v1/packages/level-org/net.http`)).status, 200);
+
+  // Each box alone.
+  await save({ seen: ["find_org", "show_links"] });
+  assert.deepEqual(await seen(), { orgs: true, packages: false, page: true, listed: false, email: false, links: true });
+  assert.match((await view("/orgs/level-org", liv)).html, /Level: <strong>Your own choice/);
+  assert.doesNotMatch((await view("/organizations?q=level-org")).html, /<td>1<\/td>/, "nor how many packages there are");
+  await save({ seen: ["find_org", "find_packages", "show_packages", "show_email", "show_links", "nonsense"], signed_in: "yes" });
+  assert.deepEqual(await seen(), { ...everything, email: false, links: false });
+  assert.match((await view("/orgs/level-org")).html, /Contact: <a href="\/login">Sign in<\/a>/);
+  assert.deepEqual(await seen(await signIn(9111, "level-guest")), everything, "only for people who are signed in");
+});
+
+/** Somebody with an org and one release. */
+async function releaser(id, login, org, version = "1.0.0") {
+  const cookie = await signIn(id, login);
+  await proveLogin(login, org);
+  await claimHere(cookie, org);
+  assert.equal((await publish(await tokenFor(cookie), org, "net.http", version)).status, 201);
+  return cookie;
+}
+const inForm = (org, version = "1.0.0") => ({ org, name: "net.http", version });
+/** Sends a comment and returns its id. */
+async function say(cookie, org, body, more = {}) {
+  const sent = await post("/comments", cookie, { ...inForm(org), body, ...more });
+  assert.equal(sent.status, 303, body);
+  return sent.headers.get("location").split("#c-")[1];
+}
+
+test("new releases are in a feed that goes on, as far as their org allows", async () => {
+  const fay = await releaser(9200, "feed-fay", "feed-org", "1.0.0+b.1");
+  const first = await view("/releases");
+  const hrefs = ({ html }) => [...html.matchAll(/<tr><td><a href="(\/releases\/[^"]+)"/g)].map(([, href]) => href);
+  assert.equal(hrefs(first)[0], "/releases/feed-org/net.http/1.0.0%2Bb.1", "the newest first");
+  assert.equal((await view(hrefs(first)[0])).status, 200);
+  assert.match((await view("/packages/feed-org/net.http")).html, /href="\/releases\/feed-org\/net\.http\/1\.0\.0%2Bb\.1">Comments/);
+
+  await db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+    INSERT INTO versions SELECT v.org, v.name, '2.0.' || i, v.sha256, v.size, v.org_id, v.repo_check, v.repo_id, v.published_by, v.token_id, v.received_at, 0, NULL
+    FROM n, versions v WHERE v.org = 'feed-org'`).run();
+  const [one, two] = [await view("/releases")].concat(await view((await view("/releases")).html.match(/<p id="more"><a href="([^"]+)">/)[1]));
+  assert.deepEqual([hrefs(one).length, hrefs(one)[0], hrefs(two)[0]], [50, "/releases/feed-org/net.http/2.0.60", "/releases/feed-org/net.http/2.0.10"]);
+  assert.ok(one.headers.get("content-security-policy").includes("connect-src 'self'"));
+  await db.prepare("DELETE FROM versions WHERE org = 'feed-org' AND version LIKE '2.0.%'").run();
+
+  const save = (level) => post("/settings", fay, { org: "feed-org", email: "other-9200@x.test", level });
+  for (const [level, listed] of [["private", true], ["unlisted", false], ["semi_private", false], ["super_private", false], ["public", true]]) {
+    assert.equal((await save(level)).status, 303);
+    assert.equal(hrefs(await view("/releases")).some((href) => href.includes("feed-org")), listed, level);
+  }
+  await post("/packages/yank", fay, { ...inForm("feed-org", "1.0.0+b.1"), yanked: "yes" });
+  assert.doesNotMatch((await view("/releases")).html, /feed-org/);
+  for (const path of ["feed-org/net.http/1.0.0%2Bb.1", "feed-org/net.http/9.9.9", "feed-org/net.http/%zz", "nobody/net.http/1.0.0"]) {
+    assert.equal((await view(`/releases/${path}`)).status, 404, path);
+  }
+});
+
+test("people ask about a release and answer, two levels deep", async () => {
+  const own = await releaser(9210, "talk-own", "talk-org");
+  const ask = await signIn(9211, "talk-ask");
+  const path = "/releases/talk-org/net.http/1.0.0";
+  const name = async (login) => (await db.prepare("SELECT username FROM users WHERE login = ?").bind(login).first()).username;
+  assert.match((await view(path)).html, /None yet[^]*<a href="\/login">Sign in<\/a> to ask/);
+
+  const bad = '<script>alert(1)</script> & "x"\u202Eflipped';
+  const question = await say(ask, "talk-org", bad);
+  const reply = await say(own, "talk-org", "It does", { to: question, as_member: "yes" });
+  const again = await say(ask, "talk-org", "Thank you", { to: reply });
+  const deeper = await post("/comments", own, { ...inForm("talk-org"), body: "too deep", to: again });
+  assert.deepEqual([deeper.status, /Nobody can answer this one/.test(await deeper.text())], [422, true]);
+
+  const { html } = await view(path, own);
+  assert.ok(html.includes("&#60;script&#62;alert(1)&#60;/script&#62; &#38; &#34;x&#34;flipped"), "plain text, and in its own direction");
+  const at = [question, reply, again].map((id) => html.indexOf(`<article id="c-${id}"`));
+  assert.ok(at.every((place, index) => place > (at[index - 1] ?? 0)));
+  assert.equal(html.slice(at[2]).match(/<\/article><\/article><\/article>/)?.length, 1, "each is inside the one it answers");
+  assert.equal(html.match(/<summary>Reply/g).length, 2, "the last one takes no reply");
+  assert.match(html.slice(at[1], at[2]), new RegExp(`${await name("talk-own")}</strong></span>\\s*<strong class="note">@talk-org`));
+  assert.match((await view("/releases")).html, /talk-org\/net\.http\/1\.0\.0">.*?<\/td><td>[^<]+<\/td><td>3<\/td>/s);
+  assert.match((await view("/orgs/talk-org", own)).html, /New questions and comments[^]*Thank you/);
+  assert.doesNotMatch((await view("/orgs/talk-org", ask)).html, /New questions and comments/);
+
+  // Refused, and nothing is stored.
+  const other = await releaser(9212, "talk-two", "talk-two-org");
+  for (const [fields, status, cookie = ask] of [
+    [{ body: " \u200b\n" }, 422], [{ body: "x".repeat(2001) }, 422], [{ body: "x", to: "nothing" }, 404], [{ body: "x", as_member: "yes" }, 403],
+    [{ body: "x", version: "9.9.9" }, 404], [{ body: "x", org: "../x" }, 404], [{ body: "x", org: "talk-two-org", to: question }, 404, other],
+  ]) assert.equal((await post("/comments", cookie, { ...inForm("talk-org"), ...fields })).status, status, JSON.stringify(fields).slice(0, 80));
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM release_comments WHERE org LIKE 'talk-%'").first()).n, 3);
+  await say(ask, "talk-org", "\u{1F600}".repeat(2000));
+
+  // Who may remove what.
+  const remove = async (cookie, id) => (await post("/comments/remove", cookie, { id })).status;
+  assert.equal(await remove(other, question), 404, "a stranger");
+  assert.equal(await remove(ask, reply), 404, "somebody else's");
+  assert.equal(await remove(own, question), 303, "an owner of the org");
+  const after = (await view(path)).html;
+  assert.match(after, /This comment was removed[^]*It does[^]*Thank you/, "the answers stay");
+  assert.doesNotMatch(after, /alert\(1\)/);
+  assert.equal((await db.prepare("SELECT body FROM release_comments WHERE id = ?").bind(question).first()).body, "");
+  assert.deepEqual([await remove(ask, again), await remove(own, reply)], [303, 303]);
+  assert.doesNotMatch((await view(path)).html, /This comment was removed|It does/, "nothing is left of it without answers");
+  assert.match((await view("/orgs/talk-org", own)).html, /removed a comment on <code>net\.http@1\.0\.0/);
+  const { n } = await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'comment.remove' AND org = 'talk-org'").first();
+  assert.equal(n, 1, "only what was taken from somebody else is in the log");
+});
+
+test("an org switches comments off, and nobody writes too many", async () => {
+  const own = await releaser(9220, "quiet-own", "quiet-org");
+  const pal = await signIn(9221, "quiet-pal");
+  const path = "/releases/quiet-org/net.http/1.0.0";
+  await say(pal, "quiet-org", "hello there");
+  const save = (fields) => post("/settings", own, { org: "quiet-org", email: "other-9220@x.test", ...fields });
+  await save({ seen: ["find_org", "find_packages", "show_packages", "show_email", "show_links"] });
+  for (const cookie of [undefined, pal, own]) {
+    const { html } = await view(path, cookie);
+    assert.match(html, /switched them off/);
+    assert.doesNotMatch(html, /hello there|<textarea/);
+  }
+  assert.equal((await post("/comments", pal, { ...inForm("quiet-org"), body: "x" })).status, 403);
+  assert.match((await view("/releases")).html, /quiet-org\/net\.http\/1\.0\.0">.*?<\/td><td>[^<]+<\/td><td><\/td>/s, "nor how many there are");
+  await save({ level: "public" });
+  assert.match((await view(path)).html, /hello there/);
+
+  await Promise.all(Array.from({ length: 12 }, (_, n) => post("/comments", pal, { ...inForm("quiet-org"), body: `more ${n}` })));
+  const mine = () => db.prepare("SELECT count(*) AS n FROM release_comments WHERE org = 'quiet-org'").first();
+  assert.equal((await mine()).n, 10, "also when they come at the same time");
+  assert.equal((await post("/comments", pal, { ...inForm("quiet-org"), body: "x" })).status, 429);
+  await db.prepare("UPDATE release_comments SET created_at = created_at - 3600 WHERE org = 'quiet-org'").run();
+  await say(pal, "quiet-org", "an hour later");
+
+  await db.prepare("UPDATE users SET username = NULL WHERE login = 'quiet-own'").run();
+  assert.match((await view(path, own)).html, /Pick a username/);
+  assert.equal((await post("/comments", own, { ...inForm("quiet-org"), body: "x" })).status, 409);
+  await db.prepare("UPDATE users SET disabled_at = 1 WHERE login = 'quiet-pal'").run();
+  assert.doesNotMatch((await view(path)).html, /hello there/, "a disabled account says nothing");
+  await db.prepare("UPDATE users SET disabled_at = NULL WHERE login = 'quiet-pal'").run();
+});
+
 test("a version is scanned when it is published, and only members see where a secret is", async () => {
   const kim = await signIn(9070, "scan-kim");
   await proveLogin("scan-kim", "scan-org");
-  await post("/orgs", kim, { org: "scan-org" });
+  await claimHere(kim, "scan-org");
   const token = await tokenFor(kim);
   const leak = `zpkg_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;
   const refused = await publish(token, "scan-org", "net.leak", "1.0.0", `key = ${leak}`);
@@ -3874,7 +4175,7 @@ test("a version is scanned when it is published, and only members see where a se
 test("anybody can look at the files of a small package", async () => {
   const pia = await signIn(9060, "files-pia");
   await proveLogin("files-pia", "files-org");
-  await post("/orgs", pia, { org: "files-org" });
+  await claimHere(pia, "files-org");
   const token = await tokenFor(pia);
   const code = '<script>alert(1)</script> "a" & b\n\u202Eflipped\u200B';
   const many = tarGz(

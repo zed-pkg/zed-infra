@@ -2,6 +2,7 @@
 
 import { AVAILABLE, NEWEST } from "../../shared/catalogue-search.js";
 import { isOtherRegistryName } from "../../shared/native-registry-catalog.js";
+import { hasPage, packagesFindable } from "../../shared/org-privacy.js";
 import { MOVE_READY } from "../../shared/registry-db.js";
 import { isPackageCoordinate, orgName, packageName, parsePackageName } from "../../shared/package-segment.js";
 
@@ -32,12 +33,12 @@ const summary = (env, row) => ({
   page: `${env.SITE_URL}/packages/${row.org}/${row.name}`,
 });
 
-/** These packages in the same order, without those that cannot be installed. */
+/** These packages in the same order, without those that cannot be installed or that their org keeps out of searches. */
 export async function summaries(env, wanted) {
   const { results } = await env.DB.prepare(
     `SELECT p.org, p.name, p.description, n.version AS latest, s.level FROM json_each(?1) AS wanted
      JOIN packages p ON p.org = wanted.value ->> 'org' AND p.name = wanted.value ->> 'name'
-     JOIN versions n ON n.rowid = ${NEWEST} ${SCAN} ORDER BY wanted.key`,
+     JOIN versions n ON n.rowid = ${NEWEST} ${SCAN} WHERE ${packagesFindable("p.org")} ORDER BY wanted.key`,
   )
     .bind(JSON.stringify(wanted))
     .all();
@@ -90,18 +91,19 @@ export async function ownPackages(env, { userId, tokenOrg }) {
 export const orgSummary = (env, { slug, verified, packages, near = [] }) => ({
   name: orgName(slug),
   name_verified: verified,
-  packages,
+  // Null when the org does not show its packages.
+  ...(packages !== null && { packages }),
   ...(near.length > 0 && { matching_packages: near.map((name) => packageName(slug, name)) }),
   page: `${env.SITE_URL}/orgs/${slug}`,
 });
 
-/** One org with its packages, the last changed first, or null while it has none to install. */
+/** One org with its packages, the last changed first, or null while it has none to install or shows nothing. */
 export async function orgDetails(env, org) {
   if (isOtherRegistryName(org)) return null;
   const [found, packages] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT o.slug, o.verified_by IS NOT NULL AS verified, count(*) AS packages FROM orgs o JOIN packages p ON p.org = o.slug
-       WHERE o.slug = ?1 AND EXISTS (SELECT 1 ${AVAILABLE}) GROUP BY o.slug`,
+      `SELECT o.slug, o.verified_by IS NOT NULL AS verified, iif(o.show_packages = 1, count(*), NULL) AS packages FROM orgs o JOIN packages p ON p.org = o.slug
+       WHERE o.slug = ?1 AND ${hasPage()} AND EXISTS (SELECT 1 ${AVAILABLE}) GROUP BY o.slug`,
     ).bind(org),
     env.DB.prepare(
       `SELECT p.org, p.name, p.description, n.version AS latest, s.level FROM packages p JOIN versions n ON n.rowid = ${NEWEST} ${SCAN}
@@ -109,7 +111,7 @@ export async function orgDetails(env, org) {
     ).bind(org),
   ]);
   const [row] = found.results;
-  return row ? { ...orgSummary(env, { ...row, verified: row.verified === 1 }), packages: row.packages, newest: packages.results.map((one) => summary(env, one)) } : null;
+  return row ? { ...orgSummary(env, { ...row, verified: row.verified === 1 }), newest: row.packages === null ? [] : packages.results.map((one) => summary(env, one)) } : null;
 }
 
 /** A version that anybody can install, the newest one if none is named, or null. */

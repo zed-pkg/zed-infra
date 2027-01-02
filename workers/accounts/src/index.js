@@ -28,6 +28,8 @@ import {
   sessionUser,
   WITH_CODE,
 } from "../../shared/registry-db.js";
+import { hasEmail, parseEmail } from "../../shared/account-emails.js";
+import { setFirstContact } from "../../shared/org-privacy.js";
 import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
@@ -35,6 +37,7 @@ import { lostInbox } from "../../shared/lost-inbox.js";
 import { finishMoves, moveNotices } from "../../shared/package-moves.js";
 import { invitesTo, membersOf } from "../../shared/org-members.js";
 import { chosenScopes, POWERFUL_SCOPES } from "../../shared/token-scopes.js";
+import { MAX_COMMENT_LENGTH, newestComments } from "../../shared/release-comments.js";
 import { isOperator } from "../../shared/org-codes.js";
 import { orgKeys } from "../../shared/org-keys.js";
 import { forgetExpired } from "../../shared/cli-requests.js";
@@ -68,12 +71,16 @@ import { showFiles } from "./package-files.js";
 import * as keys from "./keys.js";
 import * as open from "./public-pages.js";
 import { publishForm, sendToRegistry } from "./publish.js";
+import * as releases from "./releases.js";
+import * as settings from "./settings.js";
 import { account, callback, choose, chosen, connect, createAccount, login, logout, pickAvatar, pickUsername, show, signup, username, welcome } from "./sign-in.js";
 import * as factor from "./second-factor.js";
 import { ICON_ROUTES } from "./site-icon.js";
 import * as transfers from "./transfers.js";
 
 const MAX_FORM_BYTES = 4096;
+/** A comment of the full length, when each character takes 12 bytes in a form. */
+const MAX_COMMENT_BYTES = 12 * MAX_COMMENT_LENGTH + MAX_FORM_BYTES;
 /** How long ago somebody may have signed in to hand over an org or to add a way to sign in. */
 const RECENT_SECONDS = 600;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -177,6 +184,7 @@ const OPEN = {
   "POST /logout": logout,
   "GET /packages": browse,
   "GET /organizations": browseOrgs,
+  "GET /releases": releases.feed,
   "GET /mcp": mcpPage,
 };
 const SIGNED_IN = {
@@ -214,6 +222,10 @@ const SIGNED_IN = {
   "GET /keys": withForm(keys.show),
   "POST /keys": withForm(keys.add),
   "POST /keys/end": withForm(keys.end),
+  "POST /comments": withForm(releases.write, MAX_COMMENT_BYTES),
+  "POST /comments/remove": withForm(releases.remove),
+  "GET /settings": withForm(settings.show),
+  "POST /settings": withForm(settings.save),
   "POST /members/invite": withForm(members.ask),
   "POST /members/uninvite": withForm(members.takeBack),
   "POST /members/role": withForm(members.setRole),
@@ -241,11 +253,11 @@ const TRANSFERS = {
 const transferRoute = (handler, params) => ({ signedIn: true, transfers: true, params, handler: withForm(handler) });
 
 /** Gives a handler the posted form, and ways to ask whether the person signed in just now, at all or with a code. */
-function withForm(handler) {
+function withForm(handler, maxBytes) {
   return async (context) =>
     handler({
       ...context,
-      form: context.request.method === "POST" ? await readForm(context.request) : null,
+      form: context.request.method === "POST" ? await readForm(context.request, maxBytes) : null,
       recent: () => signedInWithin(context.env.DB, readCookie(context.request, SESSION_COOKIE), RECENT_SECONDS),
       recentCode: () => signedInWithin(context.env.DB, readCookie(context.request, SESSION_COOKIE), RECENT_SECONDS, WITH_CODE),
     });
@@ -262,6 +274,9 @@ function findRoute(method, pathname) {
   if (area === "packages" && rest.join("/") === "files" && isPackageCoordinate(org, name)) {
     return { handler: open.limited(showFiles), signedIn: false, params: { org, name } };
   }
+  if (area === "releases" && rest.length === 1 && isPackageCoordinate(org, name)) {
+    return { handler: releases.show, signedIn: false, params: { org, name, version: decoded(rest[0]) } };
+  }
   if (rest.length > 0) return null;
   if (area === "orgs" && name === undefined && isOrg(org)) {
     return { handler: oneOrg, signedIn: false, params: { org } };
@@ -276,6 +291,15 @@ function findRoute(method, pathname) {
     return { handler: onePackage, signedIn: false, params: { org, name } };
   }
   return null;
+}
+
+/** A part of an address as text, or null. */
+function decoded(part) {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return null;
+  }
 }
 
 async function home({ env, url, user }) {
@@ -322,12 +346,13 @@ async function yank({ request, env, user }) {
 }
 
 async function orgs({ env, url, user }) {
-  const [{ orgs: held }, proofs, operator] = await Promise.all([
+  const [{ orgs: held }, proofs, operator, addresses] = await Promise.all([
     accountOverview(env.DB, user.id),
     freshProofs(env.DB, user.id),
     isOperator(env.DB, user.id, env.OPERATORS),
+    settings.addressesFor(env.DB, user.id),
   ]);
-  return orgsPage(user, held, proofs, providersFor(env, "owned"), await logosOf(env.DB, held), operator, url.searchParams.get("tab"));
+  return orgsPage(user, held, proofs, providersFor(env, "owned"), await logosOf(env.DB, held), addresses, operator, url.searchParams.get("tab"));
 }
 
 async function oneOrg(context) {
@@ -335,21 +360,30 @@ async function oneOrg(context) {
   const offset = offsetOf(url);
   const found = user && (await orgOfUser(env.DB, user.id, params.org, offset));
   if (!found) return open.showOrg({ ...context, offset });
-  const [logos, membership, signing] = await Promise.all([
+  const [logos, membership, signing, comments] = await Promise.all([
     logosOf(env.DB, [params, ...found.packages.items]),
     membersOf(env.DB, user.id, params.org),
     orgKeys(env.DB, params.org),
+    newestComments(env.DB, user.id, params.org),
   ]);
   // Somebody took them out just now.
   if (!membership) return open.showOrg({ ...context, offset });
   const isOwner = membership.role === "owner";
-  return orgPage(user, found, logos, membership, { isOwner, canTransfer: isOwner && transfersOn(env), keys: signing, offset, pageSize: PACKAGES_PER_PAGE });
+  return orgPage(user, found, logos, membership, { isOwner, canTransfer: isOwner && transfersOn(env), keys: signing, comments, offset, pageSize: PACKAGES_PER_PAGE });
 }
 
 async function claimOrg({ request, env, user }) {
-  const org = String((await readForm(request))?.get("org") ?? "").trim().replace(/^@/, "");
+  const form = await readForm(request);
+  const org = String(form?.get("org") ?? "").trim().replace(/^@/, "");
+  const contact = parseEmail(form?.get("contact"));
+  if (!contact || !(await hasEmail(env.DB, user.id, contact))) {
+    return problem("The organization was not claimed", "It needs a contact email. Choose one of the addresses of your account.", "/orgs", user, 422);
+  }
   const { status, body } = await askRegistry(env, "/claim", { userId: user.id, org });
-  if (status === 200 || status === 201) return redirect(`/orgs/${encodeURIComponent(body.slug)}`);
+  if (status === 200 || status === 201) {
+    await setFirstContact(env.DB, user.id, body.slug, contact);
+    return redirect(`/orgs/${encodeURIComponent(body.slug)}`);
+  }
   return notClaimedPage(user, org, body, status);
 }
 
@@ -402,9 +436,9 @@ async function dropToken({ request, env, user }) {
   return redirect("/tokens");
 }
 
-async function readForm(request) {
+async function readForm(request, maxBytes = MAX_FORM_BYTES) {
   const length = Number(request.headers.get("content-length") ?? NaN);
-  if (!(length <= MAX_FORM_BYTES)) return null;
+  if (!(length <= maxBytes)) return null;
   const form = await request.formData().catch(() => null);
   // The forms that send a file read it themselves.
   return form && [...form.values()].every((value) => typeof value === "string") ? form : null;

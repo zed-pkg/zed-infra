@@ -3,7 +3,9 @@
 import { createHash } from "node:crypto";
 
 import { OPERATOR_CONTACT } from "../../shared/contact.js";
+import { contactIn, SEEN } from "../../shared/org-privacy.js";
 import { collisionKey, orgName, packageName, reversed } from "../../shared/package-segment.js";
+import { addressChoice, contactSection, NO_ADDRESS } from "./contact-pages.js";
 import { icon } from "./icons.js";
 import { iconPart } from "./icon-pages.js";
 import { withLogo } from "./logos.js";
@@ -60,10 +62,10 @@ export function page(title, body, { status = 200, cookies = [], user = null, ope
   const headers = new Headers({ ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
   if (script) headers.set("content-security-policy", policy(`${SCRIPT_HASH} ${script.hash}`, script.connects ? " connect-src 'self';" : ""));
   for (const value of cookies) headers.append("set-cookie", value);
-  const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a> <a href="/signup">Sign up</a></nav>' : "";
+  const visitor = open ? '<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/releases">Releases</a> <a href="/mcp">AI tools</a> <a href="/">Sign in</a> <a href="/signup">Sign up</a></nav>' : "";
   const nav =
     user &&
-    `<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/">Your packages</a>
+    `<nav><a href="/packages">Packages</a> <a href="/organizations">Organizations</a> <a href="/releases">Releases</a> <a href="/">Your packages</a>
      <a href="/orgs">Your organizations</a> <a href="/publish">Publish</a> <a href="/tokens">Tokens</a> <a class="who" href="/account">${avatar(user, 24)}Account</a>
      <a href="/mcp">AI tools</a>
      <form method="post" action="/logout"><button>Sign out ${escape(user.login)}</button></form></nav>`;
@@ -157,7 +159,7 @@ const USERNAME_REFUSALS = {
 const usernameField = (username, error) => `${error ? `<p class="notice" role="alert">${USERNAME_REFUSALS[error]}</p>` : ""}
   <label>Username <input name="username" required value="${escape(username)}" minlength="${MIN_USERNAME}" maxlength="${MAX_USERNAME}"
     autocomplete="username" autocapitalize="none" spellcheck="false"></label>
-  <p class="note">${USERNAME_REFUSALS.invalid_username} Members of your organizations see it. It is no claim to the organization of that name.</p>`;
+  <p class="note">${USERNAME_REFUSALS.invalid_username} Members of your organizations see it, and everybody does next to a comment that you write. It is no claim to the organization of that name.</p>`;
 
 /** For somebody who signed in with a service. `another` is true when they have an account already. */
 export function createAccountPage({ login }, service, { username, error, another }) {
@@ -323,11 +325,14 @@ export function packageList({ items, more }, logos, path, offset, pageSize) {
 export const repositoryLink = (url) =>
   /^https:\/\//.test(url ?? "") ? `<p><a rel="noreferrer nofollow" href="${escape(url)}">${escape(url)}</a></p>` : "";
 
+/** Where people talk about a version. Already escaped, for an attribute. */
+export const releaseHref = (org, name, version) => `/releases/${escape(org)}/${escape(name)}/${encodeURIComponent(version)}`;
+
 /** `scan` is that of the version in the first row. An owner can change the icon. */
 export function packagePage(user, found, scan, logos, isOwner) {
   const { org, name } = found;
   const rows = found.versions.map(
-    (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ` <a href="${filesHref(org, name, row.version)}">Files</a>`}</td>
+    (row) => `<tr><td><code>${escape(row.version)}</code>${row.yanked ? " (withdrawn)" : ` <a href="${filesHref(org, name, row.version)}">Files</a> <a href="${releaseHref(org, name, row.version)}">Comments</a>`}</td>
       <td>${day(row.received_at)}</td><td>${size(row.size)}</td><td>${row.publisher === null ? "" : escape(row.publisher)}</td>
       <td><form method="post" action="/packages/yank">${hidden({ org, name, version: row.version, yanked: row.yanked ? "no" : "yes" })}
         <button>${row.yanked ? "Restore" : "Withdraw"}</button></form></td></tr>`,
@@ -367,18 +372,18 @@ export function notClaimedPage(user, org, { error, detail }, status) {
 /** The tabs of "Your organizations": one for each way to claim. Each is a link, `/orgs?tab=`, and the first one is plain `/orgs`. */
 const ORG_TABS = { yours: "Yours", domain: "Claim with a domain", name: "Claim a short name", code: "Use a code" };
 
-/** `tab` is a key of ORG_TABS. Anything else shows the first. */
-export function orgsPage(user, orgs, proofs, providers, logos, operator = false, tab = "yours") {
+/** `tab` is a key of ORG_TABS. Anything else shows the first. `addresses` are those of the account, for the contact of a new org. */
+export function orgsPage(user, orgs, proofs, providers, logos, addresses, operator = false, tab = "yours") {
   const rows = orgs.map(
-    ({ org, role, verified_by: proof }) =>
-      `<tr><td>${withLogo(logos.org(org), `<a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a>`)}</td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
+    ({ org, role, verified_by: proof, contact_email: contact }) =>
+      `<tr><td>${withLogo(logos.org(org), `<a href="/orgs/${escape(org)}"><code>${escape(orgName(org))}</code></a>${contact === null && role === "owner" ? `<br><a class="note" href="/settings?org=${escape(org)}">Choose a contact email</a>` : ""}`)}</td><td>${escape(role)}</td><td>${proofText(proof, org)}</td></tr>`,
   );
   const shown = Object.hasOwn(ORG_TABS, tab) ? tab : "yours";
   const tabs = Object.entries(ORG_TABS).map(
     ([key, label]) => `<a href="/orgs${key === "yours" ? "" : `?tab=${key}`}"${key === shown ? ' aria-current="page"' : ""}>${label}</a>`,
   );
   const bodies = {
-    yours: () => `${claims(orgs, proofs)}${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>You are in no organization yet. Every package belongs to one.</p>"}${WAYS_TO_CLAIM}`,
+    yours: () => `${claims(orgs, proofs, addresses)}${rows.length ? table(["Organization", "Your role", "Ownership"], rows) : "<p>You are in no organization yet. Every package belongs to one.</p>"}${WAYS_TO_CLAIM}`,
     domain: () => `<p>If <code>acme.com</code> is yours, you can claim <code>com.acme</code>. The domain is the only proof you need.
        Its packages have names such as <code>com.acme.net.http</code>, without an <code>@</code>.</p>${DOMAIN_FORM}`,
     name: () => shortName(providers),
@@ -422,15 +427,16 @@ const shortName = (providers) => `<p>For <code>@acme</code>, with packages such 
      <p class="note">Is the name reserved? Then you need <a href="/orgs?tab=code">a code</a>.</p>`;
 
 /** What this person has shown in the last hour, by name, and what each name still needs. */
-function claims(orgs, proofs) {
+function claims(orgs, proofs, addresses) {
   const held = new Set(orgs.map(({ org }) => collisionKey(org)));
   const byName = new Map();
   for (const proof of proofs) {
     if (!held.has(proof.account)) byName.set(proof.account, [...(byName.get(proof.account) ?? []), proof]);
   }
   if (byName.size === 0) return "";
+  const choice = addressChoice("contact", addresses);
   const rows = [...byName].map(([name, shown]) => {
-    const claim = `<form method="post" action="/orgs">${hidden({ org: name })}<button>Claim ${escape(orgName(name))}</button></form>`;
+    const claim = choice ? `<button name="org" value="${escape(name)}">Claim ${escape(orgName(name))}</button>` : "needs a contact email";
     const row = (next) => `<tr><td><code>${escape(name)}</code></td><td>${[...new Set(shown.map((proof) => escape(placeOf(proof))))].join("<br>")}</td><td>${next}</td></tr>`;
     if (shown.some(({ provider }) => provider === "domain")) return row(claim);
     const domain = shown.some(({ provider }) => provider === "dns");
@@ -443,7 +449,11 @@ function claims(orgs, proofs) {
         : domain ? `needs an account of this name. ${GO_ON}` : `needs a domain of this name, or an account on a second host. ${GO_ON}`;
     return row(next);
   });
-  return `<h2>Names you started to claim</h2>${table(["Name", "You showed", ""], rows)}
+  // One form for all rows, so that the address is chosen once.
+  return `<h2>Names you started to claim</h2><form method="post" action="/orgs">
+     ${choice ? `<label>Contact email for a new organization ${choice}</label>
+       <p class="note">Everybody can see it once the organization has published a package. You can hide it on the page of the organization after you claim it.</p>` : NO_ADDRESS}
+     ${table(["Name", "You showed", ""], rows)}</form>
      <p class="note">What you showed counts for an hour.</p>${orgs.length ? "<h2>Your organizations</h2>" : ""}`;
 }
 
@@ -476,17 +486,19 @@ const byMail = (domain, mailboxes) =>
        <button>Use code</button></form>
      <h2>With a DNS record</h2>`;
 
-export function orgPage(user, org, logos, membership, { isOwner = false, canTransfer = false, keys = [], offset = 0, pageSize = 50 } = {}) {
+export function orgPage(user, org, logos, membership, { isOwner = false, canTransfer = false, keys = [], comments = [], offset = 0, pageSize = 50 } = {}) {
   const activity = org.activity.map(
     (row) => `<tr><td>${day(row.at)}</td><td>${escape(row.actor)}</td>
-      <td>${ACTIONS[row.action] ?? escape(row.action)}${/^(version|package|key|member)\./.test(row.action) ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
+      <td>${ACTIONS[row.action] ?? escape(row.action)}${/^(version|package|key|member|comment)\./.test(row.action) ? ` <code>${escape(row.subject)}</code>` : ""}</td></tr>`,
   );
   return page(
     orgName(org.slug),
     `<p>Ownership: ${proofText(org.verified_by, org.slug)}</p>
+     ${contactSection(org.slug, contactIn(org), SEEN.filter((one) => org[one] === 1), isOwner)}
      <h2>Packages</h2>${org.packages.items.length ? packageList(org.packages, logos, `/orgs/${escape(org.slug)}`, offset, pageSize) : "<p>None yet.</p>"}
      <p><a class="button" href="/publish?org=${escape(org.slug)}">Publish a package</a></p>
      ${isOwner ? iconPart({ org: org.slug }, logos.org(org.slug, 72), logos.hasOwn(org.slug)) : ""}
+     ${newComments(org.slug, comments)}
      <h2>Show that a repository is yours</h2>
      <p>A package names the repository of its code. To show that the repository belongs to this organization, add this line to its file
        <code>${escape(CONTROL_FILE)}</code>:</p><pre>${escape(controlLine(org.id))}</pre>
@@ -497,6 +509,14 @@ export function orgPage(user, org, logos, membership, { isOwner = false, canTran
      <h2>Latest changes</h2>${table(["Date", "By", "Change"], activity)}`,
     { user, logo: logos.org(org.slug, 40) },
   );
+}
+
+/** What others wrote last on the releases of an org, for its members. */
+function newComments(org, comments) {
+  if (comments.length === 0) return "";
+  const rows = comments.map(({ id, name, version, username, body, created_at: at }) => `<tr><td><a href="${releaseHref(org, name, version)}#c-${id}"><code>${escape(name)}</code> ${escape(version)}</a>
+    <br><span class="note" dir="auto">${escape([...body].slice(0, 120).join(""))}${[...body].length > 120 ? "…" : ""}</span></td><td>${escape(username)}</td><td>${day(at)}</td></tr>`);
+  return `<h2>New questions and comments</h2>${table(["On", "From", "Date"], rows)}`;
 }
 
 /** Ticked on a new token: what `zed publish` needs, or what an AI tool needs to search. */
@@ -554,6 +574,8 @@ const ACTIONS = {
   "org.claim": "claimed the organization",
   "org.give": "gave the organization to its owner",
   "org.code": "made a code for its owner",
+  "comment.remove": "removed a comment on",
+  "org.settings": "changed the contact or the privacy",
   "org.code.use": "took the organization with a code",
   "org.transfer.start": "offered the organization to somebody else",
   "org.transfer.approve": "agreed to take the organization",
