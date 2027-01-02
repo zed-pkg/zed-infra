@@ -15,7 +15,7 @@ import { tarEntry, tarGz } from "./archive.mjs";
 // waits for R2. D1 and R2 are real. `whileStoring` runs right after the version
 // is in R2 and before it is recorded.
 
-const SCOPES = ["upload", "yank"];
+const SCOPES = ["packages:create", "packages:publish", "packages:modify"];
 let mf;
 let db;
 let bucket;

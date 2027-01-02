@@ -2629,7 +2629,7 @@ test("a program gets a token that its person allows with a passkey", async () =>
   assert.doesNotMatch(outside, /zed on/, "only somebody signed in sees what it asks for");
   const { html } = await view(path, cookie);
   assert.match(html, /zed on &#60;box&#62;/);
-  assert.match(html, /Publish packages/);
+  assert.match(html, /<h3>Packages<\/h3><ul><li>Create new packages<\/li><li>Publish new versions<\/li><\/ul>/);
   assert.doesNotMatch(html, /Withdraw and restore/);
 
   // A signature for signing in, or for another program, allows nothing.
@@ -2649,7 +2649,7 @@ test("a program gets a token that its person allows with a passkey", async () =>
   assert.equal((got === first ? second : first).error, "expired_token", "one token only");
   assert.match((await view("/tokens", cookie)).html, /zed on &#60;box&#62;/);
   const row = await db.prepare("SELECT scopes, org, expires_at - created_at AS seconds FROM tokens WHERE token_sha256 = ?").bind(createHash("sha256").update(got.token).digest("hex")).first();
-  assert.deepEqual(row, { scopes: "upload", org: null, seconds: 86400 });
+  assert.deepEqual(row, { scopes: "packages:create packages:publish", org: null, seconds: 86400 });
 });
 
 test("a person without a passkey allows a program with the app, or refuses it", async () => {
@@ -3011,7 +3011,7 @@ test("an org with a signing key takes only what is signed with it", async () => 
   assert.equal((await keyPage(stranger)).status, 403);
   assert.equal((await add(stranger, one)).status, 403);
   const member = await signIn(1502, "signer-member");
-  await db.prepare("INSERT INTO org_members (org, user_id, role) SELECT 'signer', id, 'publisher' FROM users WHERE login = 'signer-member'").run();
+  await db.prepare("INSERT INTO org_members (org, user_id, role) SELECT 'signer', id, 'admin' FROM users WHERE login = 'signer-member'").run();
   assert.equal((await add(member, one)).status, 403);
   assert.doesNotMatch((await view("/orgs/signer", member)).html, /\/keys\?org/);
   const put = await call("registry", `${REGISTRY}/v1/orgs/signer/keys`, { method: "PUT", body: "{}", headers: { authorization: `Bearer ${token}` } });
@@ -3262,13 +3262,158 @@ test("anybody can read how to connect an AI tool, and a token for it may only re
   assert.match(open.html, /You need an account/);
   const ann = await signIn(9001, "site-ann");
   assert.doesNotMatch((await view("/mcp", ann)).html, /You need an account/);
-  const ticked = (html) => [...html.matchAll(/name="scope" value="(\w+)" checked/g)].map(([, scope]) => scope);
-  assert.deepEqual(ticked((await view("/tokens?for=mcp", ann)).html), ["read"]);
-  assert.deepEqual(ticked((await view("/tokens", ann)).html), ["upload"]);
+  const ticked = (html) => [...html.matchAll(/name="scope" value="([\w:]+)" checked/g)].map(([, scope]) => scope);
+  assert.deepEqual(ticked((await view("/tokens?for=mcp", ann)).html), ["mcp:read"]);
+  assert.deepEqual(ticked((await view("/tokens", ann)).html), ["packages:create", "packages:publish"]);
 
-  const made = await (await post("/tokens", ann, { name: "AI tool", org: "", days: "90", scope: "read" })).text();
+  const made = await (await post("/tokens", ann, { name: "AI tool", org: "", days: "90", scope: "mcp:read" })).text();
   const [token] = /zpkg_[\w-]{43}/.exec(made);
   assert.deepEqual(await status(publish(token, "site-acme", "net.http", "9.0.0")), [403, "token_scope"]);
+});
+
+const idIn = (html, login) => html.match(new RegExp(`<td>${login}(?: \\(you\\))?</td>(?:(?!</tr>).)*name="member" value="([^"]+)"`, "s"))?.[1];
+const nameOf = async (login) => (await db.prepare("SELECT username FROM users WHERE login = ?").bind(login).first()).username;
+const stale = (login, change = "- 601") => db.prepare(`UPDATE sessions SET created_at = created_at ${change} WHERE user_id = (SELECT id FROM users WHERE login = ?)`).bind(login).run();
+
+test("an owner invites somebody by email, who joins as a member and can be made an owner", async () => {
+  const boss = await signIn(7601, "crew-boss");
+  assert.equal((await claim(await tokenFor(boss), "crew-co")).status, 201);
+  assert.match((await view("/orgs/crew-co", boss)).html, /<td>crew-boss \(you\)<\/td>.*<option selected>owner<\/option>/s, "whoever claims it is its owner");
+  await mails();
+  const ask = (fields, cookie = boss) => post("/members/invite", cookie, { org: "crew-co", role: "member", ...fields });
+  await stale("crew-boss");
+  assert.equal((await ask({ email: "mate@crew.test" })).status, 403, "a stolen cookie is not enough");
+  await stale("crew-boss", "+ 601");
+  assert.match(await (await ask({ email: "Mate@crew.test" })).text(), /We wrote to <strong>mate@crew\.test/);
+  const [mail] = await mails();
+  assert.equal(mail.to, "mate@crew.test");
+  const path = mail.text.match(/https:\/\/app\.zpkg\.net(\/invites\/[0-9a-f-]{36})/)[1];
+  const id = path.split("/").at(-1);
+
+  const outside = await view(path);
+  assert.match(outside.html, /Sign in to an account with the email address/);
+  assert.doesNotMatch(outside.html, /crew-co|mate@/);
+  const thief = await signIn(7602, "crew-thief");
+  assert.deepEqual([(await view(path, thief)).status, (await post("/invites/accept", thief, { id })).status], [404, 404], "the link alone is worth nothing");
+
+  const mate = await signIn(7603, "crew-mate", { email: "mate@crew.test" });
+  assert.match((await view("/", mate)).html, /You are invited to join <code>@crew-co<\/code> as a member/);
+  assert.match((await view(path, mate)).html, /Join as a member/);
+  assert.equal((await post("/invites/accept", mate, { id })).headers.get("location"), "/orgs/crew-co#members");
+  const seen = (await view("/orgs/crew-co", mate)).html;
+  assert.doesNotMatch(seen, /Invite somebody|action="\/members\/role"/);
+  assert.match(seen, /joined as <code>member<\/code>/);
+  assert.doesNotMatch((await view("/", mate)).html, /You are invited/);
+
+  const mateId = idIn((await view("/orgs/crew-co", boss)).html, "crew-mate");
+  assert.equal((await post("/members/role", mate, { org: "crew-co", member: mateId, role: "owner" })).status, 403);
+  assert.equal((await post("/members/role", boss, { org: "crew-co", member: mateId, role: "owner" })).status, 303);
+  assert.match((await view("/orgs/crew-co", mate)).html, /Invite somebody/);
+  const bossId = idIn((await view("/orgs/crew-co", mate)).html, "crew-boss");
+  assert.equal((await post("/members/remove", mate, { org: "crew-co", member: bossId })).status, 303);
+  assert.equal((await view("/orgs/crew-co", boss)).status, 404, "nothing published, so it is not public either");
+  assert.equal((await post("/members/remove", mate, { org: "crew-co", member: mateId })).status, 409, "the last owner stays");
+});
+
+test("an invitation works when no message can be sent", async () => {
+  const boss = await signIn(7611, "mute-boss");
+  await claim(await tokenFor(boss), "mute-co");
+  const html = await (await post("/members/invite", boss, { org: "mute-co", role: "admin", email: "hostmaster@mute.test" })).text();
+  const path = html.match(/pass on this address yourself.*?(\/invites\/[0-9a-f-]{36})/s)[1];
+  const guest = await signIn(7612, "mute-guest", { email: "hostmaster@mute.test" });
+  assert.match((await view(path, guest)).html, /Join as an admin/);
+  assert.match((await view(path, boss)).html, /Pass on this address to hostmaster@mute\.test/);
+  assert.equal((await post("/invites/decline", guest, { id: path.split("/").at(-1) })).status, 303);
+  assert.equal((await view(path, guest)).status, 404);
+});
+
+test("a token makes new packages, new versions and other changes only with the permission for each", async () => {
+  const cookie = await signIn(7621, "fine-ann");
+  assert.equal((await claim(await tokenFor(cookie), "fine-co")).status, 201);
+  const only = (...scope) => tokenFor(cookie, { scope });
+  const [maker, releaser] = [await only("packages:create"), await only("packages:publish")];
+  assert.deepEqual(await status(publish(releaser, "fine-co", "p.a")), [403, "token_scope"]);
+  assert.equal(await db.prepare("SELECT 1 FROM packages WHERE org = 'fine-co'").first(), null, "a refused upload reserves no name");
+  assert.equal((await publish(maker, "fine-co", "p.a")).status, 201);
+  assert.deepEqual(await status(publish(maker, "fine-co", "p.a", "1.0.1")), [403, "token_scope"]);
+  assert.equal((await publish(releaser, "fine-co", "p.a", "1.0.1")).status, 201);
+  assert.deepEqual(await status(yankAs(releaser, "fine-co", "p.a", "1.0.1", true)), [403, "token_scope"]);
+  assert.equal((await yankAs(await only("packages:modify"), "fine-co", "p.a", "1.0.1", true)).status, 200);
+
+  await stale("fine-ann");
+  for (const scope of ["packages:admin", "orgs:modify", "orgs:admin"]) assert.equal(await only(scope), undefined, `${scope} needs a new sign-in`);
+  assert.match(await only("packages:publish"), /^zpkg_/);
+  await stale("fine-ann", "+ 601");
+  assert.match((await view("/tokens", cookie)).html, /<code title="Create new packages">packages:create<\/code>/);
+});
+
+const askAs = async (token, method, path, body) => {
+  const response = await call("registry", `${REGISTRY}/v1/${path}`, { method, headers: { ...(token && { authorization: `Bearer ${token}` }) }, ...(body && { body: JSON.stringify(body) }) });
+  return { status: response.status, ...(await response.json()) };
+};
+
+test("a token manages members as far as its permissions and its person's role go", async () => {
+  const boss = await signIn(7631, "api-boss");
+  assert.equal((await claim(await tokenFor(boss), "api-co")).status, 201);
+  const guest = await signIn(7632, "api-guest", { email: "guest@api.test" });
+  const name = await nameOf("api-guest");
+  const [all, modify, other] = [await tokenFor(boss, { scope: ["orgs:modify", "orgs:admin"] }), await tokenFor(boss, { scope: ["orgs:modify"] }), await tokenFor(boss, { scope: ["mcp:write"] })];
+  const refusal = async (...args) => { const { status: code, error } = await askAs(...args); return [code, error]; };
+
+  assert.deepEqual(await refusal(null, "GET", "orgs/api-co/members"), [401, "unauthorized"]);
+  assert.deepEqual(await refusal(OPERATOR, "GET", "orgs/api-co/members"), [403, "forbidden"]);
+  assert.deepEqual(await refusal(other, "GET", "orgs/api-co/members"), [403, "token_scope"]);
+  assert.deepEqual(await refusal(await tokenFor(guest, { scope: ["orgs:modify"] }), "GET", "orgs/api-co/members"), [403, "not_an_org_member"]);
+  assert.deepEqual(await refusal(modify, "POST", "orgs/api-co/invites", { email: "guest@api.test", role: "admin" }), [403, "token_scope"]);
+  assert.deepEqual(await refusal(modify, "POST", "orgs/api-co/invites", { email: "no address" }), [422, "invalid_email"]);
+
+  const made = await askAs(modify, "POST", "orgs/api-co/invites", { email: "guest@api.test" });
+  assert.deepEqual([made.status, made.role, made.mailed, made.page], [201, "member", false, `${SITE}/invites/${made.id}`]);
+  assert.deepEqual(await refusal(modify, "POST", "orgs/api-co/invites", { email: "guest@api.test" }), [409, "already_invited"]);
+  assert.equal((await askAs(modify, "DELETE", `orgs/api-co/invites/${made.id}`)).status, 200);
+  const again = await askAs(modify, "POST", "orgs/api-co/invites", { email: "guest@api.test" });
+  assert.equal((await post("/invites/accept", guest, { id: again.id })).status, 303);
+
+  assert.deepEqual(await refusal(modify, "PUT", `orgs/api-co/members/${name}`, { role: "admin" }), [403, "token_scope"]);
+  assert.equal((await askAs(all, "PUT", `orgs/api-co/members/${name}`, { role: "admin" })).status, 200);
+  const listed = await askAs(modify, "GET", "orgs/api-co/members");
+  assert.deepEqual([listed.your_role, listed.members.map(({ role }) => role), listed.invites], ["owner", ["owner", "admin"], []]);
+  assert.deepEqual(await refusal(modify, "DELETE", `orgs/api-co/members/${name}`), [403, "token_scope"], "an admin takes the larger permission");
+
+  // The permission is there, but the role is not.
+  const guestAll = await tokenFor(guest, { scope: ["orgs:modify", "orgs:admin"] });
+  assert.deepEqual(await refusal(guestAll, "PUT", `orgs/api-co/members/${name}`, { role: "owner" }), [403, "role_too_low"]);
+  const bossName = await nameOf("api-boss");
+  assert.deepEqual(await refusal(guestAll, "DELETE", `orgs/api-co/members/${bossName}`), [403, "role_too_low"]);
+  assert.deepEqual(await refusal(all, "DELETE", `orgs/api-co/members/${bossName}`), [409, "last_owner"]);
+  assert.equal((await askAs(all, "DELETE", `orgs/api-co/members/${name}`)).status, 200);
+  assert.deepEqual(await refusal(guestAll, "GET", "orgs/api-co/members"), [403, "not_an_org_member"]);
+  assert.deepEqual(await refusal(all, "DELETE", `orgs/api-co/members/${name}`), [404, "no_such_member"]);
+
+  assert.equal((await claim(await tokenFor(boss), "api-two")).status, 201);
+  const one = await tokenFor(boss, { org: "api-co", scope: ["orgs:modify"] });
+  assert.deepEqual([(await askAs(one, "GET", "orgs/api-co/members")).status, await refusal(one, "GET", "orgs/api-two/members")], [200, [403, "not_an_org_member"]]);
+});
+
+test("a token moves a package to another name, and back", async () => {
+  const cookie = await signIn(7641, "api-mover");
+  const plain = await tokenFor(cookie);
+  for (const slug of ["move-one", "move-two"]) assert.equal((await claim(plain, slug)).status, 201);
+  assert.equal((await publish(plain, "move-one", "net.http")).status, 201);
+  const mover = await tokenFor(cookie, { scope: ["packages:admin"] });
+  const path = "packages/move-one/net.http/move";
+  const refusal = async (...args) => { const { status: code, error } = await askAs(...args); return [code, error]; };
+  assert.deepEqual(await refusal(plain, "POST", path, { to: "@move-two.net.http" }), [403, "token_scope"]);
+  assert.deepEqual(await refusal(mover, "POST", path, { to: "nonsense" }), [422, "invalid_name"]);
+  assert.deepEqual(await refusal(await tokenFor(cookie, { org: "move-one", scope: ["packages:admin"] }), "POST", path, { to: "@move-two.net.http" }), [403, "not_an_org_member"]);
+  assert.deepEqual(await refusal(mover, "DELETE", path), [409, "no_such_move"]);
+  const moved = await askAs(mover, "POST", path, { to: "@move-two.net.http" });
+  assert.deepEqual([moved.status, moved.package, moved.moved_to, moved.done], [200, "@move-one.net.http", "@move-two.net.http", true]);
+  assert.deepEqual(await status(publish(plain, "move-one", "net.http", "1.0.1")), [409, "package_moved"]);
+  assert.equal((await askAs(mover, "DELETE", path)).status, 200);
+  assert.equal((await publish(plain, "move-one", "net.http", "1.0.1")).status, 201);
+  const stranger = await tokenFor(await signIn(7642, "api-stranger"), { scope: ["packages:admin"] });
+  assert.deepEqual(await refusal(stranger, "POST", path, { to: "@move-two.net.http" }), [403, "not_an_owner"]);
 });
 
 test("a person publishes a file on the website", async () => {
@@ -3448,7 +3593,7 @@ test("anybody can go from all packages to an org and its packages", async () => 
   await db.prepare("UPDATE versions SET removed_at = 1 WHERE org = 'open-org' AND version = '1.1.0'").run();
   assert.doesNotMatch((await view("/packages/open-org/net.http")).html, /1\.1\.0/, "a version that was taken down");
   await db.prepare("UPDATE versions SET removed_at = NULL WHERE org = 'open-org'").run();
-  assert.match((await view("/orgs/open-org", pat)).html, /<h2>Members/, "a member still sees everything");
+  assert.match((await view("/orgs/open-org", pat)).html, /<h2 id="members">Members/, "a member still sees everything");
 });
 
 /** A square PNG of one grey. */
@@ -3530,8 +3675,8 @@ test("orgs and packages have pictures, also in the search", async () => {
   assert.equal((await sendIcon(eve, { org: "icon-org", remove: "yes" })).status, 404);
   assert.equal((await sendIcon("", { org: "icon-org" }, icon)).headers.get("location"), "/");
   assert.equal((await sendIcon(ida, { org: "icon-org" }, icon, "https://evil.test")).status, 403);
-  await db.prepare("INSERT INTO org_members SELECT 'icon-org', id, 'publisher' FROM users WHERE login = 'icon-eve'").run();
-  assert.equal((await sendIcon(eve, { org: "icon-org" }, icon)).status, 404, "a publisher is no owner");
+  await db.prepare("INSERT INTO org_members SELECT 'icon-org', id, 'member' FROM users WHERE login = 'icon-eve'").run();
+  assert.equal((await sendIcon(eve, { org: "icon-org" }, icon)).status, 404, "a member is no owner");
   assert.doesNotMatch((await view("/orgs/icon-org", eve)).html, /action="\/icons"/);
   for (const bad of ["<svg/>", png(16), Buffer.alloc(200 * 1024)]) assert.equal((await sendIcon(ida, { org: "icon-org" }, bad)).status, 400);
   assert.equal((await sendIcon(ida, { org: "icon-org" })).status, 400);
@@ -3993,7 +4138,7 @@ test("either person can stop a transfer from an old session", async () => {
   const id = headers.get("location").split("/").at(-1);
   const page = async () => (await call("app", `${SITE}/transfers/${id}`, { headers: { cookie: taker } })).text();
   assert.doesNotMatch(await page(), /can no longer hand/);
-  await db.prepare("UPDATE org_members SET role = 'publisher' WHERE org = 'keeper'").run();
+  await db.prepare("UPDATE org_members SET role = 'admin' WHERE org = 'keeper'").run();
   assert.match(await page(), /can no longer hand/);
   await db.prepare("UPDATE org_members SET role = 'owner' WHERE org = 'keeper'").run();
   await db.prepare("UPDATE sessions SET created_at = 1").run();

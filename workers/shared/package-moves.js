@@ -248,3 +248,22 @@ export async function moveNotices(db, userId, now = unixNow()) {
   ]);
   return [...own.results, ...offers.results].map(present);
 }
+
+/** The id of the move of this package that is under way, or null. */
+export const openMove = async (db, org, name) =>
+  (await db.prepare("SELECT id FROM package_moves WHERE org = ? AND name = ? AND ended_at IS NULL").bind(org, name).first())?.id ?? null;
+
+/** Why something was refused, for a page or a program. */
+export const MOVE_REFUSALS = {
+  not_an_owner: "Only an owner of its organization can do this.",
+  already_moved: "This package has moved already.",
+  nothing_published: "Nothing was published under this name, so there is nothing to move. Publish under the new name instead.",
+  move_open: "This package already has an open move. Stop it first.",
+  same_name: "That is the name it has now.",
+  no_such_org: "Nobody has claimed the organization in that name. Claim it first, or check the spelling.",
+  name_not_free: "That name is not free. Another package there has almost the same name, or has moved away from it.",
+  too_many_moves: "You have started as many moves as you may in one day. Try again tomorrow.",
+  no_such_move: "This move has ended, or it belongs to organizations that you do not own.",
+  no_longer_possible: "This move is no longer possible. The person who started it may have left, or the new name was taken.",
+  org_busy: "Somebody is publishing to this organization right now. Try again in a minute.",
+};
