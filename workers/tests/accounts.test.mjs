@@ -2221,6 +2221,12 @@ test("the link in the warning stops the wait without signing in, and opening it 
   assert.equal(await one.waiting(), true);
   await post("/account/emails/stop", one.cookie);
   assert.equal(await one.waiting(), false);
+
+  // The page after the link shows what still waits in the account that is signed in, and not what just stopped.
+  await other.confirm((await other.begin()).html);
+  const stopAs = async (cookie) => (await post("/account/emails/stop", cookie, { key: stopKey((await one.confirm((await one.begin()).html)).after[0]) })).text();
+  assert.match(await stopAs(other.cookie), /cannot read the inbox of <strong>lost-17702@x\.test/);
+  assert.doesNotMatch(await stopAs(one.cookie), /cannot read the inbox/);
 });
 
 test("a wait takes the app, and another app, another primary address or too much time ends it", async () => {

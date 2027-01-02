@@ -61,10 +61,13 @@ command -v skopeo >/dev/null 2>&1 || {
   printf 'error: skopeo is required\n' >&2
   exit 69
 }
-command -v python3 >/dev/null 2>&1 || {
-  printf 'error: python3 is required for manifest verification\n' >&2
+# Lambda takes only a single image. Tried before anything is copied, because an
+# old Node cannot run it.
+single_image="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/check-single-image.mts"
+if [[ $mode == lambda ]] && ! node "$single_image" <<<'{}'; then
+  printf 'error: Node.js 22.18 or newer is required for manifest verification\n' >&2
   exit 69
-}
+fi
 
 skopeo "${copy_args[@]}"
 
@@ -89,12 +92,7 @@ else
     exit 70
   }
 
-  skopeo inspect --raw "docker://$destination_ref" | python3 -c '
-import json, sys
-manifest = json.load(sys.stdin)
-if "manifests" in manifest:
-    raise SystemExit("error: Lambda destination is still a multi-architecture index")
-'
+  skopeo inspect --raw "docker://$destination_ref" | node "$single_image"
 fi
 
 printf 'verified_destination=%s@%s\n' "${destination_ref%:*}" "$destination_digest"
