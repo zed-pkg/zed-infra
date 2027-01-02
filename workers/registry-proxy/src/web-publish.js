@@ -33,7 +33,7 @@ const mistake = (detail) => new Refusal(422, "invalid_form", detail);
 /** `{ status, body }`, as for a publish from the command line. */
 export async function webPublish(request, env, userId) {
   try {
-    return await publish(request, env, { userId, tokenOrg: null, scopes: ["upload"] });
+    return await publish(request, env, { userId, tokenOrg: null, scopes: ["packages:create", "packages:publish"] });
   } catch (error) {
     if (error instanceof Refusal) return error.answer;
     if (error instanceof BadArchive) return { status: 422, body: { error: "invalid_artifact", detail: error.message } };

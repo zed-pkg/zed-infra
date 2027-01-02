@@ -46,7 +46,7 @@ export const site = {
         if (!isPackageCoordinate(org, name) || typeof version !== "string") {
           return jsonResponse({ error: "not_found", detail: "no such version" }, 404);
         }
-        const principal = { userId, tokenOrg: null, scopes: ["yank"] };
+        const principal = { userId, tokenOrg: null, scopes: ["packages:modify"] };
         const result = await setYanked(principal, env, { org, name, version }, yanked);
         return jsonResponse(result.body, result.status);
       }

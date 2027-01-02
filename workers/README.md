@@ -15,7 +15,7 @@ cannot: GitHub and *public* native registries as a read-only backup when
 | `user-proxy` | `user.zpkg.net` | Redirects to `app.zpkg.net`. |
 | `accounts` | `auth.zpkg.net` | The website `app.zpkg.net`: sign in with GitHub, GitLab, Google or Atlassian and a code from an authenticator app, packages, organizations and tokens. Anybody can look at `/packages`, `/orgs/<org>` and `/packages/<org>/<name>` without signing in. It reads the `zpkg-registry` D1 database and has no access to R2. To claim an organization, publish or withdraw a version it asks `registry-proxy` through the entry point `site`, which has no address. `auth.zpkg.net` only leads to the website, and is where the providers return to. |
 | `org-proxy` | `org.zpkg.net` | Originless Custom Domain for organization login. `/zed-pkg`, `/orgs/zed-pkg`, and `/login?org=zed-pkg` redirect only to `https://app.zpkg.net/orgs`. Unknown paths and untrusted redirect input fail before I/O. |
-| `mcp` | `mcp.zpkg.net` | The registry for AI tools, over the Model Context Protocol at `/mcp`. Needs a token that may `read`, and changes nothing. Searches by meaning with Workers AI and Vectorize, also for the website and the registry. `app.zpkg.net/mcp` explains it to users. |
+| `mcp` | `mcp.zpkg.net` | The registry for AI tools, over the Model Context Protocol at `/mcp`. Needs a token with `mcp:read`, or with `mcp:write` for tools that make changes, which it asks the registry for with that token. Searches by meaning with Workers AI and Vectorize, also for the website and the registry. `app.zpkg.net/mcp` explains it to users. |
 | `scanner` | none | Scans published versions for leaked secrets and hidden code, on a schedule. Publishing scans new versions by itself. |
 
 `cdn.zpkg.net` uses its existing proxied DNS record plus the exact
@@ -106,6 +106,41 @@ The canonical payload shape is owned by `zed-pkg/zed-interfaces`
 and certificate. It never accepts an arbitrary `next`, `return_to`, or target
 origin. `api`, `registry`, `app`, `user`, and `web` remain Worker Routes in
 front of existing proxied DNS records.
+
+## Mirror of other registries
+
+`registry.zpkg.net/v1/mirror/<registry>/` answers npm, uv, pip, Cargo, Go and
+Maven in their own protocols (`shared/native-mirror.js`):
+
+| Registry | Setting |
+| --- | --- |
+| npm | `registry=https://registry.zpkg.net/v1/mirror/npm/` |
+| PyPI | `--default-index https://registry.zpkg.net/v1/mirror/pypi/simple` |
+| crates.io | `sparse+https://registry.zpkg.net/v1/mirror/crates-io/index/` |
+| Go | `GOPROXY=https://registry.zpkg.net/v1/mirror/go-proxy` |
+| Maven Central | `https://registry.zpkg.net/v1/mirror/maven` |
+
+Lists of versions always come from the registry itself. Published files of up
+to 64 MB are kept in R2. After 24 hours a copy is used again only if the
+registry still has the file, or is down. The mirror does not read D1, takes no
+login, and has public packages only. Files count towards the download limits
+below; lists of versions count only towards the minute limit.
+
+It works without a bucket, and then keeps nothing. To keep files, first create
+`zed-pkg-mirror` (`terraform/cloudflare/main.tf`), and only then add this to
+`registry-proxy/wrangler.toml`. A deploy fails while the bucket is missing.
+
+```toml
+[[r2_buckets]]
+binding = "MIRROR"
+bucket_name = "zed-pkg-mirror"
+
+# How many new files one address may add to the mirror.
+[[ratelimits]]
+name = "MIRROR_KEEP_LIMIT"
+namespace_id = "7313"
+simple = { limit = 1000, period = 60 }
+```
 
 ## Deploy
 
