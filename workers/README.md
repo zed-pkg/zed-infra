@@ -109,8 +109,8 @@ front of existing proxied DNS records.
 
 ## Mirror of other registries
 
-`registry.zpkg.net/v1/mirror/<registry>/` answers npm, uv, pip, Cargo, Go and
-Maven in their own protocols (`shared/native-mirror.js`):
+`registry.zpkg.net/v1/mirror/<registry>/` answers npm, uv, pip, Cargo and Go
+in their own protocols (`shared/native-mirror.js`):
 
 | Registry | Setting |
 | --- | --- |
@@ -118,7 +118,11 @@ Maven in their own protocols (`shared/native-mirror.js`):
 | PyPI | `--default-index https://registry.zpkg.net/v1/mirror/pypi/simple` |
 | crates.io | `sparse+https://registry.zpkg.net/v1/mirror/crates-io/index/` |
 | Go | `GOPROXY=https://registry.zpkg.net/v1/mirror/go-proxy` |
-| Maven Central | `https://registry.zpkg.net/v1/mirror/maven` |
+
+Maven Central is not mirrored. Its
+[terms](https://central.sonatype.org/terms.html) do not allow that without
+permission, and it answers Workers with 403. Maven projects use Maven Central
+directly.
 
 Lists of versions always come from the registry itself. Published files of up
 to 64 MB are kept in R2. After 24 hours a copy is used again only if the
