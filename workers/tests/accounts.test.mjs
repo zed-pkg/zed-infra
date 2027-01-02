@@ -210,6 +210,7 @@ before(async () => {
             export class Mail extends WorkerEntrypoint {
               async send(message) {
                 if (message.to.startsWith("hostmaster@")) throw Object.assign(new Error("no"), { code: "E_RECIPIENT_SUPPRESSED" });
+                if (message.to.startsWith("broken@")) throw Object.assign(new Error("no"), { code: "E_DELIVERY_FAILED" });
                 sent.push(message);
                 return { messageId: "1" };
               }
@@ -283,9 +284,25 @@ async function codeFor(signup) {
   return codeAt(await openSecret(TOTP_KEY, (app ?? choice).secret), present());
 }
 
+/** Enters the code from the message that was sent last, where a service opens an account for the first time. */
+async function enterInboxCode(signup) {
+  const [message] = (await mails()).slice(-1);
+  assert.match(message.text, /wants to open your account/);
+  return post("/verify/email", signup, { code: message.text.match(/^\d{6}$/m)[0] });
+}
+
 /** Enters the code, and goes on past the recovery codes of a new app. */
 async function enterCode(signup) {
-  const entered = await post("/verify", signup, { code: await codeFor(signup) });
+  // An account without an app takes the code from the inbox first.
+  if ((await view("/verify", signup)).headers.get("location") === "/verify/email") {
+    assert.equal((await post("/verify/email/send", signup)).status, 303);
+    assert.equal((await enterInboxCode(signup)).headers.get("location"), "/verify");
+  }
+  let entered = await post("/verify", signup, { code: await codeFor(signup) });
+  if (entered.headers.get("location") === "/verify/email") {
+    assert.equal(cookieFrom(entered, "__Host-zpkg_session"), undefined, "the inbox is still to come");
+    entered = await enterInboxCode(signup);
+  }
   const html = await entered.text();
   const next = html.match(/href="([^"]+)">I have saved them/)?.[1];
   return { status: next ? 303 : entered.status, location: next ?? entered.headers.get("location"), cookie: cookieFrom(entered, "__Host-zpkg_session"), html };
@@ -1447,6 +1464,175 @@ test("wrong codes in a row make everybody wait longer each time, and a recovery 
   assert.deepEqual([tries, wait], [0, 0], "the right code starts over");
 });
 
+/** A Google account opens an account here, and then GitHub names the same address for the first time. */
+async function firstTime(id, { more = [], gmail = `inbox-${id}@x.test` } = {}) {
+  await db.prepare("DELETE FROM email_codes").run();
+  claims.google = { sub: `g-${id}`, name: `Inbox ${id}`, email: gmail, email_verified: true };
+  const { cookie } = await signInWith("google");
+  const account = await userIdOf(`Inbox ${id} (Google)`);
+  await mails();
+  const again = async () => {
+    profile = { id, login: `inbox-${id}`, email: gmail, more };
+    const { signup } = await offered("/login?with=github");
+    assert.equal((await post("/choose", signup, { account })).headers.get("location"), "/verify");
+    return signup;
+  };
+  const linked = async () => (await db.prepare("SELECT 1 FROM identities WHERE provider = 'github' AND subject = ?").bind(String(id)).first()) !== null;
+  return { cookie, account, again, linked, email: gmail };
+}
+const inbox = async (signup, code) => {
+  const answer = await post("/verify/email", signup, { code });
+  return { status: answer.status, location: answer.headers.get("location"), cookie: cookieFrom(answer, "__Host-zpkg_session"), html: await answer.text() };
+};
+const codeIn = ({ text }) => text.match(/^\d{6}$/m)[0];
+
+test("a service that opens an account for the first time takes a code from its inbox, once", async () => {
+  const { again, linked, email } = await firstTime(17600);
+  const signup = await again();
+  // Nothing is mailed before the code from the app.
+  assert.equal((await view("/verify/email", signup)).headers.get("location"), "/verify");
+  assert.equal((await post("/verify/email/send", signup)).headers.get("location"), "/verify");
+  assert.equal((await inbox(signup, "000000")).location, "/verify");
+  const right = await codeFor(signup);
+  assert.equal((await enters(signup, wrongFor(right))).status, 400);
+  assert.deepEqual(await mails(), []);
+
+  const entered = await enters(signup, await codeFor(signup));
+  assert.deepEqual([entered.status, entered.location, entered.cookie], [303, "/verify/email", undefined]);
+  const [message, ...others] = await mails();
+  assert.deepEqual([message.to, others.length], [email, 0]);
+  assert.match(message.text, /open your account at https:\/\/app\.zpkg\.net with a GitHub account/);
+  for (let n = 0; n < 2; n += 1) assert.match((await view("/verify/email", signup)).html, /inbox-17600@x\.test/);
+  assert.equal((await view("/verify", signup)).headers.get("location"), "/verify/email");
+  assert.deepEqual(await mails(), [], "opening a page sends nothing");
+  assert.equal(await linked(), false);
+
+  const wrong = await inbox(signup, wrongFor(codeIn(message)));
+  assert.deepEqual([wrong.status, wrong.cookie], [400, undefined]);
+  assert.equal((await post("/verify/email", signup, { code: codeIn(message) }, "https://evil.example")).status, 403);
+  assert.equal(await linked(), false);
+  const both = await Promise.all([inbox(signup, codeIn(message)), inbox(signup, codeIn(message))]);
+  assert.equal(both.filter(({ cookie }) => cookie).length, 1, "it works once");
+  assert.equal(await linked(), true);
+
+  // From then on the app is enough.
+  const next = await enters(...(await again().then(async (one) => [one, await codeFor(one)])));
+  assert.deepEqual([next.location, Boolean(next.cookie)], ["/", true]);
+  assert.deepEqual(await mails(), []);
+});
+
+test("the inbox is that of the primary address, and its code is for one service and one account", async () => {
+  const { again, linked, cookie, account } = await firstTime(17601, { more: [] });
+  // The account gets another address and makes it the primary one.
+  claims.gitlab = { sub: "17601", nickname: "main-17601", email: "main-17601@x.test", email_verified: true };
+  await db.batch([
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('gitlab', '17601', ?, 'main-17601 (GitLab)', 1)").bind(account),
+    db.prepare("INSERT INTO identity_emails (provider, subject, email, is_main) VALUES ('gitlab', '17601', 'main-17601@x.test', 1)"),
+    db.prepare("UPDATE users SET primary_email = 'main-17601@x.test' WHERE id = ?").bind(account),
+  ]);
+  assert.match((await view("/account", cookie)).html, /Primary email: <strong>main-17601@x\.test/);
+  const signup = await again();
+  await enters(signup, await codeFor(signup));
+  const [message] = await mails();
+  assert.equal(message.to, "main-17601@x.test", "not the address that led here");
+
+  // A code for a change of addresses does not do, nor one for another service.
+  const other = async (purpose) => {
+    const hash = createHash("sha256").update(JSON.stringify(["zpkg-email", account, "main-17601@x.test", purpose, "123456"])).digest("hex");
+    await db.prepare("UPDATE email_codes SET tries = 0, code_sha256 = ?").bind(hash).run();
+    return inbox(signup, "123456");
+  };
+  for (const purpose of ["add:main-17601@x.test", "open:gitlab:17601", "open:github:176010"]) assert.equal((await other(purpose)).status, 400, purpose);
+  assert.equal(await linked(), false);
+  assert.equal((await other("open:github:17601")).status, 303);
+  assert.equal(await linked(), true);
+});
+
+test("an account without an app takes the inbox first, and does not name an address that was not shown", async () => {
+  const { again, linked, account } = await firstTime(17602);
+  await db.batch([
+    db.prepare("DELETE FROM recovery_codes WHERE user_id = ?").bind(account),
+    db.prepare("DELETE FROM authenticators WHERE user_id = ?").bind(account),
+    db.prepare("INSERT INTO identities (provider, subject, user_id, login, added_at) VALUES ('gitlab', '17602', ?, 'x (GitLab)', 1)").bind(account),
+    db.prepare("INSERT INTO identity_emails (provider, subject, email, is_main) VALUES ('gitlab', '17602', 'secret-17602@x.test', 1)"),
+    db.prepare("UPDATE users SET primary_email = 'secret-17602@x.test' WHERE id = ?").bind(account),
+  ]);
+  const signup = await again();
+  // Whoever has only an old address cannot connect their own app.
+  assert.equal((await view("/verify", signup)).headers.get("location"), "/verify/email");
+  assert.equal((await enters(signup, await codeFor(signup))).location, "/verify/email");
+  assert.equal(await db.prepare("SELECT 1 FROM authenticators WHERE user_id = ?").bind(account).first(), null);
+  const { html } = await view("/verify/email", signup);
+  assert.match(html, /the primary address of this account/);
+  assert.match(html, /Send me a code/);
+  assert.doesNotMatch(html, /name="code"/);
+  assert.deepEqual(await mails(), [], "only the button sends");
+  await post("/verify/email/send", signup);
+  const [message] = await mails();
+  assert.equal(message.to, "secret-17602@x.test");
+  assert.doesNotMatch((await view("/verify/email", signup)).html, /secret-17602/);
+  const wrong = await inbox(signup, wrongFor(codeIn(message)));
+  assert.equal(wrong.status, 400);
+  assert.doesNotMatch(wrong.html, /secret-17602/);
+  assert.deepEqual([(await inbox(signup, codeIn(message))).location, await linked()], ["/verify", false]);
+  assert.match((await view("/verify", signup)).html, /otpauth/);
+  assert.ok((await enterCode(signup)).cookie);
+  assert.equal(await linked(), true);
+});
+
+test("messages for a sign-in are counted apart, and a message that fails opens nothing", async () => {
+  const { again, linked, account, cookie } = await firstTime(17603);
+  const signup = await again();
+  await enters(signup, await codeFor(signup));
+  for (let n = 0; n < 4; n += 1) assert.equal((await post("/verify/email/send", signup)).status, 303);
+  const fifth = (await mails()).at(-1);
+  const full = await post("/verify/email/send", signup);
+  assert.equal(full.status, 429);
+  assert.match(await full.text(), /Enough messages were sent today/);
+  assert.equal((await sendTo("new-17603@mail.test", cookie)).status, 200, "the person can still change addresses");
+  await mails();
+  assert.equal((await inbox(signup, codeIn(fifth))).status, 303, "a code for a change does not replace it");
+  assert.equal(await linked(), true);
+
+  // The other way round: all messages for changes are used up.
+  const next = await firstTime(17604);
+  const row = db.prepare("INSERT INTO email_codes (user_id, email, code_sha256, sent_at) VALUES (?, ?, '', unixepoch())");
+  await db.batch(Array.from({ length: 200 }, (_, n) => row.bind(account, `x-${n}@x.test`)));
+  assert.equal((await sendTo("more-17603@mail.test", cookie)).status, 429);
+  const open = await next.again();
+  assert.equal((await enters(open, await codeFor(open))).location, "/verify/email");
+  assert.equal((await enterInboxCode(open)).status, 303);
+  assert.equal(await next.linked(), true);
+
+  const failing = await firstTime(17605, { gmail: "hostmaster@inbox-17605.test" });
+  const stuck = await failing.again();
+  const answer = await enters(stuck, await codeFor(stuck));
+  assert.deepEqual([answer.status, answer.cookie], [502, undefined]);
+  assert.match(answer.html, /could not send the message/);
+  assert.equal(await failing.linked(), false);
+});
+
+test("a recovery code needs the inbox too, and another app in the meantime asks again", async () => {
+  const { again, linked, account } = await firstTime(17606);
+  const recovery = "abcd-efgh-ijkl-mnop";
+  await db.prepare("INSERT INTO recovery_codes (user_id, code_sha256) VALUES (?, ?)").bind(account, createHash("sha256").update(recovery.replaceAll("-", "")).digest("hex")).run();
+  const signup = await again();
+  assert.equal((await enters(signup, recovery)).location, "/verify/email");
+  const [message] = await mails();
+  await db.prepare("UPDATE authenticators SET added_at = added_at + 1 WHERE user_id = ?").bind(account).run();
+  assert.equal((await inbox(signup, codeIn(message))).location, "/verify");
+  assert.equal(await linked(), false);
+  await db.prepare("UPDATE authenticators SET added_at = added_at - 1 WHERE user_id = ?").bind(account).run();
+  const opened = await inbox(signup, codeIn(message));
+  assert.deepEqual([opened.location, Boolean(opened.cookie)], ["/account#authenticator", true]);
+  // Choosing again starts over.
+  const second = await firstTime(17607);
+  const one = await second.again();
+  await enters(one, await codeFor(one));
+  await post("/choose", one, { account: second.account });
+  assert.equal((await view("/verify/email", one)).headers.get("location"), "/verify");
+});
+
 test("an account from before gets its app at the next sign-in, and only one person can add it", async () => {
   const old = await signIn(7030, "veteran");
   await db.batch([
@@ -1614,9 +1800,34 @@ test("adding a service keeps to both limits", async () => {
   const other = await connectGoogle(sessions[5]);
   assert.equal(other.status, 409);
   assert.match(other.html, /5 accounts here use <strong>shared@y\.test<\/strong> already/);
-  assert.equal((await connectGoogle(sessions[1])).location, "/account", "an account that has the address already does not count twice");
+  assert.equal((await connectGoogle(sessions[1], 1)).location, "/account#emails", "an account that has the address already does not count twice");
   const links = await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.link' AND subject = 'google:g-shared-2'").first();
   assert.equal(links.n, 1, "a refusal is not recorded as a new way to sign in");
+});
+
+test("a service whose address the account has already takes the primary inbox too", async () => {
+  await db.prepare("DELETE FROM email_codes").run();
+  const cookie = await signIn(17610, "same-address", { email: "same-17610@x.test", more: [] });
+  claims.google = { sub: "g-17610", name: "Same", email: "same-17610@x.test", email_verified: true };
+  await mails();
+  const connect = async () => {
+    const asked = await post("/account/connect", cookie, { with: "google" });
+    const href = (await asked.text()).match(/href="(https:\/\/accounts\.google\.com[^"]+)"/)[1].replaceAll("&#38;", "&");
+    const back = `${SITE}/callback?${new URLSearchParams({ code: CODE, state: new URL(href).searchParams.get("state") })}`;
+    const finished = await call("app", back, { headers: { cookie: `${cookieFrom(asked, "__Host-zpkg_login")}; ${cookie}` } });
+    return { location: finished.headers.get("location"), html: await finished.text() };
+  };
+  const linked = async () => (await db.prepare("SELECT 1 FROM identities WHERE subject = 'g-17610'").first()) !== null;
+  const { html } = await connect();
+  const { fields, inboxes } = askedFor(html);
+  assert.deepEqual(inboxes, [["same-17610@x.test", "mailed_0"]]);
+  assert.equal(await linked(), false, "a session and the service are not enough");
+  const noMail = await post("/account/emails/confirm", cookie, { ...fields, mailed_0: "", code: await appCode("same-address") });
+  assert.deepEqual([noMail.status, await linked()], [400, false], "nor is the app");
+  assert.equal((await confirmChange("same-address", cookie, html)).location, "/account#emails");
+  assert.equal(await linked(), true);
+  assert.equal((await connect()).location, "/account", "only the first time");
+  assert.deepEqual(await mails(), []);
 });
 
 /** A sign-up that has reached the page with the username. */
@@ -1802,7 +2013,7 @@ test("a person adds a service with another address, from our page and soon after
   assert.doesNotMatch((await view("/account", cookie)).html, /Adder \(Atlassian\)/, "not before it is confirmed");
   const added = await confirmChange("adder", cookie, first.html);
   assert.deepEqual([added.location, added.sent], ["/account#emails", ["adder@x.test"]]);
-  assert.equal((await connect(cookie)).location, "/account", "it can open the account now, so nothing is asked again");
+  assert.equal((await connect(cookie)).location, "/account", "it has opened the account, so nothing is asked again");
   assert.match((await view("/account", cookie)).html, /Adder \(Atlassian\)/);
   const through = await signInWith("atlassian");
   assert.match((await view("/account", through.cookie)).html, /Sign out adder/);
@@ -1911,6 +2122,150 @@ test("another address takes codes from its inbox and the primary one, and one fr
   assert.match((await view("/account", (await signInWith("google")).cookie)).html, /Sign out mailer/);
 });
 
+/** An account with one address, and what it can do about a lost inbox. */
+async function losing(id, { email = `lost-${id}@x.test` } = {}) {
+  await db.prepare("DELETE FROM email_codes").run();
+  const login = `loser-${id}`;
+  const cookie = await signIn(id, login, { email, more: [] });
+  const userId = await userIdOf(login);
+  await mails();
+  const next = `next-${id}@mail.test`;
+  const begin = (to = next) => sendTo(to, cookie, "lost");
+  /** Enters the code from the new inbox and the one from the app. Returns the answer and the messages that followed. */
+  const confirm = async (html, more = {}) => {
+    const [message] = (await mails()).slice(-1);
+    const { fields, inboxes } = askedFor(html);
+    const answer = await post("/account/emails/confirm", cookie, { ...fields, [inboxes[0][1]]: codeIn(message), code: await appCode(login), ...more });
+    return { status: answer.status, html: await answer.text(), to: message.to, inboxes: inboxes.map(([one]) => one), after: await mails() };
+  };
+  const pass = (days) => db.prepare("UPDATE lost_inboxes SET ready_at = ready_at - ? WHERE user_id = ?").bind(days * 86400, userId).run();
+  const primary = async () => (await view("/account", cookie)).html.match(/Primary email: <strong>([^<]+)/)[1];
+  const waiting = async () => (await db.prepare("SELECT 1 FROM lost_inboxes WHERE user_id = ?").bind(userId).first()) !== null;
+  return { cookie, login, userId, email, next, begin, confirm, pass, primary, waiting };
+}
+const stopKey = ({ text }) => text.match(/\/account\/emails\/stop\?key=([\w-]+)/)[1];
+
+test("somebody who lost the primary inbox gets another one after a week, and the old one is warned", async () => {
+  const one = await losing(17700);
+  assert.match((await view("/account", one.cookie)).html, /I cannot read the inbox of lost-17700@x\.test any more/);
+  assert.equal((await one.begin("lost-17700@x.test")).status, 400, "it is the primary one already");
+  const asked = await one.begin();
+  assert.equal(asked.status, 200);
+  const started = await one.confirm(asked.html);
+  assert.deepEqual([started.status, started.inboxes, started.to], [303, [one.next], one.next], "the old inbox is not asked");
+  const [warning, ...others] = started.after;
+  assert.deepEqual([warning.to, others.length], [one.email, 0]);
+  assert.ok(!warning.text.includes(one.next) && !warning.text.includes(one.login), "the old inbox may belong to somebody else");
+  const ready = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  assert.ok(warning.text.includes(ready));
+
+  // Nothing has changed, and every page says what waits.
+  assert.equal(await one.primary(), one.email);
+  assert.doesNotMatch((await view("/account", one.cookie)).html, /next-17700@mail\.test<\/strong> <span/);
+  for (const path of ["/", "/orgs", "/account"]) assert.match((await view(path, one.cookie)).html, /cannot read the inbox of <strong>lost-17700@x\.test/);
+  const early = await one.begin();
+  assert.deepEqual([early.status, early.html.includes(ready)], [409, true]);
+  assert.match((await one.begin("other-17700@mail.test")).html, /Another address is waiting/);
+  await one.pass(6.9);
+  assert.equal((await one.begin()).status, 409);
+  assert.deepEqual(await mails(), []);
+
+  await one.pass(0.2);
+  assert.match((await view("/", one.cookie)).html, /The wait is over/);
+  assert.equal(await one.primary(), one.email, "not by itself");
+  const last = await one.begin();
+  const wrong = await post("/account/emails/confirm", one.cookie, { ...askedFor(last.html).fields, mailed_0: "", code: await appCode(one.login) });
+  assert.equal(wrong.status, 400, "the new inbox is asked again");
+  const finished = await one.confirm(last.html);
+  assert.deepEqual([finished.status, finished.after], [303, []]);
+  assert.deepEqual([await one.primary(), await one.waiting()], [one.next, false]);
+  assert.doesNotMatch((await view("/", one.cookie)).html, /cannot read the inbox/);
+  // Changes take a code from the new one now.
+  assert.deepEqual(askedFor((await sendTo("more-17700@mail.test", one.cookie)).html).inboxes.map(([email]) => email), [one.next, "more-17700@mail.test"]);
+  const log = (await db.prepare("SELECT action FROM audit_log WHERE subject = ? ORDER BY seq").bind(one.userId).all()).results.map(({ action }) => action);
+  assert.deepEqual(log.filter((action) => /inbox|primary/.test(action)), ["user.inbox.lost", "user.email.primary"]);
+});
+
+test("the link in the warning stops the wait without signing in, and opening it does nothing", async () => {
+  const one = await losing(17701);
+  const key = stopKey((await one.confirm((await one.begin()).html)).after[0]);
+  const path = `/account/emails/stop?key=${key}`;
+  for (let n = 0; n < 2; n += 1) assert.match((await view(path)).html, /Keep your primary email/);
+  assert.equal(await one.waiting(), true);
+  for (const bad of ["", "x", key.slice(1)]) assert.equal((await view(`/account/emails/stop?key=${bad}`)).status, 404);
+  assert.equal((await post("/account/emails/stop", "", { key }, "https://evil.example")).status, 403);
+  assert.equal((await post("/account/emails/stop", "", { key: key.slice(1) })).status, 404);
+  assert.equal((await post("/account/emails/stop", "")).headers.get("location"), "/login?to=account");
+  assert.equal(await one.waiting(), true);
+  const stopped = await post("/account/emails/stop", "", { key });
+  assert.equal(stopped.status, 200);
+  assert.match(await stopped.text(), /connect another authenticator app/);
+  assert.equal(await one.waiting(), false);
+  assert.equal((await post("/account/emails/stop", "", { key })).status, 404);
+  // Waiting starts from the beginning.
+  await one.confirm((await one.begin()).html);
+  assert.equal((await one.begin()).status, 409);
+
+  // The button in the account, which is only for the own one.
+  const other = await losing(17702);
+  await post("/account/emails/stop", other.cookie);
+  assert.equal(await one.waiting(), true);
+  await post("/account/emails/stop", one.cookie);
+  assert.equal(await one.waiting(), false);
+});
+
+test("a wait takes the app, and another app, another primary address or too much time ends it", async () => {
+  const one = await losing(17703);
+  const asked = await one.begin();
+  const noApp = await one.confirm(asked.html, { code: "" });
+  assert.deepEqual([noApp.status, noApp.after, await one.waiting()], [400, [], false]);
+  const again = async () => assert.equal((await one.confirm((await one.begin()).html)).status, 303);
+  await again();
+  // A code for the start does not end the wait.
+  const start = await losing(17704);
+  const html = (await start.begin()).html;
+  const code = codeIn((await mails())[0]);
+  await start.begin();
+  await start.confirm(html);
+  await start.pass(7);
+  assert.equal((await post("/account/emails/confirm", start.cookie, { ...askedFor(html).fields, mailed_0: code, code: await appCode(start.login) })).status, 400);
+  assert.equal(await start.primary(), start.email);
+
+  await db.prepare("UPDATE authenticators SET added_at = added_at + 1 WHERE user_id = ?").bind(one.userId).run();
+  await one.pass(8);
+  assert.doesNotMatch((await view("/", one.cookie)).html, /cannot read the inbox/, "another app");
+  await db.prepare("DELETE FROM email_codes").run();
+  await again();
+  assert.equal(await one.primary(), one.email, "that was a new start");
+  await one.pass(22);
+  assert.doesNotMatch((await view("/", one.cookie)).html, /cannot read the inbox/, "too late");
+  await again();
+  assert.equal(await one.primary(), one.email);
+
+  // Whoever still reads the old inbox can choose another address, and that ends it.
+  await db.prepare("DELETE FROM email_codes").run();
+  await confirmChange(one.login, one.cookie, (await sendTo("third-17703@mail.test", one.cookie)).html);
+  await confirmChange(one.login, one.cookie, (await sendTo("third-17703@mail.test", one.cookie, "primary")).html);
+  assert.deepEqual([await one.primary(), await one.waiting()], ["third-17703@mail.test", false]);
+  await db.prepare("UPDATE sessions SET created_at = created_at - 601 WHERE user_id = ?").bind(one.userId).run();
+  assert.equal((await one.begin()).status, 403, "a stolen cookie is not enough");
+});
+
+test("nothing waits without a warning, unless the old address bounces", async () => {
+  const broken = await losing(17705, { email: "broken@lost-17705.test" });
+  const failed = await broken.confirm((await broken.begin()).html);
+  assert.deepEqual([failed.status, await broken.waiting()], [502, false]);
+  assert.match(failed.html, /could not warn/);
+  const gone = await losing(17706, { email: "hostmaster@lost-17706.test" });
+  assert.equal((await gone.confirm((await gone.begin()).html)).status, 303);
+  assert.equal(await gone.waiting(), true);
+  await gone.pass(7);
+  // It was the address of a service, so it is still in the account afterwards.
+  assert.equal((await gone.confirm((await gone.begin()).html)).status, 303);
+  assert.equal(await gone.primary(), gone.next);
+  assert.match((await view("/account", gone.cookie)).html, /hostmaster@lost-17706\.test/);
+});
+
 test("a mailed code is tried five times at most, and a new one replaces it", async () => {
   await db.prepare("DELETE FROM email_codes").run();
   await mails();
@@ -1976,7 +2331,7 @@ test("another primary address takes both inboxes and the app", async () => {
   const again = await sendTo("other-8120@x.test", cookie, "primary");
   assert.equal((await confirmChange("chooser", cookie, again.html)).status, 303);
   assert.equal(await primary(), "other-8120@x.test");
-  assert.equal((await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.email.primary'").first()).n, 1);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'user.email.primary' AND actor = (SELECT id FROM users WHERE login = 'chooser')").first()).n, 1);
 
   // GitHub no longer has it, so the automatic one counts again.
   profile = { id: 8120, login: "chooser", email: "first@x.test", more: [] };
@@ -2959,7 +3314,7 @@ test("the website needs a session, and refuses another site's form for every cha
     assert.deepEqual([code, headers.get("location")], [303, "/"], path);
   }
   const fields = { org: "site-acme", name: "net.http", version: "1.0.0", yanked: "yes", slug: "x" };
-  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/confirm", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
+  for (const path of ["/orgs", "/tokens", "/tokens/revoke", "/packages/yank", "/logout", "/account/connect", "/account/emails", "/account/emails/confirm", "/account/emails/stop", "/passkey", "/account/passkeys", "/account/passkeys/save", "/account/passkeys/remove", "/cli/allow", "/cli/refuse", "/account/authenticator", "/account/authenticator/check", "/account/recovery", "/verify", "/domains", "/domains/mail", "/domains/code", "/publish", "/codes", "/codes/cancel", "/codes/use"]) {
     for (const origin of ["https://evil.test", AUTH, "null"]) {
       assert.equal((await post(path, ann, fields, origin)).status, 403, `${path} from ${origin}`);
     }
@@ -3229,8 +3584,11 @@ test("packages and orgs are found by what they do", async () => {
   assert.match((await view(`/organizations?q=${q("near near-org/sql.gone")}`)).html, /Nothing matches/);
   for (const path of ["/organizations?q=down", "/packages?q=down"]) {
     const { status, html } = await view(path);
-    assert.deepEqual([status, /Nothing matches/.test(html)], [200, true], path);
+    assert.deepEqual([status, /Nothing matches/.test(html)], [200, false], `${path}: nobody knows that`);
+    assert.ok(html.includes(`<a href="${path}">Search again</a>`), path);
+    assert.match((await view(`${path}&by=text`)).html, /Nothing matches/, "the quick answer is not the whole one anyway");
   }
+  for (const path of [`/packages?q=${near}`, `/organizations?q=${near}`, "/packages", "/organizations"]) assert.doesNotMatch((await view(path)).html, /id="partial"/, path);
 
   const search = async (query) => (await (await call("registry", `${REGISTRY}/v1/search?${query}`)).json()).items.map(({ org, project, name }) => `${org}/${project}.${name}`);
   assert.deepEqual(await search(`q=${near}`), ["near-org/sql.pool"]);
@@ -3279,7 +3637,7 @@ test("the list follows what people type, and comes back when they clear it", asy
 
   const on = {};
   const listen = (name, run) => { on[name] = run; };
-  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => (what === "tbody tr" && !address.includes("none") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
+  const list = (address) => ({ address, setAttribute() {}, removeAttribute() {}, contains: () => false, querySelector: (what) => ((what === "tbody tr" && !address.includes("none")) || (what === "#partial" && address === "/packages?q=down") ? {} : null), querySelectorAll: () => [], replaceWith(other) { shown = other.address; } });
   const box = { value: "xyz", defaultValue: "xyz", addEventListener: listen };
   const byId = { "search-status": {}, results: list("/packages?q=xyz"), search: { elements: { q: box }, getAttribute: () => "/packages", addEventListener: listen } };
   const asked = [];
@@ -3328,6 +3686,13 @@ test("the list follows what people type, and comes back when they clear it", asy
   await type("ab");
   assert.equal(asked.at(-1).address, "/packages?q=ab", "two letters have no meaning yet, so one question");
   assert.equal(asked.length, 10);
+
+  const again = () => asked.filter(({ address }) => address === "/packages?q=down").length;
+  await type("down");
+  await answer("/packages?q=down");
+  assert.deepEqual([shown, again()], ["/packages?q=down", 1]);
+  on.submit({ preventDefault() {} });
+  assert.equal(again(), 2, "an answer without the meaning is not kept");
 });
 
 test("a version is scanned when it is published, and only members see where a secret is", async () => {

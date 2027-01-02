@@ -31,6 +31,7 @@ import {
 import { isOrg, isPackageCoordinate } from "../../shared/package-segment.js";
 import { scanOf } from "../../shared/version-scans.js";
 import { finishTransfers, holdTransfers, noticesFor, signedInWithin } from "../../shared/org-transfers.js";
+import { lostInbox } from "../../shared/lost-inbox.js";
 import { finishMoves, moveNotices } from "../../shared/package-moves.js";
 import { isOperator } from "../../shared/org-codes.js";
 import { orgKeys } from "../../shared/org-keys.js";
@@ -42,7 +43,7 @@ import { readCookie, SESSION_COOKIE } from "./cookies.js";
 import { saveIcon, showIcon } from "./icon-pages.js";
 import { logosOf } from "./logos.js";
 import { checkCode, checkRecord, sendCode, showRecord } from "./domains.js";
-import { confirmChange, startChange } from "./emails.js";
+import { askToStop, confirmChange, startChange, stopLost } from "./emails.js";
 import {
   newTokenPage,
   notClaimedPage,
@@ -106,9 +107,10 @@ export default {
       if (route.signedIn && !user) return redirect("/");
       if (route.transfers && !transfersOn(env)) return notYours(user);
       if (user) {
-        [user.notices, user.moves] = await Promise.all([
+        [user.notices, user.moves, user.lostInbox] = await Promise.all([
           transfersOn(env) ? noticesFor(env.DB, user.id) : [],
           moveNotices(env.DB, user.id),
+          lostInbox(env.DB, user.id),
         ]);
       }
       return await route.handler({ request, env, url, user, params: route.params });
@@ -159,10 +161,15 @@ const OPEN = {
   "POST /choose": withForm(chosen),
   "GET /verify": factor.verify,
   "POST /verify": withForm(factor.verified),
+  "GET /verify/email": factor.askInbox,
+  "POST /verify/email": withForm(factor.checkInbox),
+  "POST /verify/email/send": withForm(factor.sendToInbox),
   "GET /passkey": passkeyLogin,
   "POST /passkey": withForm(passkeySignIn),
   "GET /cli": cli.show,
   "GET /callback": callback,
+  "GET /account/emails/stop": askToStop,
+  "POST /account/emails/stop": withForm(stopLost),
   "POST /logout": logout,
   "GET /packages": browse,
   "GET /organizations": browseOrgs,

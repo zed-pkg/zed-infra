@@ -50,16 +50,20 @@ The inbox of the primary address decides who can reach an account, so that nobod
 | Change | Primary address | New address |
 | --- | --- | --- |
 | Add an address | yes | yes |
-| Add a service whose addresses the account does not have | yes | no, the service has verified it |
+| Add a service, also when the account has its address already | yes | no, the service has verified it |
 | Add an address that waits (below) | yes | no, the service has verified it |
 | Choose another primary address | yes | yes |
+| Choose another one without the inbox of the present one | no, but 7 days of waiting | yes, twice |
+| Sign in with a service that never opened the account and finds it by an address ("Second step" below) | yes | no |
 
 - **Addresses that wait:** a service can have more addresses than the account, for example a GitHub account with the work address and a private one. The others go to `held_emails`. There they open nothing, count for no limit and cannot become the primary one, until the person adds them under "Account". A new account has all addresses of its first service at once, and so does an account that had none.
-- **Codes** have six digits and work for ten minutes, five tries, one change and one account. Asking takes a sign-in from the last 10 minutes. We send at most 10 a day for one person, 5 to one address and 200 in all. A recovery code does not do in place of the app.
+- **Codes** have six digits and work for ten minutes, five tries, one change and one account. Asking takes a sign-in from the last 10 minutes. We send at most 10 a day for one person, 5 to one address and 200 in all. Codes for a sign-in are counted apart, with 1,000 in all, so neither kind can use up the other's. A recovery code does not do in place of the app.
 - **Without mail:** messages need `DOMAIN_MAIL_FROM` ("Domain codes" below). Until it is set, the app or the passkey is all that a change takes, and an address that no service has verified cannot be added.
 - An address that a person types becomes a row in `identities` with the provider `email`. It counts like the verified address of a service, but is no way to sign in by itself.
 - `users.primary_email` holds the choice. It stops counting when the account no longer has that address.
-- **Not solved yet:** somebody who has lost the inbox of the primary address cannot change it.
+- **A lost inbox:** somebody who cannot read the inbox of the primary address picks another one under "Account" and waits 7 days (`shared/lost-inbox.js`). The start and the end each take a code from the new inbox, and the app or a passkey. At the start we warn the old address. Its link, which shows a button, stops the wait without signing in, and so does the button that every page of the account shows meanwhile. Another authenticator app or another primary address ends the wait too. Whoever does not finish within 14 days after it starts again.
+  - If the warning cannot be sent, nothing starts, except when Cloudflare holds back mail to that address after it bounced (`E_RECIPIENT_SUPPRESSED`), because that is what a lost inbox looks like.
+  - The warning does not name the new address, because the old inbox may belong to somebody else by now.
 
 ### Usernames
 
@@ -76,7 +80,8 @@ Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avat
 
 Every sign-in with a service takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
 
-- **A new account** is created by the first right code. **An account from before this** gets its app at its next sign-in, and all sessions from before have ended. Until then, whoever can sign in with one of its addresses can connect theirs.
+- **A new account** is created by the first right code. **An account from before this** gets its app at its next sign-in, and all sessions from before have ended. Until then, whoever can sign in with one of its addresses and reads the inbox of its primary one can connect theirs.
+- **The first time with another service** also takes six digits from the inbox of the account's primary address, because a service may have verified an address years ago. Once the service has opened the account, the app is enough. The app's code comes first, so strangers cannot make us send mail; an account without an app takes the code from the inbox before it gets one. The page names the primary address only to somebody who has shown it or given the app's code. If the message cannot be sent, nothing opens. Without `DOMAIN_MAIL_FROM` this step is left out.
 - **Nothing changes before the code is right:** the sign-in is not added to the account, and no session starts. A session without a code (`sessions.second_factor` is 0) is not accepted.
 - **Each code works once**, within 30 seconds of its time. From the fifth wrong code in a row, each has to wait twice as long as the one before, from one minute up to a day. D1 counts this for the account, because Cloudflare's rate limits are separate in each of its locations.
 - **Recovery codes:** ten, shown once, each works once. They are not held up by somebody else's wrong codes. We keep only their hashes.
@@ -122,7 +127,7 @@ The table `reserved_orgs` adds well-known companies and projects. The list is in
 
 **Domain codes.** Instead of the TXT record, a person can have a code sent to `admin@`, `administrator@`, `webmaster@`, `hostmaster@` or `postmaster@` at the domain, the addresses that certificate authorities use for the same purpose. No other address counts, because it may belong to any user of the domain. The code works for a day, and only for the person who asked and that domain (`shared/domain-codes.js`). We send at most 5 a day for one person, 3 to one domain and 200 in all.
 
-This is off while `DOMAIN_MAIL_FROM` in `accounts/wrangler.toml` is empty. To switch it on, the Cloudflare account needs the Workers Paid plan, because the free one sends only to addresses that confirmed it. Then add `mail.zpkg.net` under Email Service, Email Sending, and set `DOMAIN_MAIL_FROM = "codes@mail.zpkg.net"`, the one sender that the binding allows. The records for zpkg.net itself, which refuse all mail, stay as they are.
+`DOMAIN_MAIL_FROM` in `accounts/wrangler.toml` is the sender, the only one that the binding allows. Empty switches off these codes and those for accounts. It needs the Workers Paid plan, because the free one sends only to addresses that confirmed it, and `mail.zpkg.net` under Email Service, Email Sending in the Cloudflare account. The records for zpkg.net itself, which refuse all mail, stay as they are.
 
 There is an older way without a code, for a person who has signed in with GitHub: an administrator of this repository starts the workflow `give an organization to a person`. The first run only shows what it would write; tick `write` in the second. It refuses an org that has members, and it finds the person by the permanent GitHub number. A reviewer of the environment `registry-operator` has to approve each run. That environment holds `CLOUDFLARE_D1_TOKEN`, which can only change D1.
 
@@ -130,7 +135,7 @@ There is an older way without a code, for a person who has signed in with GitHub
 
 `shared/org-transfers.js` hands an org to somebody else. An owner names an account by its username, and that person has five days to prove the org's name, with both proofs, and approve. Then either side can still stop it for seven days, unless the org never published. `finishTransfers` then replaces all members with the new holder, revokes the org's tokens and gives the org a new id, so the old repositories no longer vouch for it. Names given by the operator cannot be transferred this way.
 
-**Nothing happens halfway.** Each step is one D1 transaction that checks everything again. A version is also a file in R2, which no transaction covers, so there is a lock for each org too: the Durable Object `OrgLock` in the registry Worker (`shared/org-lock.js`). Publishing and withdrawing share it, and a handover takes it alone. A handover that cannot get it runs an hour later, and a publish gets 503 `org_busy`. A lock that nobody gives back ends after 30 seconds.
+**Nothing happens halfway.** Each step is one D1 transaction that checks everything again. A version is also a file in R2, which no transaction covers, so there is a lock for each org too: the Durable Object `OrgLock` in the registry Worker (`shared/org-lock.js`). Publishing and withdrawing share it, and a handover takes it alone. A handover that cannot get it runs an hour later, and a publish gets 503 `org_busy`. The lock is renewed for as long as the work takes. If a Worker crashes, its lock ends after 30 seconds. If a publish loses its lock without noticing, D1 refuses to record the version, and the publish removes it from R2. Withdrawing or restoring a version is undone in the same way.
 
 Before you switch transfers on, `zed` has to warn people when a package they use comes from a new owner. It notes `owner_id` in the lockfile, but a release that compares it is still missing.
 
