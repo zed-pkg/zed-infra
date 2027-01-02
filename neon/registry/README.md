@@ -13,7 +13,7 @@
 
 ## One code base on both
 
-`workers/shared/postgres.js` has the part of D1's interface that the Workers use. So the same statements run on D1 until the move and on PostgreSQL after it. Write SQL that both accept:
+`workers/shared/postgres.ts` has the part of D1's interface that the Workers use. So the same statements run on D1 until the move and on PostgreSQL after it. Write SQL that both accept:
 
 - name the columns in `ON CONFLICT (...) DO UPDATE`, and do not use `INSERT OR REPLACE`;
 - write `CROSS JOIN` for a join without `ON`;
@@ -27,7 +27,7 @@ D1 runs one write at a time, and many statements count rows before they insert. 
 
 ## Changing the schema
 
-Until the move, a change needs a D1 migration in `workers/registry-db/migrations` and the same change here. `workers/tests/postgres.test.mjs` fails if a table or column is missing.
+Until the move, a change needs a D1 migration in `workers/registry-db/migrations` and the same change here. `workers/tests/postgres.test.ts` fails if a table or column is missing.
 
 ```sh
 dpm diff   --source-sql neon/registry/schema.sql --target "$DIRECT_URL" --shadow "$SHADOW_URL" > plan.sql
@@ -45,8 +45,8 @@ Read `plan.sql`, try it on a Neon branch of production, and only then apply it. 
 ```sh
 createdb registry_template && psql -d registry_template -f neon/registry/schema.sql   # and the rows of reserved_orgs
 cd workers
-PG_TEMPLATE=registry_template node --test tests/postgres.test.mjs
-PG_TEMPLATE=registry_template node --import ./tests/on-postgres.mjs --test tests/accounts.test.mjs
+PG_TEMPLATE=registry_template node --test tests/postgres.test.ts
+PG_TEMPLATE=registry_template node --import ./tests/on-postgres.ts --test tests/accounts.test.mjs
 ```
 
 The second one runs a suite that was written for D1, with the Workers on PostgreSQL. Both need node-postgres (`pg`), which is not a dependency here yet; `PG_MODULES` names a file beside a `node_modules` that has it.

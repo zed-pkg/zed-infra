@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS "public"."email_codes" (
   "code_sha256" text COLLATE pg_catalog."C" NOT NULL,
   "sent_at" bigint NOT NULL,
   "tries" bigint NOT NULL DEFAULT 0,
+  "sign_in" bigint NOT NULL DEFAULT 0,
   CONSTRAINT "email_codes_pkey" PRIMARY KEY (seq)
 );
 CREATE INDEX email_codes_by_time ON public.email_codes USING btree (sent_at);
@@ -140,6 +141,18 @@ CREATE TABLE IF NOT EXISTS "public"."identity_emails" (
   CONSTRAINT "identity_emails_pkey" PRIMARY KEY (provider, subject, email)
 );
 CREATE INDEX identity_emails_by_email ON public.identity_emails USING btree (email);
+
+-- create table: public.lost_inboxes
+CREATE TABLE IF NOT EXISTS "public"."lost_inboxes" (
+  "user_id" text COLLATE pg_catalog."C" NOT NULL,
+  "old_email" text COLLATE pg_catalog."C" NOT NULL,
+  "new_email" text COLLATE pg_catalog."C" NOT NULL,
+  "ready_at" bigint NOT NULL,
+  "app_added_at" bigint NOT NULL,
+  "stop_sha256" text COLLATE pg_catalog."C" NOT NULL,
+  CONSTRAINT "lost_inboxes_pkey" PRIMARY KEY (user_id),
+  CONSTRAINT "lost_inboxes_stop_sha256_key" UNIQUE (stop_sha256)
+);
 
 -- create table: public.org_codes
 CREATE TABLE IF NOT EXISTS "public"."org_codes" (
@@ -448,6 +461,9 @@ ALTER TABLE "public"."held_emails" ADD CONSTRAINT "held_emails_user_id_fkey" FOR
 -- add constraint: identities_new_user_id_fkey on public.identities
 ALTER TABLE "public"."identities" ADD CONSTRAINT "identities_new_user_id_fkey" FOREIGN KEY (user_id) REFERENCES public.users(id);
 
+-- add constraint: lost_inboxes_user_id_fkey on public.lost_inboxes
+ALTER TABLE "public"."lost_inboxes" ADD CONSTRAINT "lost_inboxes_user_id_fkey" FOREIGN KEY (user_id) REFERENCES public.users(id);
+
 -- add constraint: org_codes_issued_by_fkey on public.org_codes
 ALTER TABLE "public"."org_codes" ADD CONSTRAINT "org_codes_issued_by_fkey" FOREIGN KEY (issued_by) REFERENCES public.users(id);
 
@@ -648,7 +664,7 @@ CREATE TRIGGER versions_rowid BEFORE INSERT ON public.versions FOR EACH ROW EXEC
 
 COMMIT;
 
--- changes: 87 total, 0 destructive (0 gated), 0 manual-review
+-- changes: 89 total, 0 destructive (0 gated), 0 manual-review
 
 -- =============================================================
 -- Advisory: 13 foreign key(s) without a supporting index

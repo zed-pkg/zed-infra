@@ -1,6 +1,6 @@
 /**
  * What PostgreSQL could do differently from D1: two writes at once. Needs the
- * database that on-postgres.mjs describes, and is skipped without one.
+ * database that on-postgres.ts describes, and is skipped without one.
  */
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -8,14 +8,14 @@ import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, before } from "node:test";
 
-import { postgresDatabase, translate } from "../shared/postgres.js";
+import { postgresDatabase, translate } from "../shared/postgres.ts";
 
 const TEMPLATE = process.env.PG_TEMPLATE;
 const options = { skip: TEMPLATE ? false : "PG_TEMPLATE is not set" };
 const NAME = `test_${process.pid}_adapter`;
-let pg, pool, db;
+let pg: any, pool: any, db: ReturnType<typeof postgresDatabase>;
 
-const admin = async (sql) => {
+const admin = async (sql: string) => {
   const client = new pg.Client({ database: "postgres" });
   await client.connect();
   await client.query(sql).finally(() => client.end());
@@ -69,7 +69,7 @@ test("a failed batch leaves nothing", options, async () => {
 });
 
 test("a statement that counts before it inserts keeps its limit when many run at once", options, async () => {
-  const insert = (n) => db.prepare("INSERT INTO uploads (id, user_id, at, size) SELECT ?1, 'u1', 1, 1 WHERE (SELECT count(*) FROM uploads WHERE user_id = 'u1') < 5").bind(`up-${n}`).run()
+  const insert = (n: number) => db.prepare("INSERT INTO uploads (id, user_id, at, size) SELECT ?1, 'u1', 1, 1 WHERE (SELECT count(*) FROM uploads WHERE user_id = 'u1') < 5").bind(`up-${n}`).run()
     .then(({ meta }) => meta.changes, (error) => error.code);
   const answers = await Promise.all(Array.from({ length: 20 }, (_, n) => insert(n)));
   assert.equal(await db.prepare("SELECT count(*) AS n FROM uploads").first("n"), 5);
@@ -77,7 +77,7 @@ test("a statement that counts before it inserts keeps its limit when many run at
 });
 
 test("whoever follows the change feed misses no version", options, async () => {
-  const add = (client, version) => client.query(
+  const add = (client: any, version: string) => client.query(
     "INSERT INTO versions (org, name, version, sha256, size, repo_check, received_at) VALUES ('acme', 'p', $1, 'x', 1, 'none', 1)", [version]);
   const slow = await pool.connect();
   const fast = await pool.connect();
@@ -104,6 +104,6 @@ test("PostgreSQL has every table and column of D1", options, async () => {
   const { rows } = await pool.query(
     `SELECT table_name || '.' || column_name || CASE data_type WHEN 'bigint' THEN ' INTEGER' ELSE ' ' || upper(data_type) END
        || CASE is_nullable WHEN 'NO' THEN ' NOT NULL' ELSE '' END AS line FROM information_schema.columns WHERE table_schema = 'public'`);
-  const found = new Set(rows.map(({ line }) => line));
+  const found = new Set(rows.map(({ line }: { line: string }) => line));
   assert.deepEqual(expected.filter((line) => !found.has(line)), [], "add it to neon/registry/schema.sql");
 });
