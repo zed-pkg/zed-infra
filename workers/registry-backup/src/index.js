@@ -5,7 +5,7 @@
  * while something refers to it, so a copy taken during writes still has every
  * parent. `sessions` and `account_proofs` are left out, because people can sign
  * in again, and so are `uploads`, which only counts the last days, `signups`,
- * `passkey_challenges` and `cli_requests`, which last some minutes, `domain_codes` and `email_codes`, which last a day, `lost_inboxes`, where people can start again, and `reserved_orgs`,
+ * `passkey_challenges` and `cli_requests`, which last some minutes, `domain_codes` and `email_codes`, which last a day, `org_invites`, which last a week, `lost_inboxes`, where people can start again, and `reserved_orgs`,
  * `package_vectors` and `version_scans`, which are made again.
  */
 import { copyDocuments } from "./documents.js";

@@ -33,9 +33,10 @@ OPERATORS = "b15eba78-0c07-4775-964a-0b3a4dd9ec20"
 # new owner. "true" switches on the pages and the schedule below.
 TRANSFERS_ENABLED = "false"
 
-# Who mails our codes: for a domain, for the addresses of an account and for a
-# sign-in. Empty switches all of them off. See "Domain codes" in
-# ../registry-db/README.md.
+# Who mails our codes, for a domain, for the addresses of an account and for a
+# sign-in, and invitations to organizations. Empty switches all of them off. See
+# "Domain codes" in ../registry-db/README.md, and keep it the same in
+# registry-proxy/wrangler.toml.
 DOMAIN_MAIL_FROM = "codes@mail.zpkg.net"
 
 # The logos of well-known companies, which scripts/brand-logos.mjs fetched.
