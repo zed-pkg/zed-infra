@@ -37,6 +37,15 @@ resource "cloudflare_r2_bucket" "artifacts_dev" {
   location   = var.r2_location
 }
 
+# Copies of public npm, PyPI, crates.io, Go and Maven files for the mirror in
+# workers/shared/native-mirror.js. Apart from our own artifacts, because all of
+# it can be fetched again: this bucket may be emptied at any time.
+resource "cloudflare_r2_bucket" "mirror" {
+  account_id = var.account_id
+  name       = "zed-pkg-mirror"
+  location   = var.r2_location
+}
+
 # Sibling test-org canaries (zed-pkg-test). Same account so Workers and
 # wrangler can bind them; not public. Created live 2026-08-08 (ENAM).
 resource "cloudflare_r2_bucket" "artifacts_e2e" {

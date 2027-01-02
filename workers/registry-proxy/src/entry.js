@@ -5,6 +5,7 @@ import {
   handleNativeGateway,
   parseNativeGatewayPath,
 } from "../../shared/native-gateway.js";
+import { handleMirror, isMirrorFile, parseMirrorPath } from "../../shared/native-mirror.js";
 import { overInstallLimit } from "../../shared/read-limit.js";
 
 /**
@@ -32,11 +33,13 @@ export default {
       response = ["GET", "HEAD"].includes(request.method) && (await overInstallLimit(request, env))
         ? tooManyRequests()
         : await handleNativeGateway(request, env);
+    } else if (parseMirrorPath(url.pathname)) {
+      response = (await overInstallLimit(request, env)) ? tooManyRequests() : await handleMirror(request, env);
     } else {
       response = await registryWorker.fetch(request, env, context);
     }
 
-    if (url.pathname.startsWith("/v1/artifacts/") || native) {
+    if (url.pathname.startsWith("/v1/artifacts/") || native || isMirrorFile(url.pathname)) {
       response = await meter(request, env, response);
     }
     const headers = new Headers(response.headers);
