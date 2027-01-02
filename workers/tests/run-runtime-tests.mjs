@@ -58,7 +58,6 @@ try {
       fileURLToPath(new URL("package-moves.test.mjs", here)),
       fileURLToPath(new URL("late-publish.test.mjs", here)),
       fileURLToPath(new URL("org-members.test.mjs", here)),
-      fileURLToPath(new URL("late-publish.test.mjs", here)),
       fileURLToPath(new URL("web-publish.test.mjs", here)),
       fileURLToPath(new URL("registry-backup.test.mjs", here)),
       fileURLToPath(new URL("public-fallback.test.mjs", here)),
