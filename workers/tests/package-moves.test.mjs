@@ -148,8 +148,8 @@ test("what cannot move is refused, with the reason", async () => {
   assert.equal(await error(http("nobody-here")), "no_such_org");
   assert.equal(await error(http(a2), "net.none"), "not_an_owner");
   assert.equal((await startMove(db, bo, http(a), http(b), T0)).error, "not_an_owner");
-  await run("UPDATE org_members SET role = 'publisher' WHERE org = ?", a);
-  assert.equal(await error(http(a2)), "not_an_owner", "publishing is not enough");
+  await run("UPDATE org_members SET role = 'admin' WHERE org = ?", a);
+  assert.equal(await error(http(a2)), "not_an_owner", "an admin is not enough");
   await run("UPDATE org_members SET role = 'owner' WHERE org = ?", a);
   await addPackage(a, "net.empty");
   assert.equal(await error(http(a2), "net.empty"), "nothing_published");

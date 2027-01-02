@@ -86,7 +86,7 @@ const start = (now = T0) => startTransfer(db, ana, org, toBo(), now);
 test("both approve, a week passes, and everything moves at once", async () => {
   await publishOne(org);
   const cy = await user(count * 100 + 2, `cy-${count}`);
-  await run("INSERT INTO org_members VALUES (?, ?, 'publisher')", org, cy);
+  await run("INSERT INTO org_members VALUES (?, ?, 'member')", org, cy);
   const make = async (person, only) =>
     tokenPrincipal(db, (await createToken(db, person, { name: "t", org: only, days: 90, scopes: ["upload"] }, T0)).secret, T0);
   const [anaHere, anaAll, cyHere, boAll] = [await make(ana, org), await make(ana, null), await make(cy, org), await make(bo, null)];
@@ -186,7 +186,7 @@ test("either side can end it, before and after approval", async () => {
 });
 
 test("who may start one", async () => {
-  await run("INSERT INTO org_members VALUES (?, ?, 'publisher')", org, bo);
+  await run("INSERT INTO org_members VALUES (?, ?, 'member')", org, bo);
   assert.equal((await startTransfer(db, bo, org, toBo(), T0)).error, "not_an_owner");
   const self = { provider: "github", subject: String(count * 100), login: org };
   assert.equal((await startTransfer(db, ana, org, self, T0)).error, "already_yours");
@@ -205,7 +205,7 @@ test("a transfer that stopped being possible changes nothing", async () => {
     return id;
   };
   let id = await approve();
-  await run("UPDATE org_members SET role = 'publisher' WHERE org = ?", org);
+  await run("UPDATE org_members SET role = 'member' WHERE org = ?", org);
   assert.equal((await transferFor(db, bo, id, T0)).offered, false);
   assert.equal(await finishTransfers(db, unlocked, T0 + WAIT_SECONDS), 0);
   assert.equal(await outcome(id), "void");

@@ -9,6 +9,7 @@
 import { isOtherRegistryName } from "./native-registry-catalog.js";
 import { collisionKey, isDomainOrg, isOrg, reversed, splitPackageSegment, usernameKey } from "./package-segment.js";
 import { sourceHosts } from "./source-hosts.js";
+import { chosenScopes, scopesOf } from "./token-scopes.js";
 import { TOP_LEVEL_DOMAINS } from "./top-level-domains.js";
 
 export const TOKEN_PREFIX = "zpkg_";
@@ -32,7 +33,6 @@ const WEEK = 7 * DAY;
 export const VERSION_LIMITS = [[5, HOUR], [100, WEEK]];
 export const NEW_PACKAGE_LIMITS = [[3, 20 * 60], [10, DAY], [20, WEEK]];
 export const MAX_DAILY_BYTES = 1024 ** 3;
-export const TOKEN_SCOPES = ["upload", "yank", "claim", "read"];
 
 /**
  * Names that would read as ours, as a toolchain library, as a package manager,
@@ -494,9 +494,9 @@ export async function endSession(db, secret) {
 export async function createToken(db, userId, { name, org = null, days, scopes }, now = unixNow()) {
   if (typeof name !== "string" || !/^[^\p{C}]{1,64}$/u.test(name.trim())) return { error: "invalid_name" };
   if (!Number.isInteger(days) || days < 1 || days > MAX_TOKEN_DAYS) return { error: "invalid_expiry" };
-  const granted = TOKEN_SCOPES.filter((scope) => scopes?.includes(scope));
-  if (granted.length === 0 || granted.length !== scopes.length) return { error: "invalid_scope" };
-  if (org !== null && granted.includes("claim")) return { error: "claim_needs_all_orgs" };
+  const granted = chosenScopes(scopes);
+  if (!granted) return { error: "invalid_scope" };
+  if (org !== null && granted.includes("orgs:create")) return { error: "claim_needs_all_orgs" };
   if (org !== null && !(await memberRole(db, userId, org))) return { error: "not_a_member" };
   const secret = randomSecret(TOKEN_PREFIX);
   const id = crypto.randomUUID();
@@ -539,7 +539,7 @@ export async function tokenPrincipal(db, secret, now = unixNow()) {
     )
     .bind(await sha256Text(secret), now)
     .first();
-  return row && { ...row, scopes: row.scopes.split(" ") };
+  return row && { ...row, scopes: scopesOf(row.scopes) };
 }
 
 export async function memberRole(db, userId, org) {
@@ -559,7 +559,7 @@ export const orgsHeldBy = (user) =>
   `(SELECT count(*) FROM org_members held JOIN orgs o ON o.slug = held.org
     WHERE held.user_id = ${user} AND held.role = 'owner' AND o.verified_by IS NOT 'operator')`;
 
-/** Whether this token may change packages in `org`. */
+/** Whether this token may change packages in `org`. Every role may. */
 export async function mayWrite(db, principal, org) {
   if (principal.tokenOrg !== null && principal.tokenOrg !== org) return false;
   return (await memberRole(db, principal.userId, org)) !== null;
@@ -877,6 +877,11 @@ export async function installableVersions(db, packages) {
   return packages.map(({ org, name }) => (found.get(`${org}/${name}`) ?? []).map(({ version }) => version));
 }
 
+/** Whether anything was ever published under this name. A name alone can be left over from an upload that failed. */
+export async function hasVersions(db, { org, name }) {
+  return (await db.prepare("SELECT 1 FROM versions WHERE org = ? AND name = ? LIMIT 1").bind(org, name).first()) !== null;
+}
+
 export async function wasRemoved(db, { org, name, version }) {
   const row = await db
     .prepare("SELECT removed_at FROM versions WHERE org = ? AND name = ? AND version = ?")
@@ -966,7 +971,7 @@ export async function accountOverview(db, userId, now = unixNow()) {
       )
       .bind(userId, now),
   ]);
-  return { orgs: orgs.results, tokens: tokens.results };
+  return { orgs: orgs.results, tokens: tokens.results.map((token) => ({ ...token, scopes: scopesOf(token.scopes) })) };
 }
 
 export const PACKAGES_PER_PAGE = 50;
@@ -1072,17 +1077,11 @@ export async function packageOfUser(db, userId, org, name) {
   return found.results.length === 1 ? { ...found.results[0], versions: versions.results } : null;
 }
 
-/** An org with its packages, members and latest changes, or null unless this person belongs to it. */
+/** An org with its packages and latest changes, or null unless this person belongs to it. */
 export async function orgOfUser(db, userId, org, offset = 0) {
   const belongs = "EXISTS (SELECT 1 FROM org_members WHERE org = ?1 AND user_id = ?2)";
-  const [found, members, activity, packages] = await db.batch([
+  const [found, activity, packages] = await db.batch([
     db.prepare(`SELECT slug, id, verified_by FROM orgs WHERE slug = ?1 AND ${belongs}`).bind(org, userId),
-    db
-      .prepare(
-        `SELECT coalesce(u.username, u.login) AS login, m.role FROM org_members m JOIN users u ON u.id = m.user_id
-         WHERE m.org = ?1 AND ${belongs} ORDER BY m.role, 1`,
-      )
-      .bind(org, userId),
     db
       .prepare(
         `SELECT a.at, a.action, a.subject, coalesce(u.username, u.login, a.actor) AS actor
@@ -1098,5 +1097,5 @@ export async function orgOfUser(db, userId, org, offset = 0) {
       .bind(org, userId, PACKAGES_PER_PAGE + 1, offset),
   ]);
   if (found.results.length !== 1) return null;
-  return { ...found.results[0], members: members.results, activity: activity.results, packages: onePage(packages.results) };
+  return { ...found.results[0], activity: activity.results, packages: onePage(packages.results) };
 }

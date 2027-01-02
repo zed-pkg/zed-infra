@@ -293,7 +293,7 @@ export async function offerOf(db, userId, org) {
 async function contentsOf(db, org) {
   const [packages, members, versions] = await db.batch([
     db.prepare("SELECT name FROM packages WHERE org = ? ORDER BY name").bind(org),
-    db.prepare("SELECT coalesce(u.username, u.login) AS login, m.role FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org = ? ORDER BY m.role, 1").bind(org),
+    db.prepare("SELECT coalesce(u.username, u.login) AS login, m.role FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org = ? ORDER BY m.role <> 'owner', m.role, 1").bind(org),
     db.prepare("SELECT 1 FROM versions WHERE org = ? LIMIT 1").bind(org),
   ]);
   return { org, packages: packages.results.map(({ name }) => name), members: members.results, published: versions.results.length > 0 };

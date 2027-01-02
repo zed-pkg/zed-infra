@@ -48,7 +48,7 @@ import { refusalOf, scanArchive } from "./package-scan.js";
 import { isPackageCoordinate, packageName, splitPackageSegment } from "./package-segment.js";
 import { BUSY, withOrgLock } from "./org-lock.js";
 import { stillMayPublish } from "./org-transfers.js";
-import { countUpload, hasMembers, installableVersions, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
+import { countUpload, hasMembers, hasVersions, installableVersions, mayWrite, orgId, reachedLimit, recordVersion, recordYank, reservePackage, tokenPrincipal, wasRemoved } from "./registry-db.js";
 import { movedTo } from "./package-moves.js";
 import { CONTROL_FILE, controlLine, isPublicUrl, repoControl } from "./repo-control.js";
 import { saveScan } from "./version-scans.js";
@@ -153,8 +153,8 @@ export async function authenticate(request, env) {
   return env.DB ? tokenPrincipal(env.DB, presented) : null;
 }
 
-/** Null when this request may `scope` packages in `org`, otherwise the refusal. */
-export async function refuseWrite(principal, env, org, scope) {
+/** Null when this request has one of these permissions in `org`, otherwise the refusal. */
+export async function refuseWrite(principal, env, org, scopes) {
   if (!principal) {
     return {
       status: 401,
@@ -167,20 +167,20 @@ export async function refuseWrite(principal, env, org, scope) {
     if (!env.DB || !(await hasMembers(env.DB, org))) return null;
     return {
       status: 403,
-      body: { error: "org_has_owner", detail: `${org} belongs to its members; the operator may not ${scope} there` },
+      body: { error: "org_has_owner", detail: `${org} belongs to its members; the operator may not change it` },
     };
   }
-  if (!principal.scopes.includes(scope)) return refuseScope(scope);
+  if (!scopes.some((scope) => principal.scopes.includes(scope))) return refuseScope(scopes[0]);
   if (await mayWrite(env.DB, principal, org)) return null;
   return {
     status: 403,
-    body: { error: "not_an_org_member", detail: `this token may not publish to ${org}` },
+    body: { error: "not_an_org_member", detail: `this token may not change ${org}` },
   };
 }
 
 /** Null when this request may publish to `org`, otherwise the refusal. */
 export async function refuseUpload(principal, env, org) {
-  const refusal = await refuseWrite(principal, env, org, "upload");
+  const refusal = await refuseWrite(principal, env, org, ["packages:publish", "packages:create"]);
   if (refusal || !isOtherRegistryName(org)) return refusal;
   return { status: 403, body: { error: "org_reserved", detail: `${org} is the name of another package registry` } };
 }
@@ -188,7 +188,7 @@ export async function refuseUpload(principal, env, org) {
 export function refuseScope(scope) {
   return {
     status: 403,
-    body: { error: "token_scope", detail: `this token may not ${scope}; create one that may at https://app.zpkg.net/tokens` },
+    body: { error: "token_scope", detail: `this token lacks the permission ${scope}; create one that has it at https://app.zpkg.net/tokens` },
   };
 }
 
@@ -785,6 +785,10 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
   if (env.DB) {
     const moved = isNew && (await refuseMoved(env, route));
     if (moved) return moved;
+    if (isNew && !principal.operator) {
+      const scope = (await hasVersions(env.DB, route)) ? "packages:publish" : "packages:create";
+      if (!principal.scopes.includes(scope)) return refuseScope(scope);
+    }
     // After `receivedAt`, so that whatever passes without a signature is older
     // than the first key. `zed` counts on that.
     const keys = isNew ? await orgKeys(env.DB, route.org) : [];
@@ -991,7 +995,7 @@ async function mirrorToGhcr({ env, route, bytes, digest }) {
 export async function handleEdgeYank(request, env, route) {
   const principal = await authenticate(request, env);
   // Refuses before it reads the body, and `setYanked` checks again.
-  const refusal = await refuseWrite(principal, env, route.org, "yank");
+  const refusal = await refuseWrite(principal, env, route.org, ["packages:modify"]);
   if (refusal) return refusal;
   const body = await request.json().catch(() => null);
   return setYanked(principal, env, route, body?.yanked);
@@ -1003,7 +1007,7 @@ export const setYanked = (principal, env, route, yanked) => underLock(env, route
 async function changeYanked(principal, env, route, yanked) {
   // Read before the permission, so that a handover after either one shows.
   const holder = env.DB ? await orgId(env.DB, route.org) : null;
-  const refusal = await refuseWrite(principal, env, route.org, "yank");
+  const refusal = await refuseWrite(principal, env, route.org, ["packages:modify"]);
   if (refusal) return refusal;
   if (typeof yanked !== "boolean") {
     return { status: 400, body: { error: "invalid_yank", detail: "expected { \"yanked\": true | false }" } };

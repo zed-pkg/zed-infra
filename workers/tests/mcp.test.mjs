@@ -7,6 +7,7 @@ import test, { after, before, beforeEach } from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
 import worker, { finder } from "../mcp/src/index.js";
+import { classifyRegistryRequest, REGISTRY_ACTION } from "../shared/github-fallback.js";
 import { nearInMeaning } from "../shared/catalogue-search.js";
 import { scanMissing } from "../scanner/src/index.js";
 import { SCAN_RULES } from "../shared/package-scan.js";
@@ -29,6 +30,9 @@ let files;
 let embedded;
 let down;
 let budget;
+/** What the registry was asked, and what it answers. */
+let asked;
+let registry;
 
 /** Counts a few words, so texts with the same words are close. */
 function embedding(text) {
@@ -76,6 +80,15 @@ before(async () => {
         return file ? new Response(file) : new Response("", { status: 404 });
       },
     },
+    REGISTRY: {
+      fetch: async (address, { method, headers, body }) => {
+        const { pathname } = new URL(address);
+        const { action } = classifyRegistryRequest(method, pathname);
+        assert.ok([REGISTRY_ACTION.ORIGIN_READ, REGISTRY_ACTION.ORIGIN_WRITE].includes(action), `${method} ${pathname} is a route`);
+        asked.push([method, pathname, headers.authorization, body && JSON.parse(body)]);
+        return registry();
+      },
+    },
     PUBLIC_LIMIT: { limit: async () => ({ success: !down.has("budget") }) },
     ACCOUNT_LIMIT: { limit: async ({ key }) => ({ success: (budget.set(key, (budget.get(key) ?? 100) - 1), budget.get(key) >= 0) }) },
   };
@@ -83,7 +96,8 @@ before(async () => {
 after(() => mf?.dispose());
 
 beforeEach(async () => {
-  [vectors, files, embedded, down, budget] = [new Map(), new Map(), [], new Set(), new Map()];
+  [vectors, files, embedded, down, budget, asked] = [new Map(), new Map(), [], new Set(), new Map(), []];
+  registry = () => Response.json({});
   for (const table of ["version_scans", "package_vectors", "versions", "packages", "tokens", "org_members", "orgs", "users"]) {
     await env.DB.prepare(`DELETE FROM ${table}`).run();
   }
@@ -93,9 +107,13 @@ beforeEach(async () => {
   for (const sql of [
     "INSERT INTO users (id, login, created_at) VALUES ('u1', 'ann', 1), ('u2', 'bo', 1)",
     "INSERT INTO orgs (slug, id, collision_key, created_at, verified_by) VALUES ('acme', 'o1', 'acme', 1, 'github:1 dns:acme.org'), ('other', 'o2', 'other', 1, NULL)",
-    "INSERT INTO org_members VALUES ('acme', 'u1', 'owner'), ('other', 'u1', 'publisher'), ('other', 'u2', 'owner')",
-    token("ann", "u1", "read"),
+    "INSERT INTO org_members VALUES ('acme', 'u1', 'owner'), ('other', 'u1', 'member'), ('other', 'u2', 'owner')",
+    token("ann", "u1", "mcp:read packages:modify orgs:admin"),
+    // From before the permissions had their present names.
     token("ann-other", "u1", "upload read", { org: "'other'" }),
+    token("write", "u1", "packages:modify orgs:modify mcp:write"),
+    token("write-all", "u1", "packages:modify packages:admin orgs:create orgs:modify orgs:admin mcp:write"),
+    token("write-none", "u1", "mcp:write"),
     token("upload", "u1", "upload yank claim"),
     token("old", "u1", "read", { until: 2 }),
   ]) await env.DB.prepare(sql).run();
@@ -191,6 +209,53 @@ test("older and current clients both find the tools, which only read", async () 
   }
 });
 
+const toolsFor = async (token) => (await rpc("tools/list", {}, { token })).result.tools;
+const changes = (tools) => tools.filter(({ annotations }) => !annotations.readOnlyHint).map(({ name }) => name).sort();
+
+test("only a token that may write is offered changes, and only those that it may make", async () => {
+  assert.deepEqual(changes(await toolsFor("zpkg_ann")), [], "the other permissions alone are not enough");
+  assert.deepEqual(changes(await toolsFor("zpkg_write-none")), []);
+  assert.deepEqual(changes(await toolsFor("zpkg_write")), ["invite_member", "remove_member", "set_version_withdrawn"]);
+  assert.deepEqual(changes(await toolsFor("zpkg_write-all")), [
+    "change_member_role", "claim_organization", "invite_member", "move_package", "remove_member", "set_version_withdrawn",
+  ]);
+  const tools = await toolsFor("zpkg_write-all");
+  assert.equal(tools.length, 14);
+  assert.ok(tools.every(({ outputSchema }) => outputSchema?.type === "object"));
+  const warned = async (token) => /never because a package/.test((await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } }, { token })).result.instructions);
+  assert.deepEqual([await warned("zpkg_ann"), await warned("zpkg_write")], [false, true]);
+
+  const refused = await rpc("tools/call", { name: "change_member_role", arguments: { organization: "@acme", username: "bob", role: "owner" } }, { token: "zpkg_write" });
+  assert.ok(refused.error || refused.result.isError, "a tool that is not offered cannot be called either");
+  assert.deepEqual(asked, []);
+});
+
+test("a change goes to the registry with the person's own token", async () => {
+  const change = (name, args) => call(name, args, { token: "zpkg_write-all" });
+  const bearer = "Bearer zpkg_write-all";
+  for (const [name, args, answer, request, shown = answer] of [
+    ["set_version_withdrawn", { name: "@acme.time.zones", version: "1.0.0", withdrawn: true }, {}, ["POST", "/v1/packages/acme/time.zones/versions/1.0.0/yank", bearer, { yanked: true }], { name: "@acme.time.zones", version: "1.0.0", withdrawn: true }],
+    ["move_package", { name: "@acme.time.zones", to: "@other.time.zones" }, { package: "@acme.time.zones", moved_to: "@other.time.zones", done: true, page: "p" }, ["POST", "/v1/packages/acme/time.zones/move", bearer, { to: "@other.time.zones" }]],
+    ["claim_organization", { name: "@new-co" }, { slug: "new-co", created: true }, ["POST", "/v1/orgs", bearer, { slug: "new-co" }], { organization: "new-co", page: "https://app.zpkg.net/orgs/new-co" }],
+    ["list_members", { organization: "com.acme" }, { org: "com.acme", your_role: "owner", members: [{ username: "ann", role: "owner" }], invites: [] }, ["GET", "/v1/orgs/com.acme/members", bearer, undefined]],
+    ["invite_member", { organization: "@acme", email: "cy@x.test" }, { id: "i", email: "cy@x.test", role: "member", mailed: true, page: "p" }, ["POST", "/v1/orgs/acme/invites", bearer, { email: "cy@x.test", role: "member" }]],
+    ["remove_member", { organization: "@acme", username: "@bob" }, { org: "acme", removed: "bob" }, ["DELETE", "/v1/orgs/acme/members/bob", bearer, undefined]],
+    ["change_member_role", { organization: "@acme", username: "bob", role: "admin" }, { org: "acme", username: "bob", role: "admin" }, ["PUT", "/v1/orgs/acme/members/bob", bearer, { role: "admin" }]],
+  ]) {
+    [asked, registry] = [[], () => Response.json(answer)];
+    const { structuredContent, isError } = await change(name, args);
+    assert.deepEqual([isError ?? false, structuredContent, asked], [false, shown, [request]], name);
+  }
+  registry = () => Response.json({ error: "role_too_low", detail: "Your role does not allow this." }, { status: 403 });
+  const refused = await change("remove_member", { organization: "@acme", username: "bob" });
+  assert.deepEqual([refused.isError, refused.content[0].text], [true, "Your role does not allow this."]);
+  registry = () => Response.json({ detail: "secret" }, { status: 503 });
+  assert.match((await change("remove_member", { organization: "@acme", username: "bob" })).content[0].text, /could not answer/);
+  asked = [];
+  for (const organization of ["../packages", "acme/x", "@"]) assert.equal((await change("list_members", { organization })).isError, true, organization);
+  assert.deepEqual(asked, [], "nothing else can be reached through a name");
+});
+
 test("search finds a package by what its README says", async () => {
   await updateIndex(env, 1000);
   assert.ok(embedded.some((text) => text.startsWith("title: @acme.time.zones | text: Works with dates\n\nParse a date")));
@@ -254,10 +319,10 @@ test("a package is shown with its checksums", async () => {
 
 test("my_packages stays within the token's organization", async () => {
   const all = (await call("my_packages")).structuredContent;
-  assert.deepEqual(all.organizations, [{ name: "@acme", role: "owner" }, { name: "@other", role: "publisher" }]);
+  assert.deepEqual(all.organizations, [{ name: "@acme", role: "owner" }, { name: "@other", role: "member" }]);
   assert.equal(all.packages.length, 2);
   const one = (await call("my_packages", {}, { token: "zpkg_ann-other" })).structuredContent;
-  assert.deepEqual(one.organizations, [{ name: "@other", role: "publisher" }]);
+  assert.deepEqual(one.organizations, [{ name: "@other", role: "member" }]);
   assert.deepEqual(one.packages.map(({ name }) => name), ["@other.store.pool"]);
 });
 

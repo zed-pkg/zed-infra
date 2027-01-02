@@ -29,11 +29,14 @@ export const EMAIL_CODE_TRIES = 5;
 const DAY = 86400;
 const ADDRESS = /^[a-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
 
-/** SQL that is true when a sign-in of account ?1 has the address ?2. */
-const BROUGHT = `EXISTS (SELECT 1 FROM identities i JOIN identity_emails e ON e.provider = i.provider AND e.subject = i.subject
-  WHERE i.user_id = ?1 AND e.email = ?2)`;
+/** SQL that is true when a sign-in of this account has the address. Both arguments are SQL. */
+const broughtSql = (user, email) => `EXISTS (SELECT 1 FROM identities own JOIN identity_emails had ON had.provider = own.provider AND had.subject = own.subject
+  WHERE own.user_id = ${user} AND had.email = ${email})`;
 /** SQL that is true when that address also counts for the account. */
-const HAS_EMAIL = `(${BROUGHT} AND NOT EXISTS (SELECT 1 FROM held_emails WHERE user_id = ?1 AND email = ?2))`;
+export const hasEmailSql = (user, email) =>
+  `(${broughtSql(user, email)} AND NOT EXISTS (SELECT 1 FROM held_emails held WHERE held.user_id = ${user} AND held.email = ${email}))`;
+const BROUGHT = broughtSql("?1", "?2");
+const HAS_EMAIL = hasEmailSql("?1", "?2");
 
 /** The address as we keep it, or null when it is none that we can write to. */
 export function parseEmail(text) {
