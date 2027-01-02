@@ -168,7 +168,7 @@ before(async () => {
           ratelimits: { READ_LIMIT: { namespace_id: "7301", simple: { limit: 60, period: 60 } } , BROWSE_LIMIT: { namespace_id: "7305", simple: { limit: 60, period: 60 } } },
           bindings: {
             DOMAIN_MAIL_FROM: "codes@mail.test", TOTP_KEY,
-            PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true", OPERATORS: "github:999999 github:4600",
+            PUBLIC_URL: SITE, CALLBACK_URL: `${AUTH}/callback`, TRANSFERS_ENABLED: "true", OPERATORS: "nobody code-boss-id github:4604",
             ...Object.fromEntries(
               ["GITHUB", "GITLAB", "GOOGLE", "ATLASSIAN", "BITBUCKET", "HUGGINGFACE"].flatMap((one) => [[`${one}_CLIENT_ID`, "id"], [`${one}_CLIENT_SECRET`, "secret"]]),
             ),
@@ -574,8 +574,17 @@ test("the name of a well-known company takes a code, in every spelling", async (
   }
 });
 
+/** Signs in the account that OPERATORS names. */
+async function operator() {
+  await db.batch([
+    db.prepare("INSERT OR IGNORE INTO users (id, login, created_at, username) VALUES ('code-boss-id', 'code-boss', 1, 'code-boss')"),
+    db.prepare("INSERT OR IGNORE INTO identities (provider, subject, user_id, login, added_at) VALUES ('github', '4600', 'code-boss-id', 'code-boss', 1)"),
+  ]);
+  return signIn(4600, "code-boss");
+}
+
 test("an operator makes a code, and its owner takes the name with it once", async () => {
-  const boss = await signIn(4600, "code-boss");
+  const boss = await operator();
   const owner = await signIn(4602, "real-stripe");
   const other = await signIn(4603, "not-stripe");
   const make = async (org, cookie = boss) => {
@@ -592,6 +601,7 @@ test("an operator makes a code, and its owner takes the name with it once", asyn
   assert.match((await view("/orgs?tab=code", boss)).html, /href="\/codes"/);
   assert.doesNotMatch((await view("/orgs?tab=code", owner)).html, /href="\/codes"/);
   assert.equal((await view("/codes", owner)).status, 404);
+  assert.equal((await view("/codes", await signIn(4604, "listed-login"))).status, 404, "an account elsewhere makes nobody an operator");
   assert.deepEqual(await make("stripe", owner), { status: 404, code: undefined });
   assert.equal((await post("/codes/cancel", owner, { org: "stripe" })).status, 404);
   assert.equal((await view("/codes")).headers.get("location"), "/");
@@ -3149,6 +3159,7 @@ test("one account publishes 5 versions an hour and 100 a week", async () => {
   near(wait, 3600);
   assert.deepEqual(await status(publish(token, "kim-co", "p.a", "1.0.1")), [409, "version_already_published"], "nothing new, so no limit");
   assert.deepEqual(await status(publish(token, "kim-co", "p.new")), [429, "version_limit"]);
+  assert.deepEqual(await status(publish(token, "kim-co", "p.a", "1.0.6", Buffer.from("not an archive"))), [429, "version_limit"], "asked before the scan");
   assert.equal(await db.prepare("SELECT 1 FROM packages WHERE name = 'p.new'").first(), null, "a refused upload reserves no name");
 
   const other = await tokenFor(await signIn(15, "lou"));
@@ -4114,6 +4125,10 @@ test("people ask about a release and answer, two levels deep", async () => {
   assert.match((await view("/orgs/talk-org", own)).html, /removed a comment on <code>net\.http@1\.0\.0/);
   const { n } = await db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'comment.remove' AND org = 'talk-org'").first();
   assert.equal(n, 1, "only what was taken from somebody else is in the log");
+  const boss = await operator();
+  const rude = await say(other, "talk-org", "something rude");
+  assert.match((await view(path, boss)).html, new RegExp(`name="id" value="${rude}"`), "the button is there");
+  assert.equal(await remove(boss, rude), 303, "an operator, in any org");
 });
 
 test("an org switches comments off, and nobody writes too many", async () => {

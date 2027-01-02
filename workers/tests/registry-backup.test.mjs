@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
 
+import { copyDocuments } from "../registry-backup/src/documents.js";
 import { TABLES } from "../registry-backup/src/index.js";
 import { restoreStatements } from "../scripts/restore-registry-backup.mjs";
 
@@ -30,11 +31,11 @@ before(async () => {
       log: new Log(LogLevel.ERROR),
       name: "backup",
       modulesRoot: root,
-      modules: [{ type: "ESModule", path: `${root}registry-backup/src/index.js` }],
+      modules: ["index.js", "documents.js"].map((file) => ({ type: "ESModule", path: `${root}registry-backup/src/${file}` })),
       compatibilityDate: "2026-08-28",
       compatibilityFlags: ["nodejs_compat"],
       d1Databases: { DB: "registry", EMPTY: "restored" },
-      r2Buckets: { BACKUPS: "backups" },
+      r2Buckets: { BACKUPS: "backups", ARTIFACTS: "artifacts" },
     }),
   );
   db = await mf.getD1Database("DB");
@@ -130,5 +131,31 @@ test("copies older than 90 days go away, and nothing else does", async () => {
   assert.ok(!keys.includes("d1/2026-10-01/old.jsonl.gz"));
   assert.ok(keys.includes("d1/2026-11-03/kept.jsonl.gz"));
   assert.ok(keys.includes("other/2020-01-01/file"));
-  assert.equal(keys.length, 4);
+  assert.equal(keys.filter((key) => !key.startsWith("documents/")).length, 4);
+});
+
+test("version documents are copied with their metadata, and a changed one does not replace the copy", async () => {
+  const artifacts = await mf.getR2Bucket("ARTIFACTS");
+  const key = "metadata/acme/net.http/1.0.0.json";
+  const put = (at, text) => artifacts.put(at, text, { customMetadata: { userId: "u1" }, httpMetadata: { contentType: "application/json" } });
+  const good = await put(key, "good");
+  await artifacts.put("artifacts/abc.tar.gz", "bytes");
+  const copies = async () => (await bucket.list({ prefix: "documents/" })).objects.map((object) => object.key);
+  await runSchedule(NOW + 2000);
+  assert.deepEqual(await copies(), [`documents/${key}/${good.etag}`]);
+  const copy = await bucket.get(`documents/${key}/${good.etag}`);
+  assert.deepEqual([await copy.text(), copy.customMetadata, copy.httpMetadata.contentType], ["good", { userId: "u1" }, "application/json"]);
+
+  await put(key, "damaged");
+  await runSchedule(NOW + 3000);
+  assert.equal((await copies()).length, 2);
+  await artifacts.delete(key);
+  await runSchedule(NOW + 4000);
+  assert.equal((await copies()).length, 2, "a deleted document keeps its copies");
+
+  for (let n = 0; n < 5; n += 1) await put(`metadata/acme/more/1.0.${n}.json`, String(n));
+  const env = { ARTIFACTS: artifacts, BACKUPS: bucket };
+  assert.deepEqual(await copyDocuments(env, 3), { copied: 3, left: 2 });
+  assert.deepEqual(await copyDocuments(env, 3), { copied: 2, left: 0 });
+  assert.deepEqual(await copyDocuments(env, 3), { copied: 0, left: 0 });
 });

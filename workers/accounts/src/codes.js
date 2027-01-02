@@ -8,7 +8,7 @@ const DAYS = CODE_SECONDS / 86400;
 
 /** Runs `handler` for an operator. Everybody else learns nothing about this page. */
 const forOperators = (handler) => async (context) =>
-  (await isOperator(context.env.DB, context.user.id, context.env.OPERATORS))
+  isOperator(context.user.id, context.env.OPERATORS)
     ? handler(context)
     : problem("Not found", "There is nothing here.", "/", context.user, 404);
 

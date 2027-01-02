@@ -8,6 +8,8 @@
  * `passkey_challenges` and `cli_requests`, which last some minutes, `domain_codes` and `email_codes`, which last a day, `org_invites`, which last a week, `lost_inboxes`, where people can start again, and `reserved_orgs`,
  * `package_vectors` and `version_scans`, which are made again.
  */
+import { copyDocuments } from "./documents.js";
+
 export const TABLES = ["release_comments", "org_keys", "org_codes", "org_transfers", "package_moves", "versions", "audit_log", "tokens", "org_members", "packages", "orgs", "icons", "identity_emails", "held_emails", "identities", "passkeys", "recovery_codes", "authenticators", "usernames", "users"];
 
 const FORMAT = 1;
@@ -65,6 +67,11 @@ export async function backUp(env, now) {
 
 export default {
   async scheduled(event, env) {
-    console.log(`stored ${await backUp(env, event.scheduledTime)}`);
+    // Each runs even if the other fails, and either failure fails the run.
+    const [database, documents] = await Promise.allSettled([backUp(env, event.scheduledTime), copyDocuments(env)]);
+    if (database.status === "fulfilled") console.log(`stored ${database.value}`);
+    if (documents.status === "fulfilled") console.log(`copied ${documents.value.copied} version documents, ${documents.value.left} left`);
+    const errors = [database, documents].filter(({ status }) => status === "rejected").map(({ reason }) => reason);
+    if (errors.length > 0) throw new AggregateError(errors, `backup failed: ${errors.map(String).join("; ")}`);
   },
 };
