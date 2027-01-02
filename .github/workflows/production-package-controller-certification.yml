@@ -74,7 +74,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
 
-      - name: Verify immutable pins and dependency closure
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v6.0.0
+        with:
+          node-version: "24.19.0"
+
+      - name: Verify immutable pins and the release ledger
         shell: bash
         run: |
           set -euo pipefail
@@ -82,21 +86,8 @@ jobs:
           test "$(git -C zed-api-server.rs rev-parse HEAD)" = "$ZED_API_REF"
           test "$(git -C zed-cli rev-parse HEAD)" = "$ZED_CLI_REF"
           python3 -m py_compile certification/scripts/production_package_*.py
-          python3 - <<'PY'
-          import pathlib
-          import sys
-
-          scripts = pathlib.Path("certification/scripts").resolve()
-          sys.path.insert(0, str(scripts))
-          from production_package_common import load_ledger
-
-          raw, packages = load_ledger(
-              pathlib.Path("certification/config/production-package-release.json")
-          )
-          assert len(packages) == 19
-          assert raw["registry_api_sha"] == "949b0872cf715b85ffc7e80a2a9e9cb9eb99efcf"
-          assert raw["zed_cli_sha"] == "8929a58c6591c7a964d7f91412665d7c8a4afdf3"
-          PY
+          node scripts/check-release-ledger.mts \
+            certification/config/production-package-release.json "$ZED_API_REF" "$ZED_CLI_REF"
           git diff --check
 
       - name: Install the pinned Rust toolchain
