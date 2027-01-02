@@ -864,8 +864,8 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
       httpMetadata: { contentType: "application/json" },
       onlyIf: new Headers({ "If-None-Match": "*" }),
     });
-    // Whoever stored it a moment ago also records it.
-    if (claimed === null) return ALREADY_PUBLISHED;
+    // Somebody stored it a moment ago, or this did and the answer was lost.
+    if (claimed === null) return alreadyPublished(env, route, versionKey, digest, { isRepair: false });
     if (!env.DB || (await recordVersion(env.DB, route, versionMetadata, record))) return null;
     // This publish lost the lock while it waited for R2. The claim above shows
     // that the document is its own, so nobody else's is deleted.
@@ -946,25 +946,23 @@ function overLimit({ limit, most, seconds, wait }) {
   };
 }
 
-const ALREADY_PUBLISHED = {
-  status: 409,
-  body: {
-    error: "version_already_published",
-    detail: "this version already exists and versions are immutable",
-  },
-};
-
-async function alreadyPublished(env, route, versionKey, digest) {
+async function alreadyPublished(env, route, versionKey, digest, { isRepair = true } = {}) {
   // An earlier attempt may have claimed the version and then failed to
   // record it. Repeating the same publish repairs that.
   if (env.DB) {
     const object = await env.ARTIFACTS.get(versionKey);
     const existing = object && (await parseJsonObject(object));
     if (existing?.sha256 === digest) {
-      await recordVersion(env.DB, route, existing, { ...object.customMetadata, receivedAt: receivedTime(object) }, { isRepair: true });
+      await recordVersion(env.DB, route, existing, { ...object.customMetadata, receivedAt: receivedTime(object) }, { isRepair });
     }
   }
-  return ALREADY_PUBLISHED;
+  return {
+    status: 409,
+    body: {
+      error: "version_already_published",
+      detail: "this version already exists and versions are immutable",
+    },
+  };
 }
 
 async function mirrorToGhcr({ env, route, bytes, digest }) {
