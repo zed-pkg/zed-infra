@@ -100,3 +100,19 @@ test("a renewal that fails does not fail the work", async (t) => {
   assert.equal(await publish.done, "done");
   assert.equal(logged.mock.callCount(), 1);
 });
+
+test("a lock that stops answering does not hold up finished work", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1000 });
+  for (const renewal of [true, false]) {
+    const env = { ORG_LOCK: locks() };
+    const publish = await hold(env, "acme", "shared");
+    const asked = [];
+    env.ORG_LOCK.get = () => ({ fetch: (_url, { body }) => { asked.push(JSON.parse(body).action); return new Promise(() => {}); } });
+    if (renewal) t.mock.timers.tick(9_000);
+    publish.leave("done");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(asked, [renewal ? "acquire" : "release"], "a release never overtakes a renewal");
+    t.mock.timers.tick(5_000);
+    assert.equal(await publish.done, "done");
+  }
+});

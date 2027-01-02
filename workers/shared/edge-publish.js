@@ -869,6 +869,8 @@ export async function storeVersion(principal, env, route, meta, bytes, { now = (
     if (!env.DB || (await recordVersion(env.DB, route, versionMetadata, record))) return null;
     // This publish lost the lock while it waited for R2. The claim above shows
     // that the document is its own, so nobody else's is deleted.
+    // If D1 fails here instead of answering, the document stays, because it may
+    // have been recorded. After a handover its number then cannot be used.
     await env.ARTIFACTS.delete(versionKey);
     return (await refuseMoved(env, route)) ?? changedHands(route.org);
   });
