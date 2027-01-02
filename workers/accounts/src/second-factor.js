@@ -6,14 +6,22 @@
  * Until the code is right, nothing about the account changes. In particular the
  * sign-in is not added to it, so a stranger who controls one of its email
  * addresses does not get a lasting way in.
+ *
+ * A service that has never opened the account finds it only by an address, which
+ * the service may have verified years ago. So the first time also takes a code
+ * from the inbox of the account's primary address. It comes after the code from
+ * the app, so that strangers cannot make us send mail. An account without an
+ * app has nothing else to protect it, so there it comes before the new app.
  */
 
+import { checkEmailCodes, mainEmail, openPurpose, useEmailCodes } from "../../shared/account-emails.js";
 import { identityGate } from "../../shared/traffic.js";
 import {
   accountLimit,
   accountsFor,
   createAccount,
   createSession,
+  describeAccounts,
   endSignup,
   findSignup,
   keepChoice,
@@ -36,9 +44,10 @@ import {
 } from "../../shared/second-factor.js";
 import { usernameRefusal } from "../../shared/usernames.js";
 import { cookie, readCookie, SESSION_COOKIE, SIGNUP_COOKIE } from "./cookies.js";
+import { canMail, mailCode } from "./emails.js";
 import { escape, page, problem, redirect } from "./pages.js";
 import { providerName } from "./providers.js";
-import { codePage, recoveryPage, setupPage } from "./second-factor-pages.js";
+import { codePage, inboxPage, recoveryPage, setupPage } from "./second-factor-pages.js";
 
 /** Where a sign-in may lead: `?to=...`. */
 export const TARGETS = { orgs: "/orgs", transfers: "/transfers", account: "/account", cli: "/cli" };
@@ -126,9 +135,17 @@ function after({ to }, account) {
 
 const setup = async (env, { secret, label }, options) => setupPage(await forApp(env.TOTP_KEY, secret, label), options);
 
+/** Whether this sign-in has still to show that it reads the inbox. Not while we cannot send mail. */
+const needsInbox = (env, { choice }, account) => Boolean(account && !account.own && !choice.inbox && canMail(env));
+/** Whether the code from the app was right. Another app in the meantime asks again. */
+const gaveCode = ({ choice }, app) => Boolean(app && choice.code?.app === app.added_at);
+/** The app comes first, where there is one. */
+const inboxIsNext = (env, kept, account, app) => needsInbox(env, kept, account) && (!app || gaveCode(kept, app));
+
 export async function verify({ request, env }) {
   const { answer, kept, account, app } = await progress(request, env);
   if (answer) return answer;
+  if (inboxIsNext(env, kept, account, app)) return redirect("/verify/email");
   return app ? codePage(account, app) : setup(env, kept.choice, { account });
 }
 
@@ -137,16 +154,15 @@ export async function verified({ request, env, form }) {
   if (answer) return answer;
   const blocked = await identityGate(env.VERIFY_LIMIT, kept.person, account);
   if (blocked) return blocked;
+  if (inboxIsNext(env, kept, account, app)) return redirect("/verify/email");
   const code = form?.get("code");
   if (app) {
     const result = await checkCode(env.DB, env.TOTP_KEY, account.id, code);
     if (result.error) return codePage(account, app, result);
-    // A second click must not start a second session.
-    if (!(await endSignup(env.DB, kept.secret))) return expired();
-    const opened = await openAccount(env.DB, kept.person, account.id);
-    if (opened.error) return refuse(opened, kept.person);
-    // Whoever used a recovery code may need another app, which is under "Account".
-    return redirect(result.recovery ? "/account#authenticator" : after(kept, account), await signedIn(env, account.id));
+    const recovery = Boolean(result.recovery);
+    if (!needsInbox(env, kept, account)) return finish(env, kept, account, recovery);
+    // A code works once, so this keeps that it was right.
+    return mailAndAsk(env, { ...kept, choice: { ...kept.choice, code: { app: app.added_at, recovery } } }, account, app);
   }
   const { secret, label } = kept.choice;
   const step = await stepOf(env.TOTP_KEY, secret, code);
@@ -164,6 +180,78 @@ export async function verified({ request, env, form }) {
     if (opened.error) return refuse(opened, kept.person);
   }
   return recoveryPage(codes, { next: after(kept, account), cookies: await signedIn(env, userId) });
+}
+
+/** Open an account that has an app. */
+async function finish(env, kept, account, recovery) {
+  // A second click must not start a second session.
+  if (!(await endSignup(env.DB, kept.secret))) return expired();
+  const opened = await openAccount(env.DB, kept.person, account.id);
+  if (opened.error) return refuse(opened, kept.person);
+  // Whoever used a recovery code may need another app, which is under "Account".
+  return redirect(recovery ? "/account#authenticator" : after(kept, account), await signedIn(env, account.id));
+}
+
+/**
+ * Where the code goes, as `email`, and what the page may say about it: `shown`
+ * is null for an address that this person has not shown, until they gave a code
+ * from the app. An account from before 0011 may have only hashes. Then it is
+ * the address that led here.
+ */
+async function inboxOf(env, { person }, account, app) {
+  const [primary, [{ emails }]] = await Promise.all([mainEmail(env.DB, account.id), describeAccounts(env.DB, [account], person)]);
+  const email = primary ?? emails[0];
+  return { email, shown: app || emails.includes(email) ? email : null };
+}
+
+const askForInbox = (kept, account, shown, options = {}) =>
+  inboxPage(account, { service: providerName(kept.person.provider), email: shown, sent: Boolean(kept.choice.mailed), ...options });
+
+/** Keep what was done so far, mail a code, and go to the page that asks for it. */
+async function mailAndAsk(env, kept, account, app) {
+  const { email, shown } = await inboxOf(env, kept, account, app);
+  const service = providerName(kept.person.provider);
+  const failed = await mailCode(env, account.id, email, openPurpose(kept.person), `Somebody wants to open your account at ${env.PUBLIC_URL} with a ${service} account that was not used for it before.`);
+  await keepChoice(env.DB, kept.secret, { ...kept.choice, mailed: kept.choice.mailed || !failed });
+  if (failed) {
+    const message = failed === "limit" ? "Enough messages were sent today. Try again tomorrow." : "We could not send the message. Try again later.";
+    return askForInbox(kept, account, shown, { message, status: failed === "limit" ? 429 : 502 });
+  }
+  return redirect("/verify/email", [cookie(SIGNUP_COOKIE, `${kept.secret}.${kept.to}`, SIGNUP_SECONDS)]);
+}
+
+/** Where this browser is, if the inbox is next. */
+async function inboxProgress(request, env) {
+  const found = await progress(request, env);
+  if (found.answer || inboxIsNext(env, found.kept, found.account, found.app)) return found;
+  return { answer: redirect("/verify") };
+}
+
+export async function askInbox({ request, env }) {
+  const { answer, kept, account, app } = await inboxProgress(request, env);
+  return answer ?? askForInbox(kept, account, (await inboxOf(env, kept, account, app)).shown);
+}
+
+/** Only from the button, never for opening a page. */
+export async function sendToInbox({ request, env }) {
+  const { answer, kept, account, app } = await inboxProgress(request, env);
+  return answer ?? mailAndAsk(env, kept, account, app);
+}
+
+export async function checkInbox({ request, env, form }) {
+  const { answer, kept, account, app } = await inboxProgress(request, env);
+  if (answer) return answer;
+  const { email, shown } = await inboxOf(env, kept, account, app);
+  const checked = await checkEmailCodes(env.DB, account.id, openPurpose(kept.person), [[email, form?.get("code")]]);
+  if (!checked || !(await useEmailCodes(env.DB, checked))) {
+    return askForInbox(kept, account, shown, {
+      message: "That code does not work. It may be mistyped, too old, or replaced by a newer one. After a few wrong tries you need a new one.",
+      status: 400,
+    });
+  }
+  if (app) return finish(env, kept, account, kept.choice.code.recovery);
+  await keepChoice(env.DB, kept.secret, { ...kept.choice, inbox: true });
+  return redirect("/verify", [cookie(SIGNUP_COOKIE, `${kept.secret}.${kept.to}`, SIGNUP_SECONDS)]);
 }
 
 const signedIn = async (env, userId) => [clearSignup, cookie(SESSION_COOKIE, await createSession(env.DB, userId), SESSION_SECONDS)];

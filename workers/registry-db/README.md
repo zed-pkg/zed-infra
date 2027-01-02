@@ -50,12 +50,13 @@ The inbox of the primary address decides who can reach an account, so that nobod
 | Change | Primary address | New address |
 | --- | --- | --- |
 | Add an address | yes | yes |
-| Add a service whose addresses the account does not have | yes | no, the service has verified it |
+| Add a service, also when the account has its address already | yes | no, the service has verified it |
 | Add an address that waits (below) | yes | no, the service has verified it |
 | Choose another primary address | yes | yes |
+| Sign in with a service that never opened the account and finds it by an address ("Second step" below) | yes | no |
 
 - **Addresses that wait:** a service can have more addresses than the account, for example a GitHub account with the work address and a private one. The others go to `held_emails`. There they open nothing, count for no limit and cannot become the primary one, until the person adds them under "Account". A new account has all addresses of its first service at once, and so does an account that had none.
-- **Codes** have six digits and work for ten minutes, five tries, one change and one account. Asking takes a sign-in from the last 10 minutes. We send at most 10 a day for one person, 5 to one address and 200 in all. A recovery code does not do in place of the app.
+- **Codes** have six digits and work for ten minutes, five tries, one change and one account. Asking takes a sign-in from the last 10 minutes. We send at most 10 a day for one person, 5 to one address and 200 in all. Codes for a sign-in are counted apart, with 1,000 in all, so neither kind can use up the other's. A recovery code does not do in place of the app.
 - **Without mail:** messages need `DOMAIN_MAIL_FROM` ("Domain codes" below). Until it is set, the app or the passkey is all that a change takes, and an address that no service has verified cannot be added.
 - An address that a person types becomes a row in `identities` with the provider `email`. It counts like the verified address of a service, but is no way to sign in by itself.
 - `users.primary_email` holds the choice. It stops counting when the account no longer has that address.
@@ -76,7 +77,8 @@ Pictures are drawn from the account's id (`accounts/src/avatar.js`). `users.avat
 
 Every sign-in with a service takes six digits from an authenticator app, such as Authy (`shared/second-factor.js`, `accounts/src/second-factor.js`). Cloudflare's own authenticator support belongs to Access, which is for the members of a company, so this is our own.
 
-- **A new account** is created by the first right code. **An account from before this** gets its app at its next sign-in, and all sessions from before have ended. Until then, whoever can sign in with one of its addresses can connect theirs.
+- **A new account** is created by the first right code. **An account from before this** gets its app at its next sign-in, and all sessions from before have ended. Until then, whoever can sign in with one of its addresses and reads the inbox of its primary one can connect theirs.
+- **The first time with another service** also takes six digits from the inbox of the account's primary address, because a service may have verified an address years ago. Once the service has opened the account, the app is enough. The app's code comes first, so strangers cannot make us send mail; an account without an app takes the code from the inbox before it gets one. The page names the primary address only to somebody who has shown it or given the app's code. If the message cannot be sent, nothing opens. Without `DOMAIN_MAIL_FROM` this step is left out.
 - **Nothing changes before the code is right:** the sign-in is not added to the account, and no session starts. A session without a code (`sessions.second_factor` is 0) is not accepted.
 - **Each code works once**, within 30 seconds of its time. From the fifth wrong code in a row, each has to wait twice as long as the one before, from one minute up to a day. D1 counts this for the account, because Cloudflare's rate limits are separate in each of its locations.
 - **Recovery codes:** ten, shown once, each works once. They are not held up by somebody else's wrong codes. We keep only their hashes.
