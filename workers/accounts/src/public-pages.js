@@ -33,8 +33,15 @@ const searchForm = (path, label, hint, query) =>
 /** What `live-search.js` replaces, and where it adds rows. */
 const results = (content, next) => `<div id="results">${content}${next ? `<p id="more"><a href="${next}">More</a></p>` : ""}</div>`;
 
-/** `by=text` is the quick answer for `live-search.js`, which also asks for the whole one. */
-const meaningOf = (env, url, query) => (query.length < MIN_MEANING_LENGTH || url.searchParams.get("by") === "text" ? null : nearInMeaning(env, query));
+/**
+ * What is near in meaning, null if that search did not answer, and undefined if it was not asked. `by=text` is the
+ * quick answer for `live-search.js`, which also asks for the whole one.
+ */
+const meaningOf = (env, url, query) => (query.length < MIN_MEANING_LENGTH || url.searchParams.get("by") === "text" ? undefined : nearInMeaning(env, query));
+
+/** Says that an answer is not the whole one. `live-search.js` looks for `#partial` and does not keep such an answer. */
+const partial = (path, query) =>
+  `<p id="partial">The search by meaning did not answer, so this is only what has your exact words in it. <a href="${path}?${escape(new URLSearchParams({ q: query }))}">Search again</a></p>`;
 
 /** Runs `show` unless this address has asked too often. */
 export const limited = (show, over = overReadLimit) => async (context) =>
@@ -69,7 +76,7 @@ export const browse = limited(async ({ env, url, user, offset }) => {
        `${items.length ? list(items) : ""}
        ${query && total > MAX_FOUND ? `<p>These are the best ${MAX_FOUND}. Add a word to find others.</p>` : ""}
        ${similar.length ? `<h2>Similar to your search</h2>${list(similar)}` : ""}
-       ${items.length + similar.length ? "" : `<p>${query ? "Nothing matches." : "Nothing has been published yet."}</p>`}`,
+       ${near === null ? partial("/packages", query) : items.length + similar.length ? "" : `<p>${query ? "Nothing matches." : "Nothing has been published yet."}</p>`}`,
        !query && after < total && `/packages?after=${after}`,
      )}`,
     { user, open: true, script: SEARCH_SCRIPT },
@@ -78,8 +85,9 @@ export const browse = limited(async ({ env, url, user, offset }) => {
 
 export const browseOrgs = limited(async ({ env, url, user, offset }) => {
   const query = queryOf(url);
+  const near = query ? await meaningOf(env, url, query) : undefined;
   const { items, more } = query
-    ? { items: await findOrgs(env.DB, query, await meaningOf(env, url, query), MAX_FOUND), more: false }
+    ? { items: await findOrgs(env.DB, query, near, MAX_FOUND), more: false }
     : await publicOrgs(env.DB, offset);
   const logos = await logosOf(env.DB, items.map(({ slug }) => ({ org: slug })));
   const rows = items.map(
@@ -91,7 +99,8 @@ export const browseOrgs = limited(async ({ env, url, user, offset }) => {
     "Organizations",
     `${searchForm("/organizations", "Search organizations", "a name, or what its packages do", query)}
      ${results(
-       rows.length ? table(["Organization", "Packages", "Updated"], rows) : `<p>${query ? "Nothing matches." : "No organization has published a package yet."}</p>`,
+       `${rows.length ? table(["Organization", "Packages", "Updated"], rows) : ""}
+       ${near === null ? partial("/organizations", query) : rows.length ? "" : `<p>${query ? "Nothing matches." : "No organization has published a package yet."}</p>`}`,
        more && `/organizations?after=${offset + PACKAGES_PER_PAGE}`,
      )}`,
     { user, open: true, script: SEARCH_SCRIPT },
