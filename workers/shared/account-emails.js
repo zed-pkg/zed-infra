@@ -19,6 +19,11 @@ export const EMAIL_PROVIDER = "email";
 export const EMAIL_CODE_SECONDS = 600;
 /** Messages a day: for one person, to one address, and in all. They keep us from being used to annoy somebody. */
 export const EMAIL_CODE_LIMITS = { person: 10, address: 5, all: 200 };
+/** The same for codes that let a service open an account. More in all, because without them nobody can sign in with another service. */
+export const SIGN_IN_CODE_LIMITS = { person: 10, address: 5, all: 1000 };
+/** The purpose of a code that lets this sign-in open an account which it has not opened before. */
+export const openPurpose = ({ provider, subject }) => `open:${provider}:${subject}`;
+const isSignIn = (purpose) => Number(purpose.startsWith("open:"));
 /** A code has only six digits, so each can be tried a few times. */
 export const EMAIL_CODE_TRIES = 5;
 const DAY = 86400;
@@ -48,20 +53,21 @@ function sixDigits() {
   }
 }
 
-/** A new code, or null when enough were sent in the last day. It replaces earlier ones for this address. */
+/** A new code, or null when enough were sent in the last day. It replaces earlier ones of its kind for this address. */
 export async function newEmailCode(db, userId, email, purpose, now = unixNow()) {
   const code = sixDigits();
-  const { person, address, all } = EMAIL_CODE_LIMITS;
+  const signIn = isSignIn(purpose);
+  const { person, address, all } = signIn ? SIGN_IN_CODE_LIMITS : EMAIL_CODE_LIMITS;
   const [, added] = await db.batch([
     db.prepare("DELETE FROM email_codes WHERE sent_at <= ?").bind(now - DAY),
     db
       .prepare(
-        `INSERT INTO email_codes (user_id, email, code_sha256, sent_at) SELECT ?1, ?2, ?3, ?4
-         WHERE (SELECT count(*) FROM email_codes WHERE user_id = ?1) < ?5
-           AND (SELECT count(*) FROM email_codes WHERE email = ?2) < ?6
-           AND (SELECT count(*) FROM email_codes) < ?7`,
+        `INSERT INTO email_codes (user_id, email, code_sha256, sent_at, sign_in) SELECT ?1, ?2, ?3, ?4, ?8
+         WHERE (SELECT count(*) FROM email_codes WHERE user_id = ?1 AND sign_in = ?8) < ?5
+           AND (SELECT count(*) FROM email_codes WHERE email = ?2 AND sign_in = ?8) < ?6
+           AND (SELECT count(*) FROM email_codes WHERE sign_in = ?8) < ?7`,
       )
-      .bind(userId, email, await hashOf(userId, email, purpose, code), now, person, address, all),
+      .bind(userId, email, await hashOf(userId, email, purpose, code), now, person, address, all, signIn),
   ]);
   return added.meta.changes === 1 ? code : null;
 }
@@ -80,10 +86,10 @@ export async function checkEmailCodes(db, userId, purpose, typed, now = unixNow(
       const row = await db
         .prepare(
           `UPDATE email_codes SET tries = tries + 1
-           WHERE seq = (SELECT max(seq) FROM email_codes WHERE user_id = ?1 AND email = ?2) AND sent_at > ?3 AND tries < ?4
+           WHERE seq = (SELECT max(seq) FROM email_codes WHERE user_id = ?1 AND email = ?2 AND sign_in = ?5) AND sent_at > ?3 AND tries < ?4
            RETURNING seq, code_sha256`,
         )
-        .bind(userId, email, now - EMAIL_CODE_SECONDS, EMAIL_CODE_TRIES)
+        .bind(userId, email, now - EMAIL_CODE_SECONDS, EMAIL_CODE_TRIES, isSignIn(purpose))
         .first();
       return row?.code_sha256 === (await hashOf(userId, email, purpose, code)) ? row.seq : null;
     }),
@@ -143,6 +149,8 @@ export async function setPrimaryEmail(db, userId, email, now = unixNow()) {
     db
       .prepare("INSERT INTO audit_log (at, actor, action, org, subject) SELECT ?1, ?2, 'user.email.primary', NULL, ?2 WHERE changes() = 1")
       .bind(now, userId),
+    // Whoever lost the inbox of the old one waits for nothing any more.
+    db.prepare("DELETE FROM lost_inboxes WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND primary_email = ?2)").bind(userId, email),
   ]);
   return changed.meta.changes === 1;
 }
